@@ -1,0 +1,13 @@
+# Large third-party clones / extracted binaries (keep locally, not in git)
+research/
+research2/
+firmware/
+tools/squashfs-tools-4.6.1/
+tools/*/
+*.tar
+*.bin
+*.uImage
+dumps/
+__pycache__/
+*.pyc
+
