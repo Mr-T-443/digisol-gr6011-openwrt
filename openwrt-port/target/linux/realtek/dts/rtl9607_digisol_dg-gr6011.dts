@@ -6,12 +6,29 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 
+/*
+ * RTL9603D / RTL9601D-VD (chip id 0x96032000) has no MIPS CM, CPC, or GIC.
+ * Remove unused GIC/CPC/PCIe nodes so no driver probes 0x1fbc0000 or keeps
+ * dangling &gic phandles.
+ */
+/delete-node/ &cpc;
+/delete-node/ &gic;
+/delete-node/ &pcie0;
+/delete-node/ &pcie1;
+/delete-node/ &pcie0_phy;
+/delete-node/ &pcie1_phy;
+
 / {
 	compatible = "digisol,dg-gr6011", "realtek,rtl9607c-soc";
 
 	model = "DIGISOL DG-GR6011";
 
-	/* Preloader: DRAM size=0x4000000 (64 MiB DDR2 @ 525 MHz) */
+	chosen {
+		bootargs = "earlycon nosmp";
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* Preloader: DRAM size=0x4000000 (64 MiB DDR2 @ 525 MHz, SiP) */
 	memory@0 {
 		device_type = "memory";
 		reg = <0x0 0x4000000>;
@@ -44,7 +61,7 @@
 			default-state = "on";
 		};
 
-		/* Note: gpio1 7 overlaps unused pcie1 reset-gpios; keep &pcie1 disabled. */
+		/* Note: gpio1 7 overlaps unused pcie1 reset-gpios; pcie1 deleted. */
 		led_internet: internet {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN;
@@ -54,6 +71,72 @@
 	};
 };
 
+/*
+ * 64-source Realtek GISR/GIMR interrupt controller verified from stock
+ * rtl9603cvd_gisr_init (0x18003000 VPE0, 0x18003040 VPE1).
+ */
+&soc {
+	intc: interrupt-controller@3000 {
+		compatible = "realtek,rtl9603d-gisr";
+		reg = <0x3000 0x80>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		interrupt-parent = <&cpuintc>;
+		interrupts = <2>;
+	};
+};
+
+/* Remap all SoC interrupts via stock gisr_translate_d2c table */
+&timer0 {
+	interrupt-parent = <&intc>;
+	interrupts = <43>, <44>, <45>, <46>, <47>, <48>;
+};
+
+&uart0 {
+	interrupt-parent = <&intc>;
+	interrupts = <49>;
+};
+
+&uart1 {
+	interrupt-parent = <&intc>;
+	interrupts = <50>;
+};
+
+&watchdog0 {
+	interrupt-parent = <&intc>;
+	interrupts = <39>, <40>;
+};
+
+&gpio0 {
+	interrupt-parent = <&intc>;
+	interrupts = <42>;
+};
+
+&gpio1 {
+	interrupt-parent = <&intc>;
+	interrupts = <41>;
+};
+
+&gpio2 {
+	interrupt-parent = <&intc>;
+	interrupts = <32>;
+};
+
+&gmac0 {
+	interrupt-parent = <&intc>;
+	interrupts = <26>;
+};
+
+&gmac1 {
+	interrupt-parent = <&intc>;
+	interrupts = <27>;
+};
+
+&gmac2 {
+	interrupt-parent = <&intc>;
+	interrupts = <28>;
+};
+
 /* Disable SPI-NAND and ECC so &spi0 can claim pinmux_spi (.strict = true). */
 &ecc0 {
 	status = "disabled";
@@ -61,6 +144,8 @@
 
 &snand {
 	status = "disabled";
+	interrupt-parent = <&intc>;
+	interrupts = <5>;
 };
 
 &spi0 {

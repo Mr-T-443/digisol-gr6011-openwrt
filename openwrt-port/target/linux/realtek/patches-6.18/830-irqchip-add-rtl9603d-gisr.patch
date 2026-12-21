@@ -1,0 +1,16 @@
+From: DIGISOL DG-GR6011 OpenWrt port
+Subject: [PATCH] irqchip: build irq-rtl9603d-gisr for Realtek RTL960X
+
+RTL9603D / RTL9601D-VD (chip id 0x96032000) lacks a MIPS CM and GIC and
+uses a 64-source GISR/GIMR interrupt controller at 0x18003000.
+
+--- a/drivers/irqchip/Makefile
++++ b/drivers/irqchip/Makefile
+@@ -130,6 +130,7 @@ obj-$(CONFIG_LOONGSON_PCH_LPC)		+= irq-l
+ obj-$(CONFIG_MST_IRQ)			+= irq-mst-intc.o
+ obj-$(CONFIG_SL28CPLD_INTC)		+= irq-sl28cpld.o
+ obj-$(CONFIG_MACH_REALTEK_RTL)		+= irq-realtek-rtl.o
++obj-$(CONFIG_RTL960X)			+= irq-rtl9603d-gisr.o
+ obj-$(CONFIG_WPCM450_AIC)		+= irq-wpcm450-aic.o
+ obj-$(CONFIG_IRQ_IDT3243X)		+= irq-idt3243x.o
+ obj-$(CONFIG_APPLE_AIC)			+= irq-apple-aic.o

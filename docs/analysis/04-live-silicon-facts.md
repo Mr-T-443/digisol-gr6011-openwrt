@@ -67,5 +67,24 @@ Backup directory: `/home/shuhaib/routerv1/dumps/stock-240813/` ([MANIFEST.txt](f
 - **GPIO LEDs:** `power` = `&gpio1 3` (active-low, default on), `internet` = `&gpio1 7` (active-low, default off; overlaps unused `pcie1` reset).
 - **Buttons:** `reset` = `&gpio1 5` (active-low, `KEY_RESTART`, stock IRQ 109), `btn,wifi` = `&gpio1 2` (template leftover, stock IRQ 106).
 - **PON (Phase 2):** `BOSA_VENDOR_NAME=Semtech`, `BOSA_PART_NUMBER=GN25L95`, `PON_MODE=2` (EPON), `WAN_PHY_PORT=5`, `PON_LED_SPEC=0`, `PORT_REMAPPING=00,01,02,03,08,...`. Calibration backed up in `var_config.tar.gz:config/rtkbosa_k.bin` (1024 B).
-- **FXS/VoIP (Phase 3):** Built-in DUSLIC XS (`drv_dxs_linux`), GIC IRQ 9 (`pcm0`), `FXSPORT_FLAG=0` in current config.
-- **Stock Linux 4.4 IRQs:** `0`/`1` `rtk-tick`, `9` `pcm0`, `15` `apl_sw`, `18` `rtk-gpio-2`, `21` `rtk-gpio-0`, `22` `rtk-gpio-1`, `23` `serial`, `36` `eth0`.
+- **PBO DMA reserved RAM (stock Linux 4.4):** `0x02f00000` (1 MiB, DL) and `0x03f00000` (1 MiB, UL).
+- **FXS/VoIP (Phase 3):** Built-in DUSLIC XS (`drv_dxs_linux`), GIC/rtkgic IRQ 9 / GISR 17 (`pcm0`), `FXSPORT_FLAG=0` in current config.
+- **Chip ID & Interrupt Controller (verified 2026-12-22):**
+  - OpenWrt `realtek_prom_init`: **`Realtek RTL9603D subtype 18 rev A (6608) SoC with 64 MB`**, `CPU0 revision is: 0001a020 (MIPS interAptiv)`.
+  - Stock Linux 4.4: `chip Id 0x00009603, 0x96032000`, `MIPS CPS SMP unable to proceed without a CM`, **`GIC isn't present!`**, **128 KB L2 cache** (`CONFIG2: 80001307 -> 80000347`).
+  - Uses 64-source Realtek **GISR/GIMR** controller at `0x18003000` (VPE0) / `0x18003040` (VPE1): `GIMR0=+0x00`, `GIMR1=+0x04`, `GISR0=+0x08`, `GISR1=+0x0c`, `IRR0..6=+0x10..+0x28`, bank-1 cascade = `BIT(12)`.
+  - `gisr_translate_d2c` mappings: `timer0..5`=`43..48`, `pcm0`=`17`, `apl_sw`=`8`, `gpio2`=`32`, `gpio0`=`42`, `gpio1`=`41`, `uart0`=`49`, `uart1`=`50`, `wdt`=`39,40`, `snand`=`5`, `gmac0`=`26`, `pcie1`=`16`.
+
+---
+
+## 5. Verified PCB Markings (`/home/shuhaib/routerv1/photos/`)
+
+- **PCB silkscreen:** `M12.210005`, barcode sticker `331002390`
+- **Main SoC (`IC4`):** **`Realtek RTL9601D`** (`M5C80E1 GM2304`, LQFP-128, **integrated 64 MiB DDR2 SiP** — no external DRAM IC on board). Shares the `RTL9603CVD`/`RTL9607C` die/register family (preloader/U-Boot project `9601dvd_spi_nor_16M_single`, prompt `9603CVD# `, stock kernel `rtk,9607c`).
+- **SPI NOR Flash (`IC1`):** **`FM25Q128A`** (`2238TEG`, Fudan Microelectronics, SOIC-8, 16 MiB) — accessible right next to UART header `XS3` for SOIC-8 clip recovery.
+- **BOSA (`XS1`) & Laser Driver (`IC2`):** `GRGS203 B137521` (SC/UPC) + **`GN25L95`** (`25L95 2325 46433`, Semtech).
+- **FXS / SLIC (`IC3`):** **MaxLinear `MxL`** (`SLD3` / `SL03`, `RNTSA-09`, `2237 4` — photo upside down; DUSLIC XS family matching stock `drv_dxs_linux`).
+- **Power:** `IC7` `AF1117N 1V5 2310` (1.5V LDO), `L1` `4R7` (3.3V buck), `L2` `2R2` (1.1V buck), `Q2` `FZT955` + `470` inductor (SLIC ringing/supply).
+- **Front LEDs (top edge, L→R):** `PHONE`, `LAN`, `WAN`, `LOS`, `PON`, `POWER` (`LED4`, green).
+- **Ports (bottom edge, L→R):** SC/UPC fiber (blue), 1× GbE RJ45 (yellow), 1× FXS RJ11 (grey), Reset button `K1`, DC barrel jack `XS2` (12V).
+- **UART (`XS3`, left edge):** 4-pin (`VCC` marked with triangle, `TXD`, `RXD`, `GND`).
