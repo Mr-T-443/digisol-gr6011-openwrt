@@ -17,11 +17,15 @@ Verified against stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x806ad
   - Stock `config_hs.xml` reports `BOSA_VENDOR_NAME=Semtech`, `BOSA_PART_NUMBER=GN25L95`, `PON_MODE=2`.
   - `/var/config/rtkbosa_k.bin` is 1024 bytes of zeros — calibration lives inside the `GN25L95` internal EEPROM (`0x50` A0h / `0x51` A2h).
   - `open-dfp-34x-2c/linux/drivers/net/pon/gn25l95.c` (GPL-2.0, Linux 6.18) supports `GN25L95` with zero writes at probe, SFF-8472 `hwmon` DDM, `tx_disable` GPIO, and `pon_optics`.
-  - `i2c_mst1` (`i2c@b4`, `i2c0` pins `{0, 1}`) is enabled in v6 DTS for read-only probing of `0x50`/`0x51`.
+  - **LIVE HARDWARE VERIFIED (OpenWrt v7 via `devmem`):**
+    - Bus: `i2c_mst1` (`reg = <0xb4 0x4>`, `I2C_CONFIG = 0x23008`, `IND_ADR = 0xbc`, `IND_CMD = 0xc4`, `IND_RD = 0xcc`) with **`IO_MODE_EN` (`0x23014`) `BIT(12)` (`0x1000`)** — NOT `BIT(13)`.
+    - ACK scan found **`0x50` (A0h) and `0x51` (A2h)** (`0x77` NACKs cleanly with `cmd=0x08`).
+    - Live **A2h DDM** (`0x51[0x60..0x6f]`, verified twice identically): **`Temp = 31.27 °C` (`0x1f44`), `Vcc = 3.245 V` (`0x7ec0`), `Bias = 0.000 mA`, `Tx = 0.0 uW`, `Rx = 0.0 uW`, `Status = 0x80` (`TX_DISABLE` asserted — laser safely OFF)**, page select byte `0x7f = 0x02`.
+    - v8 switches `&i2c_mst1` to `reg = <0xb4 0x4>` and sets `IO_MODE_EN` `BIT(12)` in `rtl9603d_i2c_init()` for native Linux `i2c-0` access.
 
 ## 2. Next Steps (Phase 2 Bring-Up)
 
-1. Probe `GN25L95` (`0x50`/`0x51`) read-only on live hardware via `i2cdetect`/`i2cdump` in OpenWrt v6.
+1. Verify native Linux `i2c-0` (`i2cdetect -y -r 0` → `0x50`, `0x51`; `i2cdump -y 0 0x51 b`) in OpenWrt v8.
 2. Confirm GR6011's actual `TX_DISABLE` and `LOS` GPIOs (never drive `TX_DISABLE` low without fiber/attenuator check).
 3. Map the 12 shifted `RTL9603CVD` `0xf02xxx`/`0xf0axxx` PBO/PONMAC registers + `0x040000` PON SerDes init from stock `gr6011-vmlinux.bin`.
 4. Port `gn25l95.c` + `pon_core` + `rtl9602c-gpon` (with `RTL9603CVD` PBO/SerDes delta) and add `reserved-memory` for PBO DMA.

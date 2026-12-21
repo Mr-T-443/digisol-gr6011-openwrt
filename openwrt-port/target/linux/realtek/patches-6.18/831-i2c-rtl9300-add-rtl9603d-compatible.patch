@@ -6,8 +6,9 @@ On RTL9603CVD / RTL9601D-VD (chip id 0x96032000), the two I2C masters sit at
 0x00c8/0x00cc (IND_RD), and 0x23004/0x23008 (I2C_CONFIG) — a +0x22f54 offset
 from IND_WD rather than RTL9607C's +0x22f50.
 
-Add realtek,rtl9603d-i2c using RTL9603D_I2C_CONFIG (0x22f54) while leaving
-realtek,rtl9607{,c}-i2c unchanged.
+Add realtek,rtl9603d-i2c using RTL9603D_I2C_CONFIG (0x22f54) and enabling
+IO_MODE_EN bit 12 (verified live on DG-GR6011 with Semtech GN25L95 at
+0x50/0x51 on mst1), while leaving realtek,rtl9607{,c}-i2c unchanged.
 
 --- a/drivers/i2c/busses/i2c-rtl9300.c
 +++ b/drivers/i2c/busses/i2c-rtl9300.c
@@ -19,13 +20,31 @@ realtek,rtl9607{,c}-i2c unchanged.
  #define RTL9607_IO_MODE_EN				0x23014
  #define RTL9607_I2C_IND_WD				0x0
  #define RTL9607_I2C_IND_ADR				0x8
-@@ -647,6 +648,31 @@ static const struct rtl9300_i2c_drv_data
+@@ -466,6 +467,17 @@ static int rtl9607_i2c_init(struct rtl93
+ 	return regmap_field_write(i2c->fields[F_EXT_SCK_5MS], 1);
+ }
+ 
++static int rtl9603d_i2c_init(struct rtl9300_i2c *i2c)
++{
++	int ret;
++
++	ret = regmap_field_write(i2c->fields[F_SCL_SEL], 1);
++	if (ret)
++		return ret;
++
++	return regmap_field_write(i2c->fields[F_EXT_SCK_5MS], 1);
++}
++
+ static int rtl9300_i2c_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -647,6 +659,31 @@ static const struct rtl9300_i2c_drv_data
  	.reg_addr_8bit_len = RTL9607_REG_ADDR_8BIT_LEN,
  };
  
 +static const struct rtl9300_i2c_drv_data rtl9603d_i2c_drv_data = {
 +	.field_desc = {
-+		[F_SCL_SEL]		= GLB_REG_FIELD(RTL9607_IO_MODE_EN, 13, 14),
++		[F_SCL_SEL]		= GLB_REG_FIELD(RTL9607_IO_MODE_EN, 12, 12),
 +		[F_EXT_SCK_5MS]		= MST_REG_FIELD(RTL9603D_I2C_CONFIG, 26, 26),
 +		[F_DEV_ADDR]		= MST_REG_FIELD(RTL9603D_I2C_CONFIG, 14, 20),
 +		[F_MEM_ADDR_WIDTH]	= MST_REG_FIELD(RTL9603D_I2C_CONFIG, 12, 13),
@@ -40,7 +59,7 @@ realtek,rtl9607{,c}-i2c unchanged.
 +	.select_scl = rtl9310_i2c_select_scl,
 +	.config_chan = rtl9607_i2c_config_chan,
 +	.config_clock = rtl9607_i2c_config_clock,
-+	.misc_init = rtl9607_i2c_init,
++	.misc_init = rtl9603d_i2c_init,
 +	.rd_reg = RTL9607_I2C_IND_RD,
 +	.wd_reg = RTL9607_I2C_IND_WD,
 +	.max_nchan = RTL9607_I2C_MUX_NCHAN,
@@ -51,7 +70,7 @@ realtek,rtl9607{,c}-i2c unchanged.
  static const struct of_device_id i2c_rtl9300_dt_ids[] = {
  	{ .compatible = "realtek,rtl9301-i2c", .data = (void *) &rtl9300_i2c_drv_data },
  	{ .compatible = "realtek,rtl9302b-i2c", .data = (void *) &rtl9300_i2c_drv_data },
-@@ -664,6 +690,7 @@ static const struct of_device_id i2c_rtl
+@@ -664,6 +701,7 @@ static const struct of_device_id i2c_rtl
  	{ .compatible = "realtek,rtl9313-i2c", .data = (void *) &rtl9310_i2c_drv_data },
  	{ .compatible = "realtek,rtl9607-i2c", .data = (void *) &rtl9607_i2c_drv_data },
  	{ .compatible = "realtek,rtl9607c-i2c", .data = (void *) &rtl9607_i2c_drv_data },
