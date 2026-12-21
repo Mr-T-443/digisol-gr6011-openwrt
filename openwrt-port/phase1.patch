@@ -1,0 +1,35 @@
+diff --git a/target/linux/realtek/base-files/etc/board.d/02_network b/target/linux/realtek/base-files/etc/board.d/02_network
+index ceb0599..173c08c 100644
+--- a/target/linux/realtek/base-files/etc/board.d/02_network
++++ b/target/linux/realtek/base-files/etc/board.d/02_network
+@@ -26,6 +26,7 @@ realtek_setup_interfaces()
+ 	case $board in
+ 	alphion,asee-1447|\
+ 	bt-pon,bt-g711ax|\
++	digisol,dg-gr6011|\
+ 	eltex,rg-5520)
+ 		ucidef_set_interface_lan "$lan_list"
+ 		;;
+diff --git a/target/linux/realtek/image/rtl960x.mk b/target/linux/realtek/image/rtl960x.mk
+index 579e8b7..f74d38f 100644
+--- a/target/linux/realtek/image/rtl960x.mk
++++ b/target/linux/realtek/image/rtl960x.mk
+@@ -25,6 +25,18 @@ define Device/bt-pon_bt-g711ax
+ endef
+ TARGET_DEVICES += bt-pon_bt-g711ax
+ 
++define Device/digisol_dg-gr6011
++  SOC := rtl9607
++  DEVICE_VENDOR := DIGISOL
++  DEVICE_MODEL := DG-GR6011
++  BLOCKSIZE := 64k
++  KERNEL_SIZE := 2560k
++  IMAGE_SIZE := 8704k
++  $(Device/kernel-lzma)
++  KERNEL := $$(KERNEL) | check-size $$(KERNEL_SIZE)
++endef
++TARGET_DEVICES += digisol_dg-gr6011
++
+ define Device/buffalo_wsr-1500ax2s
+   SOC := rtl8198d
+   DEVICE_VENDOR := Buffalo

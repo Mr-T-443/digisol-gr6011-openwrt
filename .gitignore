@@ -1,4 +1,5 @@
 # Large third-party clones / extracted binaries (keep locally, not in git)
+build/
 research/
 research2/
 firmware/

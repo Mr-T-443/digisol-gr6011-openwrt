@@ -1,0 +1,71 @@
+# DIGISOL DG-GR6011: Live-Silicon Verified Hardware Facts
+
+> **Captured:** 2026-12-21 via UART (`/dev/ttyUSB0`, 115200 8N1) on the live unit (stock `V1.0.00-240813`, `HW_PRIVATE_HWVER=HG-R14010G`, `HW_HWVER=V1.3`).
+> **Purpose:** Single source of truth for empirically verified hardware facts. Overrides pre-hardware assumptions in [02-boot-bringup.md](file:///home/shuhaib/routerv1/docs/research/02-boot-bringup.md) (notably **64 MiB RAM**, **U-Boot 2011.12.NA**, **`FMSH A14018` NOR flash**, **single LAN port = switch port 3 / PHY 3**, and **`Semtech GN25L95` BOSA**).
+
+---
+
+## 1. Corrections to Pre-Hardware Assumptions
+
+| Item | Pre-hardware assumption (`02-boot-bringup.md`) | Live-silicon truth | Evidence |
+|---|---|---|---|
+| **DRAM size** | 128 MiB (`0x8000000`) | **64 MiB DDR2 @ 525 MHz (`0x4000000`)** | Preloader `AK: DRAM size=0x4000000`; U-Boot `bdinfo` `memsize = 0x04000000`; Linux 4.4 `MemTotal: 52932 kB` |
+| **Bootloader** | U-Boot 2020.01 (`RTK# `) | **U-Boot 2011.12.NA** (`Jan 09 2023 - 11:16:22`), prompt **`9603CVD# `** | [uboot-info.txt](file:///home/shuhaib/routerv1/dumps/stock-240813/uboot-info.txt), [uboot-bootlog.txt](file:///home/shuhaib/routerv1/dumps/stock-240813/uboot-bootlog.txt) |
+| **U-Boot load addr** | `0x83000000` | **Use `0x81000000`** (U-Boot decompresses to `0x83c00000`, 60 MiB into 64 MiB RAM) | Preloader `Decompressing U-Boot (0x83c00000 <- 0x9fc143d0)` |
+| **U-Boot flash window** | `0x94000000` | **`0xb4000000`** (`img0_kernel=b4100000`) | U-Boot `bdinfo` + `printenv` |
+| **U-Boot `ping`** | Available | **Not compiled in** (`Unknown command 'ping'`) | U-Boot `help` |
+| **SPI NOR chip** | Unknown JEDEC | **Fudan Microelectronics `FMSH/A14018`** (FM25Q128, 16 MiB, 4 KiB erase) | Preloader/U-Boot probe; note Linux 6.18 has no `fmsh.c`, relies on SFDP |
+| **Single LAN port** | TBD | **Switch port 3, internal PHY 3** (`VS_PORT_REMAPPING=03,00,...`) | `diag port get phy-reg port 3 page 0 reg 1` -> `0x79A9` (ports 0..2 out of range) |
+| **BOSA / Laser driver** | Possible RTL8290B/C | **Semtech `GN25L95`** (no Realtek `europa` driver needed) | `flash get BOSA_VENDOR_NAME` / `BOSA_PART_NUMBER` |
+| **Env format** | Redundant 8K | **Confirmed `u-boot,env-redundant-count`**: 4-byte BE CRC32 over `[5:]`, 1-byte counter at `[4]` (`env`=0x02, `env2`=0x01) | Verified on `mtd1.bin` (`0x92631f38`) and `mtd2.bin` (`0x75d63524`) |
+| **`config_hs.xml`** | Plaintext (like `config_default_hs.xml`) | **XOR-encoded with `tecomtec`** on live unit (`ELAN_MAC_ADDR=00177ccd56ea`) | Verified in `var_config.tar.gz:config/config_hs.xml` |
+
+---
+
+## 2. Clocks, Memory & Registers (Preloader + U-Boot)
+
+- **Preloader:** `Preloader Bismarck3.5 RV:26f573b8 BD:23010911 TK:msdk-4.8.5-mips-EB-4.4-u0.9.33-m32ut-180206`
+- **Clocks:** `CPU:1050MHz, LX:200MHz, MEM:525MHz, SPIF:25MHz, SRAM:250MHz`
+  - `CPU: PLL_DIV:19+2, DIVN2:0; CMU MODE:0, DIV:0`
+  - `LXB: DIV:0+5`
+  - `N|F: PLL_DIV:0+4, CNTLR_DIV:(4+1)*2`
+- **CPU:** Dual-VPE `MIPS interAptiv V2.0` (`697.95` BogoMIPS per VPE in Linux 4.4)
+- **DRAM calibration:** `DCR=0x11221003`, `DTR[0:2]=0x77544726, 0x606051c, 0x3a17000`, `tRFC[2]=0x108(nS), tREF=1950(nS)`
+  - OpenWrt's `realtek_get_system_memory()` computes `((0x11221003>>28)&3)+((>>24)&3)+((>>20)&0xf)+((>>16)&0xf)+20 = 1+1+2+2+20 = 26` -> `64 MiB`.
+- **Key registers dumped in U-Boot (`9603CVD# `):**
+  - `0xb8001200` (`SFCR`..`SFDR`): `9fc00344 bbe14800 c8000c10 ff000000`
+  - `0xbb000000`: `00003fa0 00400024 00000000 00010a18`
+  - `0xbb023010`: `00000000 000000c0 0000000e 00180000`
+  - `0xbb000270`: `00000000 00000000`
+  - `0xb8000600` (`ip_en_rst`): `f000ffff 0034a104`
+  - `0xb800063c` (`ip_en_rst1`): `065c07f0 00000000`
+- **Factory MAC:** `ELAN_MAC_ADDR = 00:17:7c:cd:56:ea` (U-Boot env has placeholder `ethaddr=00:E0:4C:86:70:01`).
+
+---
+
+## 3. Exact Verified Flash Layout & Backup Checksums
+
+Backup directory: `/home/shuhaib/routerv1/dumps/stock-240813/` ([MANIFEST.txt](file:///home/shuhaib/routerv1/dumps/stock-240813/MANIFEST.txt), all `ok_sz=True`, `ok_md5=True`).
+
+| MTD | Offset | Size | Name | Contents | SHA-256 |
+|---|---|---|---|---|---|
+| `mtd0` | `0x000000` | `0x028000` (160K) | `boot` | Bismarck3.5 + U-Boot 2011.12.NA | `9bce11ce3eebe708349ecfa864e9c8a243dcedf0e23a6772346d7600f0a8ae27` |
+| `mtd1` | `0x028000` | `0x002000` (8K) | `env` | Redundant U-Boot env (cnt=`0x02`, CRC32 `0x92631f38`) | `71322556df60b872d8465e893ea1531a9de2feb373b6a66c389c69e3dfcb44e4` |
+| `mtd2` | `0x02a000` | `0x002000` (8K) | `env2` | Redundant U-Boot env (cnt=`0x01`, CRC32 `0x75d63524`) | `af608d76149b4c00c69a6855b5d5525a7f7661edf84d561ceeccbeccf294a869` |
+| `mtd3` | `0x02c000` | `0x0d4000` (848K) | `config` | JFFS2 `/var/config` (`config.xml`, `config_hs.xml`, `rtkbosa_k.bin`) | `3bc431dbc53faf37f55eb10551e91095569f3001f735dc0f0f5e1315574a0c5d` |
+| `mtd4` | `0x100000` | `0x280000` (2560K) | `k0` | Single shared kernel uImage (`Linux-4.4.140`, 2,268,651 B) | `22234399b97a8b09597878cf68e9bac1c28be348e1f542b1e7ddbe2ac06e279c` |
+| `mtd5` | `0x380000` | `0x600000` (6M) | `r0` | SquashFS LE rootfs (`V1.0.00-240813`) | `72eab58a1c62e192a6d2e37d6dfeafca1ce778a107ec30de74a923ef64a3e636` |
+| `mtd6` | `0x980000` | `0x600000` (6M) | `r1` | SquashFS LE rootfs (`V1.1.00-250121`) | `57bec46e25f73f7fcf67be350bfad94b12da4a147e563f06636118f4fe5fa030` |
+| `mtd7` | `0xf80000` | `0x080000` (512K) | `opt3` | SquashFS LE `/custconf` | `cf89e183c3e0733922e6134e8cd6b0983c2b4ef7abe8a2e4b774776d7bff675a` |
+| Full | `0x000000` | `0x1000000` (16M) | — | `gr6011-full-16m.bin` | `5e302662681f0dfe085df8a743baa58df98c7ba427389c8231140fcfcde5ff6f` |
+
+---
+
+## 4. Peripherals, IRQs & PON/VoIP Status
+
+- **Single LAN port:** Switch port 3, internal PHY 3 (`lan1` in OpenWrt). Hardware LED `pled5` = `&gpio0 12` (`LED_TYPE_UTP3`).
+- **GPIO LEDs:** `power` = `&gpio1 3` (active-low, default on), `internet` = `&gpio1 7` (active-low, default off; overlaps unused `pcie1` reset).
+- **Buttons:** `reset` = `&gpio1 5` (active-low, `KEY_RESTART`, stock IRQ 109), `btn,wifi` = `&gpio1 2` (template leftover, stock IRQ 106).
+- **PON (Phase 2):** `BOSA_VENDOR_NAME=Semtech`, `BOSA_PART_NUMBER=GN25L95`, `PON_MODE=2` (EPON), `WAN_PHY_PORT=5`, `PON_LED_SPEC=0`, `PORT_REMAPPING=00,01,02,03,08,...`. Calibration backed up in `var_config.tar.gz:config/rtkbosa_k.bin` (1024 B).
+- **FXS/VoIP (Phase 3):** Built-in DUSLIC XS (`drv_dxs_linux`), GIC IRQ 9 (`pcm0`), `FXSPORT_FLAG=0` in current config.
+- **Stock Linux 4.4 IRQs:** `0`/`1` `rtk-tick`, `9` `pcm0`, `15` `apl_sw`, `18` `rtk-gpio-2`, `21` `rtk-gpio-0`, `22` `rtk-gpio-1`, `23` `serial`, `36` `eth0`.
