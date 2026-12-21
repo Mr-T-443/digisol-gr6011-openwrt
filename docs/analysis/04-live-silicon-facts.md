@@ -90,3 +90,32 @@ Backup directory: `/home/shuhaib/routerv1/dumps/stock-240813/` ([MANIFEST.txt](f
 - **Front LEDs (top edge, L→R):** `PHONE`, `LAN`, `WAN`, `LOS`, `PON`, `POWER` (`LED4`, green).
 - **Ports (bottom edge, L→R):** SC/UPC fiber (blue), 1× GbE RJ45 (yellow), 1× FXS RJ11 (grey), Reset button `K1`, DC barrel jack `XS2` (12V).
 - **UART (`XS3`, left edge):** 4-pin (`VCC` marked with triangle, `TXD`, `RXD`, `GND`).
+
+---
+
+## 6. Verified RTL9603CVD Switch Core Register Map (`0x96032000`)
+
+Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x806adab0`, `rtk_table_t` @ `0x806b8820..0x806b88b8`), `GPL-for-GP3000` U-Boot `mach-rtl9603cvd/eth/re8670poll.c`, and live OpenWrt v4 regmap/MIB counters (TFTP `gr6011-initramfs-v4.bin` = 5,245,406 B matched CPU port 5 TX MIB `0x32280 + 0x0c = 0xdf5` = 3,573 pkts × 1,468 B).
+
+| Item | RTL9607C (11-port) | RTL9603CVD / RTL9601D (6-port) | Verification |
+|---|---|---|---|
+| Switch ports | `0..10` | **`0..5`** (`0..3` GPHY, `4` PON, **`5` CPU/GMAC0**) | `rtk_reg_t` `port=5..0` |
+| Default CPU port | `9` (`BIT(9)`) | **`5` (`BIT(5)`)** | Live MIB `0x32280` (TX) / `0x32880` (RX) |
+| `WRAP_GPHY_MISC` | `0x114` | **`0x0ec`** | `re8670poll.c` `MACReg(0xEC, 0x1)`; live `0x1` |
+| `FORCE_P_ABLTY(p)` | `0x1cc + 4*p` | **`0x198 + 4*p`** (`p=5 -> 0x1ac`) | `rtk_reg_t` idx 196; `re8670poll.c` `MACReg(0x1ac, 0x96)` |
+| `ABLTY_FORCE_MODE(p)` | `0x238 + 4*p` | **`0x1dc + 4*p`** (`p=5 -> 0x1f0`) | `rtk_reg_t` idx 203; `re8670poll.c` `MACReg(0x1f0, 0xffff)` |
+| `CPU_TAG_INSERT_CTRL` | `0x230f4` | **`0x2303c`** (`BIT(0)`) | `rtk_reg_t` idx 223; live `0x1` |
+| `CPU_TAG_AWARE_CTRL` | `0x230f8` | **`0x23040`** (`BIT(0)`) | `rtk_reg_t` idx 224; live `0x1` |
+| `GMAC_CPUTAGCR` (`+0x48`) | `0` (SW `tag_rtl8_4ap`) | Stock writes **`0x9022ff04`** (`EN_RX=1`, `TSIZE=2`, **`FMT=8` ApolloPro**, `RSIZE=2`, `PROTO=0xff/0x04`) | Disasm `0x8033e8c0` |
+| `PORT_ISOLATION(p)` | `0x27000 + 4*p` (11b) | **`0x27000 + 4*(p/2)`**, shift `12*(p%2)`, 12b mask | `rtk_reg_t` idx 515 (`bit=12, port=5..0`) |
+| `MSTI_CTRL(p)` | `0x1704c + 4*p` | **`0x1713c + 4*p`** (4 MSTIs × 2b) | `rtk_reg_t` idx 514; live `01713c..017150` all `0xff` |
+| `ACCEPT_MAX_LEN(p)` | `0x11028 + 4*p` | **`0x1100c + 4*p`** (14b) | `rtk_reg_t` idx 225 |
+| `LUT_LRN_LIMITNO(p)` | `0x17008 + 4*(p/2)` | Same (`12b`, 2 ports/word) | `rtk_reg_t` idx 473 |
+| `LUT_LEARN_OVER_CTRL` | `0x1c010` | Same (`2b/port`) | `rtk_reg_t` idx 470 |
+| `UNKNOWN_{BCAST,MCAST,UCAST}_FLOOD` | `0x1c028 / 2c / 30` | Same (`6b` mask `0x3f`) | `rtk_reg_t` idx 485/486/487; live all `0x3f` |
+| `VLAN_INGRESS` / `VLAN_CTRL` | `0x13004` / `0x13008` | Same | `rtk_reg_t` idx 497/499 |
+| `VLAN_PB_VID(p)` / `VLAN_EGR_TAG(p)` | `0x1300c + 4*(p/2)` / `0x2a000 + 4*p` | Same | `rtk_reg_t` idx 500/498 |
+| `VLAN` table word 0 | `mbr[10:0]`, `untag[21:11]`, `fid[23:22]`, `svlan[24]`, `ivl[25]`, `ext[30:26]` | **`mbr[5:0]`, `untag[11:6]`, `fid[13:12]`, `svlan[14]`, `ivl[15]`, `ext[20:16]`** | `rtk_table_t` @ `0x806b909c` |
+| `L2_UC` table word 2 | `spa[5:2]`, `age[8:6]`, `sa_blk[9]`, `da_blk[10]`, `arp[11]`, `ext[14:12]`, `valid[15]` | **`spa[4:2]`, `age[7:5]`, `sa_blk[8]`, `da_blk[9]`, `arp[10]`, `ext[13:11]`, `valid[14]`** | `rtk_table_t` @ `0x806b9114` |
+| `TBL_ACCESS` (`otto_table`) | `0x12000/04/08/1c` | Same (identical bitfields) | `rtk_reg_t` idx 735/736/737/738 |
+| MIB base / RX offset / stride | `0x32000` / `+0x600` / `0x80` | Same (`port 0..6`) | `rtk_reg_t` idx 569/570 + live TFTP |
