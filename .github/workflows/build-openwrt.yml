@@ -59,9 +59,9 @@ jobs:
           cp -r openwrt-port/target/linux/realtek/* openwrt/target/linux/realtek/
           git -C openwrt apply ../openwrt-port/phase1.patch
           cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
-          echo "CONFIG_CCACHE=y" >> openwrt/.config
+          printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_CCACHE=|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear)=)' openwrt/.config
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear)=)' openwrt/.config
 
       - name: Cache OpenWrt downloads
         uses: actions/cache@v6

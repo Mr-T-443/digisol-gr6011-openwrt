@@ -44,7 +44,16 @@
 #define RTL9603D_GISR1			0x0c
 #define RTL9603D_IRR0			0x10
 #define RTL9603D_IRR_COUNT		7
-#define RTL9603D_IRR_ROUTE_IP2		0x22222222u
+/*
+ * Empirically verified on live RTL9603D / RTL9601D-VD (0x96032000):
+ * IRR routing nibbles are 1-indexed relative to HW0 (CP0 IP2):
+ *   RS=1 -> CP0 Cause bit 10 (IP2 / cpuintc <2>)
+ *   RS=2 -> CP0 Cause bit 11 (IP3 / cpuintc <3>)
+ *   ...
+ *   RS=6 -> CP0 Cause bit 15 (IP7 / cpuintc <7>)
+ * RS=7 must NEVER be used (causes reset/fault).
+ */
+#define RTL9603D_IRR_ROUTE_IP2		0x11111111u
 
 static void __iomem *gisr_base;
 static struct irq_domain *gisr_domain;

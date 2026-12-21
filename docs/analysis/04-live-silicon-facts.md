@@ -72,7 +72,9 @@ Backup directory: `/home/shuhaib/routerv1/dumps/stock-240813/` ([MANIFEST.txt](f
 - **Chip ID & Interrupt Controller (verified 2026-12-22):**
   - OpenWrt `realtek_prom_init`: **`Realtek RTL9603D subtype 18 rev A (6608) SoC with 64 MB`**, `CPU0 revision is: 0001a020 (MIPS interAptiv)`.
   - Stock Linux 4.4: `chip Id 0x00009603, 0x96032000`, `MIPS CPS SMP unable to proceed without a CM`, **`GIC isn't present!`**, **128 KB L2 cache** (`CONFIG2: 80001307 -> 80000347`).
-  - Uses 64-source Realtek **GISR/GIMR** controller at `0x18003000` (VPE0) / `0x18003040` (VPE1): `GIMR0=+0x00`, `GIMR1=+0x04`, `GISR0=+0x08`, `GISR1=+0x0c`, `IRR0..6=+0x10..+0x28`, bank-1 cascade = `BIT(12)`.
+  - Uses 64-source Realtek **GISR/GIMR** controller at `0x18003000` (VPE0) / `0x18003040` (VPE1): `GIMR0=+0x00`, `GIMR1=+0x04`, `GISR0=+0x08`, `GISR1=+0x0c`, `IRR0..6=+0x10..+0x28`, bank-1 cascade = `BIT(12)` (verified: `timer0` sets `GISR1=0x800` and `GISR0=0x1000`, `GIMR0=0x1000` suffices).
+  - **Live-verified `IRR` routing (2026-12-22 via U-Boot uncached CP0 probe):** 1-indexed relative to `IP2` (`HW0`): `RS=1` -> `IP2` (`0x0400`), `RS=2` -> `IP3` (`0x0800`), `RS=3` -> `IP4` (`0x1000`), `RS=4` -> `IP5` (`0x2000`), `RS=5` -> `IP6` (`0x4000`), `RS=6` -> `IP7` (`0x8000`). **`RS=7` resets/faults the CPU.** (Do NOT use `0x22222222` — that routes to `IP3`, not `IP2`!)
+  - **Baseline CP0 regs (U-Boot):** `Status=0x00400004`, `Cause=0x3000004c`, `Config=0x80248483`, `Config1=0xfee3519e`, `Config2=0x80001307`, `Config3=0x82003e2c`, `IntCtl=0xfee3519e`, `EBase=0x80000000`, `PRId=0x0001a020`.
   - `gisr_translate_d2c` mappings: `timer0..5`=`43..48`, `pcm0`=`17`, `apl_sw`=`8`, `gpio2`=`32`, `gpio0`=`42`, `gpio1`=`41`, `uart0`=`49`, `uart1`=`50`, `wdt`=`39,40`, `snand`=`5`, `gmac0`=`26`, `pcie1`=`16`.
 
 ---
