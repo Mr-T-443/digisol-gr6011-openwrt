@@ -1,5 +1,5 @@
 diff --git a/target/linux/realtek/base-files/etc/board.d/02_network b/target/linux/realtek/base-files/etc/board.d/02_network
-index ceb0599..173c08c 100644
+index ceb0599..2a314f3 100644
 --- a/target/linux/realtek/base-files/etc/board.d/02_network
 +++ b/target/linux/realtek/base-files/etc/board.d/02_network
 @@ -26,6 +26,7 @@ realtek_setup_interfaces()
@@ -10,6 +10,51 @@ index ceb0599..173c08c 100644
  	eltex,rg-5520)
  		ucidef_set_interface_lan "$lan_list"
  		;;
+@@ -199,6 +200,44 @@ realtek_setup_macs()
+ 			[ -n "$lan_mac" ] && ucidef_set_network_device_mac $port $lan_mac
+ 		done
+ 		;;
++	digisol,dg-gr6011)
++		local mtd_idx mnt_dir
++		mtd_idx=$(find_mtd_index config)
++		if [ -n "$mtd_idx" ]; then
++			mnt_dir=$(mktemp -d 2>/dev/null || echo "/tmp/cfg_mac_$$")
++			mkdir -p "$mnt_dir"
++			if mount -t jffs2 -o ro "/dev/mtdblock${mtd_idx}" "$mnt_dir" 2>/dev/null; then
++				if [ -f "$mnt_dir/config_hs.xml" ]; then
++					lan_mac=$(hexdump -v -e '1/1 "%u\n"' "$mnt_dir/config_hs.xml" | awk '
++					BEGIN { k[0]=116; k[1]=101; k[2]=99; k[3]=111; k[4]=109; k[5]=116; k[6]=101; k[7]=99; i=0 }
++					function bxor(a, b, r, p) {
++						r=0; p=1
++						while (a>0 || b>0) {
++							if ((a%2)!=(b%2)) r+=p
++							a=int(a/2); b=int(b/2); p*=2
++						}
++						return r
++					}
++					{ printf "%c", bxor($1, k[i%8]); i++ }
++					' | sed -n 's/.*Name="ELAN_MAC_ADDR" Value="\([0-9A-Fa-f]*\)".*/\1/p' | head -n1)
++					lan_mac=$(macaddr_canonicalize "$lan_mac")
++				fi
++				umount "$mnt_dir" 2>/dev/null
++			fi
++			rmdir "$mnt_dir" 2>/dev/null
++		fi
++		case "$lan_mac" in
++		""|00:00:00:00:00:00)
++			logger -t 02_network "$board: ELAN_MAC_ADDR not found in config"
++			lan_mac=""
++			;;
++		esac
++		eth0_mac=$lan_mac
++		label_mac=$lan_mac
++		for port in $lan_list; do
++			[ -n "$lan_mac" ] && ucidef_set_network_device_mac $port $lan_mac
++		done
++		;;
+ 	buffalo,wsr-1500ax2s)
+ 		lan_mac=$(realtek_get_mac_xml /tmp/ubi_Config/config_hs.xml \
+ 			ELAN_MAC_ADDR)
 diff --git a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
 index d8c399a..0612128 100644
 --- a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
@@ -629,7 +674,7 @@ index c37b812..f416094 100644
  restore_standalone:
  	if (rtl960x_vlan_set_standalone(priv, port, true))
 diff --git a/target/linux/realtek/image/rtl960x.mk b/target/linux/realtek/image/rtl960x.mk
-index 579e8b7..f74d38f 100644
+index 579e8b7..31464e7 100644
 --- a/target/linux/realtek/image/rtl960x.mk
 +++ b/target/linux/realtek/image/rtl960x.mk
 @@ -25,6 +25,18 @@ define Device/bt-pon_bt-g711ax
@@ -640,7 +685,7 @@ index 579e8b7..f74d38f 100644
 +  SOC := rtl9607
 +  DEVICE_VENDOR := DIGISOL
 +  DEVICE_MODEL := DG-GR6011
-+  BLOCKSIZE := 64k
++  BLOCKSIZE := 4k
 +  KERNEL_SIZE := 2560k
 +  IMAGE_SIZE := 8704k
 +  $(Device/kernel-lzma)
@@ -652,10 +697,18 @@ index 579e8b7..f74d38f 100644
    SOC := rtl8198d
    DEVICE_VENDOR := Buffalo
 diff --git a/target/linux/realtek/rtl960x/config-6.18 b/target/linux/realtek/rtl960x/config-6.18
-index 85100e3..9d6f14b 100644
+index 85100e3..c811d3d 100644
 --- a/target/linux/realtek/rtl960x/config-6.18
 +++ b/target/linux/realtek/rtl960x/config-6.18
-@@ -170,6 +170,7 @@ CONFIG_MTD_NAND_ECC=y
+@@ -52,6 +52,7 @@ CONFIG_CRYPTO_LZO=y
+ CONFIG_CRYPTO_ZSTD=y
+ CONFIG_DEBUG_INFO=y
+ CONFIG_DEBUG_SECTION_MISMATCH=y
++CONFIG_DEVMEM=y
+ CONFIG_DMA_NEED_SYNC=y
+ CONFIG_DMA_NONCOHERENT=y
+ CONFIG_DTC=y
+@@ -170,6 +171,7 @@ CONFIG_MTD_NAND_ECC=y
  CONFIG_MTD_NAND_ECC_REALTEK=y
  CONFIG_MTD_SPI_NAND=y
  CONFIG_MTD_SPI_NOR=y
