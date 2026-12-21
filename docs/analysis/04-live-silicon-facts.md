@@ -119,3 +119,32 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 | `L2_UC` table word 2 | `spa[5:2]`, `age[8:6]`, `sa_blk[9]`, `da_blk[10]`, `arp[11]`, `ext[14:12]`, `valid[15]` | **`spa[4:2]`, `age[7:5]`, `sa_blk[8]`, `da_blk[9]`, `arp[10]`, `ext[13:11]`, `valid[14]`** | `rtk_table_t` @ `0x806b9114` |
 | `TBL_ACCESS` (`otto_table`) | `0x12000/04/08/1c` | Same (identical bitfields) | `rtk_reg_t` idx 735/736/737/738 |
 | MIB base / RX offset / stride | `0x32000` / `+0x600` / `0x80` | Same (`port 0..6`) | `rtk_reg_t` idx 569/570 + live TFTP |
+
+
+---
+
+## 7. Verified OpenWrt v6/v7 Benchmarks, I2C Pinmux & L2 Cache Routine
+
+### `iperf3` Throughput (no L2 cache, `nosmp`, 1000 Mbps full-duplex `br-lan`)
+| Test | v6 Baseline | v7 (`xmit_more` + cached `io_cmd` + `writel`) | Delta |
+|---|---|---|---|
+| Host → GR6011 (1-stream) | 389 Mbps (383 rx, 0 retr) | **391 Mbps** (386 rx, 0 retr) | +0.5% |
+| GR6011 → Host (1-stream) | 304 Mbps (0 retr) | **317 Mbps** (0 retr) | **+4.3%** |
+| Host → GR6011 (4-stream) | 401 Mbps (378 rx, 319 retr) | **401 Mbps** (377 rx, 327 retr) | — |
+| GR6011 → Host (4-stream) | 302 Mbps (0 retr) | **318 Mbps** (0 retr) | **+5.3%** |
+| Bidir (1+1) | 352 Mbps (235 + 117) | 350 Mbps (231 + 119) | — |
+| Interrupt batching | 5.84 pkts/IRQ | **6.77 pkts/IRQ** | **+16% fewer IRQs** |
+
+- **Reliability:** 1.45+ GB soak across v6/v7, `0` drops/discards/CRC errors, thermal steady `40.0 °C`.
+- **Factory MAC:** `eth0`, `lan1`, `br-lan` auto-configured to `00:17:7c:cd:56:ea` from `mtd3:config_hs.xml` (XOR `tecomtec`).
+- **SPI NOR / JFFS2:** All 8 MTDs use `erasesize = 0x1000` (4 KiB); `mtd3` mounts read-only cleanly with all 12 files.
+
+### Verified `RTL9603CVD` I2C Master 1 & `IO_MODE_EN`
+- `mst0`: `IND_WD=0xb0, IND_ADR=0xb8, IND_CMD=0xc0, IND_RD=0xc8, I2C_CONFIG=0x23004`.
+- **`mst1` (`GN25L95` BOSA):** `IND_WD=0xb4, IND_ADR=0xbc, IND_CMD=0xc4, IND_RD=0xcc, I2C_CONFIG=0x23008` (`+0x22f54` from `IND_WD`).
+- `I2C_IND_CMD` bits: `bit 3 = SLV_NACK`, `bit 2 = BUSY`, `bit 1 = RW_EN` (`0=read, 1=write`), `bit 0 = CMD_EN`.
+- **`IO_MODE_EN` (`0x1b023014`):** `BIT(12)` (`0x1000`) enables `mst1` (NOT `BIT(13)` as labeled in `pinctrl-rtl9607c.c`). Verified live with `0x50`/`0x51` ACK and `0x77` NACK (`cmd=0x08`).
+
+### Stock 128 KiB L2 Cache Enable Routine (`0x80011514..0x80011554`, 17 instructions)
+- Clears `CP0 Config2` bit 12 (`L2_BYPASS`: `0x80001307 -> 0x80000347`), zeros `TagLo` (sel 0) and `STagLo` (sel 4), invalidates/stores tags with `cache 0x8` (I-cache) and `cache 0xb` (`Index_Store_Tag_SD`) over 128 KiB in 32-byte steps, followed by `sync` + `jr.hb ra`.
+- **Deferred until user is physically present** (requires uncached early-boot execution; safe recovery available once back on-site).
