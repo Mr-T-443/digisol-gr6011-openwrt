@@ -10,6 +10,624 @@ index ceb0599..173c08c 100644
  	eltex,rg-5520)
  		ucidef_set_interface_lan "$lan_list"
  		;;
+diff --git a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
+index d8c399a..0612128 100644
+--- a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
++++ b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
+@@ -16,6 +16,7 @@
+ #include <linux/phy.h>
+ #include <linux/phylink.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/soc/realtek/otto_table.h>
+ #include <net/dsa.h>
+@@ -204,27 +205,72 @@ enum rtl960x_stp_state {
+ 	RTL960X_STP_STATE_FORWARDING = 3,
+ };
+ 
++static const struct rtl960x_switch_info rtl9607c_switch_info = {
++	.num_ports = 11,
++	.default_cpu_port = 9,
++	.wrap_gphy_misc = RTL960X_WRAP_GPHY_MISC,
++	.force_p_ablty_base = 0x1cc,
++	.ablty_force_mode_base = 0x238,
++	.cpu_tag_insert_ctrl = RTL960X_CPU_TAG_INSERT_CTRL,
++	.cpu_tag_aware_ctrl = RTL960X_CPU_TAG_AWARE_CTRL,
++	.piso_packed = false,
++	.piso_mask = RTL960X_PORT_ISOLATION_MASK,
++	.msti_ctrl_base = 0x1704c,
++	.accept_max_len_base = 0x11028,
++	.has_l2_flush = true,
++	.vlan_mbr_msk = GENMASK(10, 0),
++	.vlan_untag_msk = GENMASK(21, 11),
++	.vlan_fid_msk = GENMASK(23, 22),
++	.vlan_svlan_chk_msk = BIT(24),
++	.vlan_ivl_msk = BIT(25),
++	.vlan_ext_maskidx_msk = GENMASK(30, 26),
++	.l2_compact_spa = false,
++};
++
++/*
++ * RTL9603CVD / RTL9601D-VD (chip id 0x96032000) 6-port switch core.
++ * Offsets verified against stock Linux 4.4.140 rtk_reg_t/rtk_table_t,
++ * U-Boot re8670poll.c, and live hardware regmap/MIB counters.
++ */
++static const struct rtl960x_switch_info rtl9603d_switch_info = {
++	.num_ports = 6,
++	.default_cpu_port = 5,
++	.wrap_gphy_misc = 0x0ec,
++	.force_p_ablty_base = 0x198,
++	.ablty_force_mode_base = 0x1dc,
++	.cpu_tag_insert_ctrl = 0x2303c,
++	.cpu_tag_aware_ctrl = 0x23040,
++	.piso_packed = true,
++	.piso_mask = GENMASK(11, 0),
++	.msti_ctrl_base = 0x1713c,
++	.accept_max_len_base = 0x1100c,
++	.has_l2_flush = false,
++	.vlan_mbr_msk = GENMASK(5, 0),
++	.vlan_untag_msk = GENMASK(11, 6),
++	.vlan_fid_msk = GENMASK(13, 12),
++	.vlan_svlan_chk_msk = BIT(14),
++	.vlan_ivl_msk = BIT(15),
++	.vlan_ext_maskidx_msk = GENMASK(20, 16),
++	.l2_compact_spa = true,
++};
++
+ static int rtl960x_cpu_port_setup(struct rtl960x_dsa *priv, int port)
+ {
+ 	u32 gmac_id;
+ 	int ret;
+ 
+-	switch (port) {
+-	case RTL960X_DEFAULT_CPU_PORT:
++	if (port == priv->info->default_cpu_port)
+ 		gmac_id = 0;
+-		break;
+-	case 10:
++	else if (port == 10 && priv->info->num_ports > 10)
+ 		gmac_id = 1;
+-		break;
+-	case 7:
++	else if (port == 7 && priv->info->num_ports > 7)
+ 		gmac_id = 2;
+-		break;
+-	default:
++	else
+ 		return -EINVAL;
+-	}
+ 
+ 	/* Force the link to the GMAC up at 1000/full */
+-	ret = regmap_write(priv->map, RTL960X_FORCE_P_ABLTY_REG(port),
++	ret = regmap_write(priv->map,
++			   priv->info->force_p_ablty_base + port * 4,
+ 			   RTL960X_FORCE_P_ABLTY_NWAY |
+ 			   RTL960X_FORCE_P_ABLTY_LINK |
+ 			   RTL960X_FORCE_P_ABLTY_DUPLEX |
+@@ -233,27 +279,47 @@ static int rtl960x_cpu_port_setup(struct rtl960x_dsa *priv, int port)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_write(priv->map, RTL960X_ABLTY_FORCE_MODE_REG(port),
++	ret = regmap_write(priv->map,
++			   priv->info->ablty_force_mode_base + port * 4,
+ 			   0xffff);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_set_bits(priv->map, RTL960X_CPU_TAG_INSERT_CTRL, BIT(gmac_id));
++	ret = regmap_set_bits(priv->map, priv->info->cpu_tag_insert_ctrl,
++			      BIT(gmac_id));
+ 	if (ret)
+ 		return ret;
+ 
+-	return regmap_set_bits(priv->map, RTL960X_CPU_TAG_AWARE_CTRL, BIT(gmac_id));
++	return regmap_set_bits(priv->map, priv->info->cpu_tag_aware_ctrl,
++			       BIT(gmac_id));
+ }
+ 
+ static int rtl960x_port_set_isolation(struct rtl960x_dsa *priv, int port,
+ 				      u32 mask)
+ {
++	if (priv->info->piso_packed) {
++		u32 reg = 0x27000 + (port / 2) * 4;
++		u32 shift = (port % 2) * 12;
++
++		return regmap_update_bits(priv->map, reg,
++					  priv->info->piso_mask << shift,
++					  (mask & priv->info->piso_mask) << shift);
++	}
++
+ 	return regmap_write(priv->map, RTL960X_PORT_ISOLATION_REG(port), mask);
+ }
+ 
+ static int rtl960x_port_add_isolation(struct rtl960x_dsa *priv, int port,
+ 				      u32 mask)
+ {
++	if (priv->info->piso_packed) {
++		u32 reg = 0x27000 + (port / 2) * 4;
++		u32 shift = (port % 2) * 12;
++
++		return regmap_set_bits(priv->map, reg,
++				       (mask & priv->info->piso_mask) << shift);
++	}
++
+ 	return regmap_set_bits(priv->map, RTL960X_PORT_ISOLATION_REG(port),
+ 			       mask);
+ }
+@@ -261,6 +327,14 @@ static int rtl960x_port_add_isolation(struct rtl960x_dsa *priv, int port,
+ static int rtl960x_port_remove_isolation(struct rtl960x_dsa *priv, int port,
+ 					 u32 mask)
+ {
++	if (priv->info->piso_packed) {
++		u32 reg = 0x27000 + (port / 2) * 4;
++		u32 shift = (port % 2) * 12;
++
++		return regmap_clear_bits(priv->map, reg,
++					 (mask & priv->info->piso_mask) << shift);
++	}
++
+ 	return regmap_clear_bits(priv->map, RTL960X_PORT_ISOLATION_REG(port),
+ 				 mask);
+ }
+@@ -868,7 +942,8 @@ static void rtl960x_port_stp_state_set(struct dsa_switch *ds, int port,
+ 	 * offloaded, so mirror the port's single STP state into every MSTI.
+ 	 */
+ 	for (msti = 0; msti < RTL960X_NUM_MSTI; msti++)
+-		regmap_update_bits(priv->map, RTL960X_MSTI_CTRL_REG(port),
++		regmap_update_bits(priv->map,
++				   priv->info->msti_ctrl_base + port * 4,
+ 				   RTL960X_MSTI_CTRL_PORT_STATE_MASK(msti),
+ 				   field_prep(RTL960X_MSTI_CTRL_PORT_STATE_MASK(msti),
+ 					      val));
+@@ -987,7 +1062,7 @@ static int rtl960x_dsa_setup(struct dsa_switch *ds)
+ 	}
+ 
+ 	/* One reserved VID per offloaded bridge; DSA numbers them for us. */
+-	ds->max_num_bridges = RTL960X_NUM_BRIDGE_VIDS;
++	ds->max_num_bridges = priv->info->num_ports;
+ 
+ 	ds->assisted_learning_on_cpu_port = true;
+ 
+@@ -1004,7 +1079,7 @@ static int rtl960x_dsa_setup(struct dsa_switch *ds)
+ 	 * PHY_PATCH_DONE enables PHY control via SoC. This is required for PHY
+ 	 * access, including patching and must be set before the PHYs are probed.
+ 	 */
+-	ret = regmap_set_bits(priv->map, RTL960X_WRAP_GPHY_MISC,
++	ret = regmap_set_bits(priv->map, priv->info->wrap_gphy_misc,
+ 			      RTL960X_PHY_PATCH_DONE);
+ 	if (ret)
+ 		return ret;
+@@ -1176,6 +1251,16 @@ static int rtl960x_port_bridge_flags(struct dsa_switch *ds, int port,
+ static void rtl960x_dsa_phylink_get_caps(struct dsa_switch *ds, int port,
+ 					 struct phylink_config *config)
+ {
++	struct rtl960x_dsa *priv = ds->priv;
++
++	if (port == priv->info->default_cpu_port ||
++	    (port == 10 && priv->info->num_ports > 10)) {
++		__set_bit(PHY_INTERFACE_MODE_INTERNAL,
++			  config->supported_interfaces);
++		config->mac_capabilities = MAC_1000FD;
++		return;
++	}
++
+ 	switch (port) {
+ 	/* Ports connected to the integrated GPHYs. There is no MII pinout. */
+ 	case 0 ... 3:
+@@ -1219,7 +1304,8 @@ static void rtl960x_dsa_phylink_get_caps(struct dsa_switch *ds, int port,
+ static struct dsa_port *
+ rtl960x_dsa_preferred_default_local_cpu_port(struct dsa_switch *ds)
+ {
+-	struct dsa_port *cpu_dp = dsa_to_port(ds, RTL960X_DEFAULT_CPU_PORT);
++	struct rtl960x_dsa *priv = ds->priv;
++	struct dsa_port *cpu_dp = dsa_to_port(ds, priv->info->default_cpu_port);
+ 
+ 	if (dsa_port_is_cpu(cpu_dp))
+ 		return cpu_dp;
+@@ -1238,7 +1324,8 @@ static int rtl960x_port_change_mtu(struct dsa_switch *ds, int port,
+ 	dev_dbg(priv->dev, "port %d changing mtu to %d (frame size: %d)\n",
+ 		port, new_mtu, frame_size);
+ 
+-	return regmap_update_bits(priv->map, RTL960X_ACCEPT_MAX_LEN(port),
++	return regmap_update_bits(priv->map,
++				  priv->info->accept_max_len_base + port * 4,
+ 				  RTL960X_ACCEPT_MAX_LEN_MASK,
+ 				  FIELD_PREP(RTL960X_ACCEPT_MAX_LEN_MASK,
+ 					     frame_size));
+@@ -1332,6 +1419,9 @@ static int rtl960x_dsa_probe(struct platform_device *pdev)
+ 
+ 	priv->dev = dev;
+ 	priv->ds = ds;
++	priv->info = device_get_match_data(dev);
++	if (!priv->info)
++		return -ENODEV;
+ 
+ 	ret = devm_mutex_init(dev, &priv->l2_lock);
+ 	if (ret)
+@@ -1347,7 +1437,7 @@ static int rtl960x_dsa_probe(struct platform_device *pdev)
+ 				     "failed to get switch-core regmap\n");
+ 
+ 	ds->dev = dev;
+-	ds->num_ports = RTL960X_NUM_PORTS;
++	ds->num_ports = priv->info->num_ports;
+ 	ds->ops = &rtl960x_dsa_ops;
+ 	ds->phylink_mac_ops = &rtl960x_dsa_phylink_mac_ops;
+ 	ds->priv = priv;
+@@ -1376,7 +1466,8 @@ static void rtl960x_dsa_shutdown(struct platform_device *pdev)
+ }
+ 
+ static const struct of_device_id rtl960x_dsa_of_match[] = {
+-	{ .compatible = "realtek,rtl9607c-switch" },
++	{ .compatible = "realtek,rtl9607c-switch", .data = &rtl9607c_switch_info },
++	{ .compatible = "realtek,rtl9603d-switch", .data = &rtl9603d_switch_info },
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(of, rtl960x_dsa_of_match);
+diff --git a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.h b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.h
+index 755d09e..0607ebc 100644
+--- a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.h
++++ b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.h
+@@ -34,10 +34,35 @@
+ #define RTL960X_BRIDGE_VID(num)	(RTL960X_NUM_VLANS - 1 - (num))
+ #define RTL960X_BRIDGE_VID_MIN	RTL960X_BRIDGE_VID(RTL960X_NUM_BRIDGE_VIDS)
+ 
++struct rtl960x_switch_info {
++	u8 num_ports;
++	u8 default_cpu_port;
++	u32 wrap_gphy_misc;
++	u32 force_p_ablty_base;
++	u32 ablty_force_mode_base;
++	u32 cpu_tag_insert_ctrl;
++	u32 cpu_tag_aware_ctrl;
++	bool piso_packed;	/* 2 ports per word (12-bit masks) */
++	u32 piso_mask;
++	u32 msti_ctrl_base;
++	u32 accept_max_len_base;
++	bool has_l2_flush;
++	/* VLAN table entry bit layout */
++	u32 vlan_mbr_msk;
++	u32 vlan_untag_msk;
++	u32 vlan_fid_msk;
++	u32 vlan_svlan_chk_msk;
++	u32 vlan_ivl_msk;
++	u32 vlan_ext_maskidx_msk;
++	/* L2 UC entry word 2 uses 3-bit SPA (6-port RTL9603CVD) */
++	bool l2_compact_spa;
++};
++
+ struct rtl960x_dsa {
+ 	struct dsa_switch *ds;
+ 	struct device *dev;
+ 	struct regmap *map;
++	const struct rtl960x_switch_info *info;
+ 	/*
+ 	 * l2_lock keeps a whole FDB dump walk atomic against the FDB add/del
+ 	 * work items, which run from DSA's deferred workqueue, and serialises
+diff --git a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_l2.c b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_l2.c
+index 6c409a9..9a66c3f 100644
+--- a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_l2.c
++++ b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_l2.c
+@@ -52,6 +52,15 @@
+ #define RTL960X_L2_UC_D2_EXT_SPA_MSK		GENMASK(14, 12)
+ #define RTL960X_L2_UC_D2_VALID_MSK		BIT(15)
+ 
++/* RTL9603CVD (6-port) word 2 has 3-bit SPA, shifting upper fields down by 1 */
++#define RTL9603D_L2_UC_D2_SPA_MSK		GENMASK(4, 2)
++#define RTL9603D_L2_UC_D2_AGE_MSK		GENMASK(7, 5)
++#define RTL9603D_L2_UC_D2_SA_BLOCK_MSK		BIT(8)
++#define RTL9603D_L2_UC_D2_DA_BLOCK_MSK		BIT(9)
++#define RTL9603D_L2_UC_D2_ARP_USAGE_MSK		BIT(10)
++#define RTL9603D_L2_UC_D2_EXT_SPA_MSK		GENMASK(13, 11)
++#define RTL9603D_L2_UC_D2_VALID_MSK		BIT(14)
++
+ /*
+  * L2 flush command registers. Writing the control register with a port mode
+  * flush starts it for the ports set in the enable register; completion is
+@@ -88,7 +97,8 @@ struct rtl960x_l2_uc {
+ 	bool ctag_if;
+ };
+ 
+-static void rtl960x_l2_data_to_uc(const u32 *data, struct rtl960x_l2_uc *uc)
++static void rtl960x_l2_data_to_uc(struct rtl960x_dsa *priv, const u32 *data,
++				  struct rtl960x_l2_uc *uc)
+ {
+ 	u32 val;
+ 
+@@ -106,19 +116,30 @@ static void rtl960x_l2_data_to_uc(const u32 *data, struct rtl960x_l2_uc *uc)
+ 	val = FIELD_GET(RTL960X_L2_UC_D2_FID_HI_MSK, data[2]);
+ 	uc->key.fid |= FIELD_PREP(RTL960X_L2_UC_FID_HI_MSK, val);
+ 
+-	uc->port = FIELD_GET(RTL960X_L2_UC_D2_SPA_MSK, data[2]);
+-	uc->ext_port = FIELD_GET(RTL960X_L2_UC_D2_EXT_SPA_MSK, data[2]);
+-	uc->age = FIELD_GET(RTL960X_L2_UC_D2_AGE_MSK, data[2]);
+-	uc->valid = FIELD_GET(RTL960X_L2_UC_D2_VALID_MSK, data[2]);
++	if (priv->info->l2_compact_spa) {
++		uc->port = FIELD_GET(RTL9603D_L2_UC_D2_SPA_MSK, data[2]);
++		uc->ext_port = FIELD_GET(RTL9603D_L2_UC_D2_EXT_SPA_MSK, data[2]);
++		uc->age = FIELD_GET(RTL9603D_L2_UC_D2_AGE_MSK, data[2]);
++		uc->valid = FIELD_GET(RTL9603D_L2_UC_D2_VALID_MSK, data[2]);
++		uc->sa_block = FIELD_GET(RTL9603D_L2_UC_D2_SA_BLOCK_MSK, data[2]);
++		uc->da_block = FIELD_GET(RTL9603D_L2_UC_D2_DA_BLOCK_MSK, data[2]);
++		uc->arp_usage = FIELD_GET(RTL9603D_L2_UC_D2_ARP_USAGE_MSK, data[2]);
++	} else {
++		uc->port = FIELD_GET(RTL960X_L2_UC_D2_SPA_MSK, data[2]);
++		uc->ext_port = FIELD_GET(RTL960X_L2_UC_D2_EXT_SPA_MSK, data[2]);
++		uc->age = FIELD_GET(RTL960X_L2_UC_D2_AGE_MSK, data[2]);
++		uc->valid = FIELD_GET(RTL960X_L2_UC_D2_VALID_MSK, data[2]);
++		uc->sa_block = FIELD_GET(RTL960X_L2_UC_D2_SA_BLOCK_MSK, data[2]);
++		uc->da_block = FIELD_GET(RTL960X_L2_UC_D2_DA_BLOCK_MSK, data[2]);
++		uc->arp_usage = FIELD_GET(RTL960X_L2_UC_D2_ARP_USAGE_MSK, data[2]);
++	}
+ 	uc->is_static = FIELD_GET(RTL960X_L2_UC_D1_NOT_SALEARN_MSK, data[1]);
+-	uc->sa_block = FIELD_GET(RTL960X_L2_UC_D2_SA_BLOCK_MSK, data[2]);
+-	uc->da_block = FIELD_GET(RTL960X_L2_UC_D2_DA_BLOCK_MSK, data[2]);
+-	uc->arp_usage = FIELD_GET(RTL960X_L2_UC_D2_ARP_USAGE_MSK, data[2]);
+ 	uc->l3lookup = FIELD_GET(RTL960X_L2_UC_D1_L3LOOKUP_MSK, data[1]);
+ 	uc->ctag_if = FIELD_GET(RTL960X_L2_UC_D2_CTAG_IF_MSK, data[2]);
+ }
+ 
+-static void rtl960x_l2_uc_to_data(const struct rtl960x_l2_uc *uc, u32 *data)
++static void rtl960x_l2_uc_to_data(struct rtl960x_dsa *priv,
++				  const struct rtl960x_l2_uc *uc, u32 *data)
+ {
+ 	u32 val;
+ 
+@@ -140,13 +161,23 @@ static void rtl960x_l2_uc_to_data(const struct rtl960x_l2_uc *uc, u32 *data)
+ 	data[1] |= FIELD_PREP(RTL960X_L2_UC_D1_L3LOOKUP_MSK, uc->l3lookup);
+ 	data[1] |= FIELD_PREP(RTL960X_L2_UC_D1_NOT_SALEARN_MSK, uc->is_static);
+ 	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_CTAG_IF_MSK, uc->ctag_if);
+-	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_SPA_MSK, uc->port);
+-	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_AGE_MSK, uc->age);
+-	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_SA_BLOCK_MSK, uc->sa_block);
+-	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_DA_BLOCK_MSK, uc->da_block);
+-	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_ARP_USAGE_MSK, uc->arp_usage);
+-	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_EXT_SPA_MSK, uc->ext_port);
+-	data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_VALID_MSK, uc->valid);
++	if (priv->info->l2_compact_spa) {
++		data[2] |= FIELD_PREP(RTL9603D_L2_UC_D2_SPA_MSK, uc->port);
++		data[2] |= FIELD_PREP(RTL9603D_L2_UC_D2_AGE_MSK, uc->age);
++		data[2] |= FIELD_PREP(RTL9603D_L2_UC_D2_SA_BLOCK_MSK, uc->sa_block);
++		data[2] |= FIELD_PREP(RTL9603D_L2_UC_D2_DA_BLOCK_MSK, uc->da_block);
++		data[2] |= FIELD_PREP(RTL9603D_L2_UC_D2_ARP_USAGE_MSK, uc->arp_usage);
++		data[2] |= FIELD_PREP(RTL9603D_L2_UC_D2_EXT_SPA_MSK, uc->ext_port);
++		data[2] |= FIELD_PREP(RTL9603D_L2_UC_D2_VALID_MSK, uc->valid);
++	} else {
++		data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_SPA_MSK, uc->port);
++		data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_AGE_MSK, uc->age);
++		data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_SA_BLOCK_MSK, uc->sa_block);
++		data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_DA_BLOCK_MSK, uc->da_block);
++		data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_ARP_USAGE_MSK, uc->arp_usage);
++		data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_EXT_SPA_MSK, uc->ext_port);
++		data[2] |= FIELD_PREP(RTL960X_L2_UC_D2_VALID_MSK, uc->valid);
++	}
+ }
+ 
+ /* DSA VID 0 is the VLAN-unaware database, shared by all bridges as FID 1. */
+@@ -183,7 +214,7 @@ struct rtl960x_fdb_entry {
+  * Return: 0 on success, %-ENOENT if the table holds no unicast entry for
+  * @port, or a negative error code on failure.
+  */
+-static int rtl960x_l2_get_next_uc(int *addr, int port,
++static int rtl960x_l2_get_next_uc(struct rtl960x_dsa *priv, int *addr, int port,
+ 				  struct rtl960x_fdb_entry *entry)
+ {
+ 	u32 data[RTL960X_L2_ENTRY_SIZE] = { 0 };
+@@ -196,7 +227,7 @@ static int rtl960x_l2_get_next_uc(int *addr, int port,
+ 		return ret;
+ 
+ 	*addr = ret;
+-	rtl960x_l2_data_to_uc(data, &uc);
++	rtl960x_l2_data_to_uc(priv, data, &uc);
+ 
+ 	ether_addr_copy(entry->mac_addr, uc.key.mac_addr);
+ 	/*
+@@ -220,7 +251,7 @@ static int rtl960x_l2_get_next_uc(int *addr, int port,
+  * Return: 0 on success, %-ENOSPC if the table has no slot for the key, or a
+  * negative error code on failure.
+  */
+-static int rtl960x_l2_add_uc(int port,
++static int rtl960x_l2_add_uc(struct rtl960x_dsa *priv, int port,
+ 			     const unsigned char mac_addr[static ETH_ALEN],
+ 			     u16 vid)
+ {
+@@ -239,7 +270,7 @@ static int rtl960x_l2_add_uc(int port,
+ 	uc.is_static = true;
+ 	uc.age = RTL960X_L2_AGE_MAX;
+ 	uc.valid = true;
+-	rtl960x_l2_uc_to_data(&uc, data);
++	rtl960x_l2_uc_to_data(priv, &uc, data);
+ 
+ 	ret = otto_table_l2_write(RTL9607C_TBL_L2_UC, 0, &data, 0,
+ 				  OTTO_TABLE_L2_METHOD_MAC);
+@@ -273,7 +304,7 @@ static int rtl960x_l2_del_uc(struct rtl960x_dsa *priv,
+ 	 */
+ 	uc.valid = false;
+ 	uc.age = 0;
+-	rtl960x_l2_uc_to_data(&uc, data);
++	rtl960x_l2_uc_to_data(priv, &uc, data);
+ 
+ 	ret = otto_table_l2_write(RTL9607C_TBL_L2_UC, 0, &data, 0,
+ 				  OTTO_TABLE_L2_METHOD_MAC);
+@@ -300,6 +331,9 @@ int rtl960x_l2_flush(struct rtl960x_dsa *priv, int port)
+ 	u32 val;
+ 	int ret;
+ 
++	if (!priv->info->has_l2_flush)
++		return 0;
++
+ 	mutex_lock(&priv->l2_lock);
+ 
+ 	ret = regmap_write(priv->map, RTL960X_L2_FLUSH_CTRL_REG,
+@@ -353,7 +387,7 @@ int rtl960x_port_fdb_add(struct dsa_switch *ds, int port,
+ 		__func__, port, addr, vid, db.type);
+ 
+ 	mutex_lock(&priv->l2_lock);
+-	ret = rtl960x_l2_add_uc(port, addr, vid);
++	ret = rtl960x_l2_add_uc(priv, port, addr, vid);
+ 	mutex_unlock(&priv->l2_lock);
+ 
+ 	if (ret)
+@@ -423,7 +457,7 @@ int rtl960x_port_fdb_dump(struct dsa_switch *ds, int port,
+ 	while (true) {
+ 		start_addr = addr;
+ 
+-		ret = rtl960x_l2_get_next_uc(&addr, port, &entry);
++		ret = rtl960x_l2_get_next_uc(priv, &addr, port, &entry);
+ 		dev_dbg(priv->dev, "%s addr:%d mac:%pM vid:%d static:%d ret:%d\n",
+ 			__func__, addr, entry.mac_addr, entry.vid,
+ 			entry.is_static, ret);
+diff --git a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_vlan.c b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_vlan.c
+index c37b812..f416094 100644
+--- a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_vlan.c
++++ b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_vlan.c
+@@ -83,8 +83,10 @@ struct rtl960x_vlan4k {
+ 	u8 ext_maskidx;
+ };
+ 
+-static int rtl960x_vlan_4k_read(u16 vid, struct rtl960x_vlan4k *vlan4k)
++static int rtl960x_vlan_4k_read(struct rtl960x_dsa *priv, u16 vid,
++				struct rtl960x_vlan4k *vlan4k)
+ {
++	const struct rtl960x_switch_info *info = priv->info;
+ 	u32 data[RTL960X_VLAN_ENTRY_SIZE];
+ 	int ret;
+ 
+@@ -94,28 +96,28 @@ static int rtl960x_vlan_4k_read(u16 vid, struct rtl960x_vlan4k *vlan4k)
+ 
+ 	memset(vlan4k, 0, sizeof(*vlan4k));
+ 	vlan4k->vid = vid;
+-	vlan4k->member = FIELD_GET(RTL960X_VLAN_ENTRY_MBR_MSK, data[0]);
+-	vlan4k->untag = FIELD_GET(RTL960X_VLAN_ENTRY_UNTAG_MSK, data[0]);
+-	vlan4k->fid = FIELD_GET(RTL960X_VLAN_ENTRY_FID_MSTI_MSK, data[0]);
+-	vlan4k->svlan_chk = FIELD_GET(RTL960X_VLAN_ENTRY_SVLAN_CHK_MSK, data[0]);
+-	vlan4k->ivl = FIELD_GET(RTL960X_VLAN_ENTRY_IVL_MSK, data[0]);
+-	vlan4k->ext_maskidx = FIELD_GET(RTL960X_VLAN_ENTRY_EXT_MASKIDX_MSK,
+-					data[0]);
++	vlan4k->member = field_get(info->vlan_mbr_msk, data[0]);
++	vlan4k->untag = field_get(info->vlan_untag_msk, data[0]);
++	vlan4k->fid = field_get(info->vlan_fid_msk, data[0]);
++	vlan4k->svlan_chk = field_get(info->vlan_svlan_chk_msk, data[0]);
++	vlan4k->ivl = field_get(info->vlan_ivl_msk, data[0]);
++	vlan4k->ext_maskidx = field_get(info->vlan_ext_maskidx_msk, data[0]);
+ 
+ 	return 0;
+ }
+ 
+-static int rtl960x_vlan_4k_write(const struct rtl960x_vlan4k *vlan4k)
++static int rtl960x_vlan_4k_write(struct rtl960x_dsa *priv,
++				 const struct rtl960x_vlan4k *vlan4k)
+ {
++	const struct rtl960x_switch_info *info = priv->info;
+ 	u32 data[RTL960X_VLAN_ENTRY_SIZE];
+ 
+-	data[0] = FIELD_PREP(RTL960X_VLAN_ENTRY_MBR_MSK, vlan4k->member) |
+-		  FIELD_PREP(RTL960X_VLAN_ENTRY_UNTAG_MSK, vlan4k->untag) |
+-		  FIELD_PREP(RTL960X_VLAN_ENTRY_FID_MSTI_MSK, vlan4k->fid) |
+-		  FIELD_PREP(RTL960X_VLAN_ENTRY_SVLAN_CHK_MSK, vlan4k->svlan_chk) |
+-		  FIELD_PREP(RTL960X_VLAN_ENTRY_IVL_MSK, vlan4k->ivl) |
+-		  FIELD_PREP(RTL960X_VLAN_ENTRY_EXT_MASKIDX_MSK,
+-			     vlan4k->ext_maskidx);
++	data[0] = field_prep(info->vlan_mbr_msk, vlan4k->member) |
++		  field_prep(info->vlan_untag_msk, vlan4k->untag) |
++		  field_prep(info->vlan_fid_msk, vlan4k->fid) |
++		  field_prep(info->vlan_svlan_chk_msk, vlan4k->svlan_chk) |
++		  field_prep(info->vlan_ivl_msk, vlan4k->ivl) |
++		  field_prep(info->vlan_ext_maskidx_msk, vlan4k->ext_maskidx);
+ 
+ 	return otto_table_write(RTL9607C_TBL_VLAN, vlan4k->vid, &data);
+ }
+@@ -152,7 +154,7 @@ static int rtl960x_vlan_4k_sync(struct rtl960x_dsa *priv, u16 vid)
+ 		vlan.ivl = true;
+ 	}
+ 
+-	return rtl960x_vlan_4k_write(&vlan);
++	return rtl960x_vlan_4k_write(priv, &vlan);
+ }
+ 
+ static int rtl960x_vlan_4k_sync_all(struct rtl960x_dsa *priv)
+@@ -197,7 +199,7 @@ static int rtl960x_vlan_set_transparent(struct rtl960x_dsa *priv, u16 ports,
+ 	if (!ports)
+ 		return 0;
+ 
+-	for (p = 0; p < RTL960X_NUM_PORTS; p++) {
++	for (p = 0; p < priv->info->num_ports; p++) {
+ 		if (!(ports & BIT(p)))
+ 			continue;
+ 		ret = rtl960x_vlan_set_egress_mode(priv, p, transparent);
+@@ -213,7 +215,7 @@ static int rtl960x_vlan_set_transparent(struct rtl960x_dsa *priv, u16 ports,
+ 
+ restore:
+ 	priv->transparent = old;
+-	for (p = 0; p < RTL960X_NUM_PORTS; p++)
++	for (p = 0; p < priv->info->num_ports; p++)
+ 		if ((ports & BIT(p)) &&
+ 		    rtl960x_vlan_set_egress_mode(priv, p, !transparent))
+ 			dev_warn(priv->dev,
+@@ -235,7 +237,7 @@ static int rtl960x_vlan_set_standalone(struct rtl960x_dsa *priv, int port,
+ 	struct rtl960x_vlan4k vlan;
+ 	int ret;
+ 
+-	ret = rtl960x_vlan_4k_read(RTL960X_STANDALONE_VID, &vlan);
++	ret = rtl960x_vlan_4k_read(priv, RTL960X_STANDALONE_VID, &vlan);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -247,7 +249,7 @@ static int rtl960x_vlan_set_standalone(struct rtl960x_dsa *priv, int port,
+ 		vlan.untag &= ~BIT(port);
+ 	}
+ 
+-	ret = rtl960x_vlan_4k_write(&vlan);
++	ret = rtl960x_vlan_4k_write(priv, &vlan);
+ 	if (ret || !standalone)
+ 		return ret;
+ 
+@@ -282,7 +284,7 @@ int rtl960x_vlan_setup(struct dsa_switch *ds)
+ 	vlan.vid = RTL960X_STANDALONE_VID;
+ 	vlan.member = all;
+ 	vlan.untag = all;
+-	ret = rtl960x_vlan_4k_write(&vlan);
++	ret = rtl960x_vlan_4k_write(priv, &vlan);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -301,7 +303,7 @@ int rtl960x_vlan_setup(struct dsa_switch *ds)
+ 	vlan = (struct rtl960x_vlan4k){};
+ 	for (vid = RTL960X_BRIDGE_VID_MIN; vid < RTL960X_NUM_VLANS; vid++) {
+ 		vlan.vid = vid;
+-		ret = rtl960x_vlan_4k_write(&vlan);
++		ret = rtl960x_vlan_4k_write(priv, &vlan);
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -372,7 +374,7 @@ static int rtl960x_bridge_vlan_write(struct rtl960x_dsa *priv,
+ 		vlan.fid = 1;
+ 	}
+ 
+-	return rtl960x_vlan_4k_write(&vlan);
++	return rtl960x_vlan_4k_write(priv, &vlan);
+ }
+ 
+ /* Transparency and ingress filter of @ports; restores both on failure. */
+@@ -548,7 +550,7 @@ int rtl960x_vlan_port_bridge_join(struct dsa_switch *ds, int port,
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = rtl960x_vlan_4k_read(vid, &old_vlan);
++	ret = rtl960x_vlan_4k_read(priv, vid, &old_vlan);
+ 	if (ret)
+ 		goto restore_standalone;
+ 	ret = rtl960x_bridge_vlan_write(priv, bridge.num, ports);
+@@ -582,7 +584,7 @@ int rtl960x_vlan_port_bridge_join(struct dsa_switch *ds, int port,
+ 	return 0;
+ 
+ restore_vlan:
+-	if (rtl960x_vlan_4k_write(&old_vlan))
++	if (rtl960x_vlan_4k_write(priv, &old_vlan))
+ 		dev_warn(priv->dev, "failed to restore bridge VLAN %u\n", vid);
+ restore_standalone:
+ 	if (rtl960x_vlan_set_standalone(priv, port, true))
 diff --git a/target/linux/realtek/image/rtl960x.mk b/target/linux/realtek/image/rtl960x.mk
 index 579e8b7..f74d38f 100644
 --- a/target/linux/realtek/image/rtl960x.mk
@@ -33,3 +651,15 @@ index 579e8b7..f74d38f 100644
  define Device/buffalo_wsr-1500ax2s
    SOC := rtl8198d
    DEVICE_VENDOR := Buffalo
+diff --git a/target/linux/realtek/rtl960x/config-6.18 b/target/linux/realtek/rtl960x/config-6.18
+index 85100e3..9d6f14b 100644
+--- a/target/linux/realtek/rtl960x/config-6.18
++++ b/target/linux/realtek/rtl960x/config-6.18
+@@ -170,6 +170,7 @@ CONFIG_MTD_NAND_ECC=y
+ CONFIG_MTD_NAND_ECC_REALTEK=y
+ CONFIG_MTD_SPI_NAND=y
+ CONFIG_MTD_SPI_NOR=y
++CONFIG_MTD_SPI_NOR_USE_4K_SECTORS=y
+ CONFIG_MTD_SPLIT_BRNIMAGE_FW=y
+ CONFIG_MTD_SPLIT_EVA_FW=y
+ CONFIG_MTD_SPLIT_FIRMWARE=y

@@ -26,10 +26,6 @@
 #include <linux/of_irq.h>
 #include <linux/spinlock.h>
 
-#ifdef CONFIG_MIPS
-#include <asm/mipsregs.h>
-#endif
-
 #define RTL9603D_NUM_IRQS		64
 #define RTL9603D_SRC_PERIPHERAL		12
 #define RTL9603D_SRC_TMO		31
@@ -58,9 +54,6 @@
 static void __iomem *gisr_base;
 static struct irq_domain *gisr_domain;
 static DEFINE_RAW_SPINLOCK(gisr_lock);
-
-static unsigned int dbg_unmask_cnt;
-static unsigned int dbg_dispatch_cnt;
 
 static inline u32 gisr_reg_mask(irq_hw_number_t hw)
 {
@@ -100,16 +93,6 @@ static void rtl9603d_gisr_unmask(struct irq_data *d)
 		val |= RTL9603D_CASCADE_MASK;
 	__raw_writel(val, reg);
 	raw_spin_unlock_irqrestore(&gisr_lock, flags);
-
-	if (dbg_unmask_cnt < 10) {
-		dbg_unmask_cnt++;
-		pr_info("rtl9603d-gisr: unmask hw=%lu GIMR=%08x/%08x GISR=%08x/%08x\n",
-			hw,
-			__raw_readl(gisr_base + RTL9603D_GIMR0),
-			__raw_readl(gisr_base + RTL9603D_GIMR1),
-			__raw_readl(gisr_base + RTL9603D_GISR0),
-			__raw_readl(gisr_base + RTL9603D_GISR1));
-	}
 }
 
 static struct irq_chip rtl9603d_gisr_chip = {
@@ -142,14 +125,6 @@ static void rtl9603d_gisr_handler(struct irq_desc *desc)
 		~RTL9603D_CASCADE_MASK;
 	pend1 = __raw_readl(gisr_base + RTL9603D_GISR1) &
 		__raw_readl(gisr_base + RTL9603D_GIMR1);
-
-	if (dbg_dispatch_cnt < 6) {
-		dbg_dispatch_cnt++;
-		pr_info("rtl9603d-gisr: irq #%u pend=%08x/%08x GISR=%08x/%08x\n",
-			dbg_dispatch_cnt, pend0, pend1,
-			__raw_readl(gisr_base + RTL9603D_GISR0),
-			__raw_readl(gisr_base + RTL9603D_GISR1));
-	}
 
 	while (pend0) {
 		unsigned int hw = __ffs(pend0);
@@ -208,17 +183,8 @@ static int __init rtl9603d_gisr_of_init(struct device_node *node,
 
 	irq_set_chained_handler(parent_irq, rtl9603d_gisr_handler);
 
-#ifdef CONFIG_MIPS
-	pr_info("rtl9603d-gisr: 64 IRQs on parent %d GIMR=%08x/%08x IRR4=%08x ST=%08x CA=%08x\n",
-		parent_irq,
-		__raw_readl(gisr_base + RTL9603D_GIMR0),
-		__raw_readl(gisr_base + RTL9603D_GIMR1),
-		__raw_readl(gisr_base + RTL9603D_IRR0 + 4 * 4),
-		read_c0_status(), read_c0_cause());
-#else
 	pr_info("rtl9603d-gisr: initialized 64 IRQs on parent IRQ %d\n",
 		parent_irq);
-#endif
 
 	return 0;
 }
