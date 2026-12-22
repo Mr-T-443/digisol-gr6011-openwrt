@@ -39,6 +39,10 @@ struct sim_drv {
 	int ring_off_calls;
 	int lb_off_calls;
 	int lf_disabled_calls;
+	bool pcm_started;
+	int pcm_start_calls;
+	int pcm_stop_calls;
+	bool last_start_lb;
 	uint32_t now_ms;
 	struct fxs_fsm fsm;
 	struct sim_ev_ring evq;
@@ -73,6 +77,11 @@ static int sim_open(struct sim_drv *d)
 	if (d->open_cnt != 0)
 		return -EBUSY;
 	d->open_cnt = 1;
+	if (d->pcm_bound && !d->pcm_started) {
+		d->pcm_started = true;
+		d->pcm_start_calls++;
+		d->last_start_lb = false;
+	}
 	return 0;
 }
 
@@ -85,6 +94,10 @@ static void sim_release(struct sim_drv *d)
 	if (d->fsm.state == RTKFXS_ST_RINGING) {
 		(void)fxs_fsm_step(&d->fsm, FXS_EVT_RING_STOP, d->now_ms, 0U);
 		d->ring_off_calls++;
+	}
+	if (d->pcm_started) {
+		d->pcm_started = false;
+		d->pcm_stop_calls++;
 	}
 	d->open_cnt = 0;
 }
@@ -198,8 +211,6 @@ static void test_abi_and_open(void)
 static void test_ring_release_and_timeout(void)
 {
 	static struct sim_drv d;
-	struct rtkfxs_ring_req rr;
-	struct rtkfxs_selftest st;
 	struct rtkfxs_event ev;
 	int rc;
 
@@ -225,11 +236,26 @@ static void test_ring_release_and_timeout(void)
 	rc = sim_ioctl(&d, (unsigned long)RTKFXS_IOC_GET_EVENT, &ev);
 	assert(rc == 0 && ev.type == (uint32_t)RTKFXS_EV_FAULT);
 
-	/* Recover -> IDLE, test ring bounds & mid-ring release() cleanup */
-	rc = (int)fxs_fsm_step(&d.fsm, FXS_EVT_RECOVER, d.now_ms, 0U); assert(rc == FXS_FSM_OK);
+	sim_release(&d);
+}
+
+static void test_ring_bounds_and_release(void)
+{
+	static struct sim_drv d;
+	struct rtkfxs_ring_req rr;
+	struct rtkfxs_selftest st;
+	int rc;
+
+	memset(&d, 0, sizeof(d));
+	d.pcm_bound = true;
+	d.dxs_bound = true;
+	d.now_ms = 100U;
+	fxs_fsm_init(&d.fsm, d.now_ms);
+	rc = sim_open(&d); assert(rc == 0);
 	rc = (int)fxs_fsm_step(&d.fsm, FXS_EVT_PROBE_START, d.now_ms, 0U); assert(rc == FXS_FSM_OK);
 	rc = (int)fxs_fsm_step(&d.fsm, FXS_EVT_PROBE_OK, d.now_ms, 0U); assert(rc == FXS_FSM_OK);
 	rc = (int)fxs_fsm_step(&d.fsm, FXS_EVT_CAL_OK, d.now_ms, 0U); assert(rc == FXS_FSM_OK);
+
 
 	memset(&rr, 0, sizeof(rr));
 	rr.enable = 1U;
@@ -254,7 +280,25 @@ static void test_ring_release_and_timeout(void)
 	sim_release(&d);
 	assert(d.fsm.state == RTKFXS_ST_IDLE);
 	assert(d.ring_off_calls == 1 && d.lb_off_calls == 1 && d.open_cnt == 0);
+	assert(!d.pcm_started && d.pcm_start_calls == 1 && d.pcm_stop_calls == 1 && !d.last_start_lb);
 
+}
+
+static void test_ring_trip(void)
+{
+	static struct sim_drv d;
+	struct rtkfxs_ring_req rr;
+	int rc;
+
+	memset(&d, 0, sizeof(d));
+	d.pcm_bound = true;
+	d.dxs_bound = true;
+	fxs_fsm_init(&d.fsm, 0U);
+	(void)fxs_fsm_step(&d.fsm, FXS_EVT_PROBE_START, 0U, 0U);
+	(void)fxs_fsm_step(&d.fsm, FXS_EVT_PROBE_OK, 0U, 0U);
+	(void)fxs_fsm_step(&d.fsm, FXS_EVT_CAL_OK, 0U, 0U);
+	memset(&rr, 0, sizeof(rr));
+	rr.enable = 1U; rr.freq_hz = 25U;
 	/* Mid-ring OFF_HOOK triggers instant ring-trip -> CONNECTED */
 	rc = sim_open(&d); assert(rc == 0);
 	rr.duration_ms = 5000U;
@@ -270,6 +314,8 @@ int main(void)
 {
 	test_abi_and_open();
 	test_ring_release_and_timeout();
+	test_ring_bounds_and_release();
+	test_ring_trip();
 	printf("PASS: test_rtkfxs_chardev_logic (_IOWR, single-open, -ENODEV, ring cap, release cleanup, 5s timeout, ring-trip)\n");
 	return 0;
 }
