@@ -1,81 +1,129 @@
-# DG-GR6011 OpenWrt Optimization & Profiling Backlog
+# DG-GR6011 OpenWrt Optimization & Profiling Plan (`v32` Baseline)
 
-Measurable performance, memory, flash, latency, and power backlog for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, dual-VPE MIPS interAptiv V2.0 @ `1050 MHz`, `128 KiB` L2, `64 MiB` DDR2 SiP, `16 MiB` SPI NOR).
+Grounded, prioritized optimization plan for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, dual-VPE MIPS interAptiv V2.0 @ `1050 MHz`, `128 KiB` L2, `64 MiB` DDR2 SiP, `16 MiB` SPI NOR, OpenWrt `Linux 6.18.68`, `mips_24kc_musl` BE).
 
-> **Discipline:** Change one variable at a time, capture baselines before editing, verify `ERR: 0` / `0` packet drops / `0` EPON deregs / thermal headroom after each change, and keep code simple and boring. Estimates below are approximate ranges pending live profiling.
+> **Discipline:** Change one variable at a time, capture baselines before editing, verify `ERR: 0`, zero packet drops, zero EPON deregs, and cool thermals after every change. Impact figures are realistic estimates pending live profiling rather than guarantees.
 
----
-
-## 1. Current Verified Baseline (`v27` / `0132281`)
-
-| Metric | Baseline Value | Notes |
-|---|---|---|
-| Kernel / OpenWrt | `Linux 6.18.68` / `b4e9ce138397` | `mips_24kc_musl` BE, 2 VPEs (`697.95 BogoMIPS` each) |
-| Image size (`squashfs`) | `5,775,631 B` (`~5.51 MiB`) | Fits inside `14.5 MiB` `firmware` (`0x100000..0xf80000`) |
-| Free JFFS2 `/overlay` | `~8.5 MiB` | After first-boot format |
-| Free RAM (idle w/ EPON + PPPoE) | `~22.9 MiB` / `~64 MiB` | With `oamd` + `pppd` + `dnsmasq` running |
-| LAN `lan1` `iperf3` (`v15` peak) | `645` RX / `468` TX / `591` Bidir Mbps | `eth0` IRQ 26 pinned to `CPU1`, `0` drops |
-| Live FTTH HTTP (4-stream) | `101 Mbps` (`101.5 MB / 8 s`) | `ping 1.1.1.1`: `7.19 ms`, `cloudflare.com`: `5.69 ms` |
-| Soak stability (`2.5 h`) | `0` deregs, `0` FEC, `0` CRC8, `ERR: 0` | Steady `~40 °C` idle |
+Status tags used below:
+- **`measured`** — directly observed on live GR6011 silicon (`v15`–`v31`).
+- **`target`** — actionable pre-release or post-merge tuning item ready to measure.
+- **`deferred-until-FXS-done`** — wait until Phase 3 handset + `baresip` calling is live before altering runtime behavior.
 
 ---
 
-## 2. Prioritized Optimization Backlog
+## 1. Current Verified Baseline (`v15`–`v32`)
 
-| ID | Area | Hypothesis / Action | Expected Impact (est.) | Risk |
-|---|---|---|---|---|
-| **OPT-01** | **CPU / IRQ / NAPI** | Profile `eth0` (`CPU1`) vs `oamd` / `pcm0` (`CPU0`) softirq load. Benchmark `RX_INT_12PKTS` vs `8`/`16`/`24` pkts coalescing and `net.core.netdev_budget` / `napi_weight`. | Lower IRQ/s, `+2–8%` LAN/PPPoE throughput or lower jitter under VoIP | Low |
-| **OPT-02** | **GRO / RPS / XPS** | Measure software GRO on/off on `eth0` and `pon0`, and test XPS/RPS steering (avoid bouncing non-coherent DMA skbs across VPEs — remember `v8` `napi_alloc_skb` collision!). | Potential throughput/latency improvement on single-flow TCP | Low–Med |
-| **OPT-03** | **Flow Offloading / Fastpath** | Evaluate Linux `nf_flow_table` / software flow offloading (if `firewall4` is added) vs minimal bridge/routing path; investigate whether `RTL9603CVD` L2/NAT HW tables can offload PPPoE VLAN `202` safely. | Major CPU drop for high-rate WAN NAT (could push routed PPPoE closer to `~300–600 Mbps`) | Med–High |
-| **OPT-04** | **Packet Latency & Bufferbloat** | Benchmark `fq_codel` / `cake` (if bandwidth-limited) vs default `pfifo_fast`, tune `txqueuelen` on `eth0`/`pon0`/`pppoe-wan`, measure loaded ping (`flent` or `iperf3` + `ping`). | Lower p99 latency under load; critical when Phase 3 VoIP (`10 ms` PCM) runs | Low |
-| **OPT-05** | **Boot Time & JFFS2 Mount** | Capture `systemd-analyze`-style timestamps via `dmesg -T` / `logread`; trim unnecessary init scripts, measure `jffs2` summary (`CONFIG_JFFS2_SUMMARY`) vs erase/scan time, reduce `gr6011-bosa` temporary mount latency. | Faster cold boot (`~2–6 s` potential reduction) | Low |
-| **OPT-06** | **RAM Budget (`64 MiB` SiP)** | Audit `/proc/meminfo`, `slabinfo`, and `ps` RSS; shrink `pon` / `oamd` buffers where safe, check `gr6011-squashfs` vs `CONFIG_DEBUG_FS` / `CONFIG_FTRACE` overhead, verify headroom for `baresip` (`~1.5–2.5 MiB` RSS) + `pcm0` DMA (`< 4 KiB`). | `~2–6 MiB` reclaimed RAM for stability margin | Low–Med |
-| **OPT-07** | **Flash Footprint** | Measure `bloatcheck` / kernel symbol sizes, check SquashFS block size (`256 KiB` vs `512 KiB` vs `1 MiB` XZ) and `CONFIG_CC_OPTIMIZE_FOR_SIZE` (`-Os`) vs `-O2` (benchmark throughput trade-off on interAptiv!). | `~0.3–1.2 MiB` smaller image / more `/overlay` space | Low–Med |
-| **OPT-08** | **`oamd` & `baresip` RSS / CPU** | Audit `oamd` polling interval (`200 ms` unregistered / `1000 ms` registered) and stack size; build `baresip` with only `g711`, `rtkfxs`, `account`, `stdio`, `menu` (no TLS/video/X11). | Minimal idle wakeups, lower jitter, `~1.5–2.5 MiB` VoIP RSS | Low |
-| **OPT-09** | **Kernel Config Pruning** | Audit unused drivers in `config-6.18` (e.g., unused PCIe/USB/PHY/NAND drivers when DG-GR6011 has no PCIe Wi-Fi, no USB, and no SPI-NAND), keep `CONFIG_DEVMEM` off in squashfs, evaluate `CONFIG_SLUB_TINY` vs standard `SLUB` (measure slab alloc speed first). | Smaller kernel text + better I-cache/L2 locality | Med |
-| **OPT-10** | **Power & Thermals** | Check idle wattage (wall meter) with `TX_DISABLE` OFF vs ON, unused internal PHYs (`port 0..2`) powered down via MDIO/switch regs, unused USB/PCIe clocks gated in `0x18000600`/`0x1800063c`, and `DUSLIC XS` idle `STANDBY` draw. | Lower idle power & die temp (`< 40 °C` target) | Med |
+| Metric | Value | Status | Source / Notes |
+|---|---|---|---|
+| Physical / usable RAM | `64 MiB` DDR2 SiP / `~51 MiB` `MemTotal` | `measured` | `2 x 1 MiB` PBO `no-map` DMA carveouts + kernel/DTB |
+| Free RAM (EPON + PPPoE idle) | `~22.9 MiB` free (`~14 MiB` est. avail) | `measured` | With `oamd` + `pppd` + `dnsmasq` + `dropbear` (`v27`) |
+| SPI NOR / free `/overlay` | `16 MiB` / `~8.5 MiB` free JFFS2 | `measured` | `v27` squashfs image: `5,775,631 B` (`~5.51 MiB` in `14.5 MiB` `firmware`) |
+| CPU / SMP | Dual-VPE `mips_24kc` (`697.95 BogoMIPS` x 2) | `measured` | `128 KiB` L2 enabled (`v15`, `Config2 80001307 -> 80000347`) |
+| LAN `lan1` `iperf3` peak | `645` RX / `468` TX / `591` Bidir Mbps | `measured` | `eth0` IRQ 26 pinned to `CPU1`, `0` drops (`v15`) |
+| Live FTTH PPPoE (4-stream) | `101 Mbps` (`101.5 MB / 8 s`) | `measured` | `ping`: `5.43 ms` (`v30`), `5.69–7.19 ms` (`v27`), `2.5 h` soak `0` deregs / `0` FEC / `ERR: 0` |
+| PCM DMA (`0x18008000`) | `100/100 Hz` NB lin / A-law / u-law | `measured` | `0` UA, `isr_after_stop=0x00000000` (`v31`, laser OFF) |
+| Idle die temperature | `~40 °C` | `measured` | Steady across soak |
+| `CONFIG_DEVMEM` on squashfs | Off (`gr6011-squashfs.config`) | `measured` | Enabled only in `gr6011-initramfs.config` |
+| `/dev/rtkfxs0` permissions | `0600` (root-only, single-open) | `measured` | `RTKFXS_DEV_MODE 0600U` in `rtl9603d_rtkfxs.c` |
 
 ---
 
-## 3. Repeatable Benchmark Commands
+## 2. Prioritized Optimization Plan (Ranked by Impact / Risk / Effort)
 
-Run from the router (`ssh root@192.168.3.1`) and a wired LAN peer (`iperf3 -s`):
+### 2.1 RAM Budget (`~1–3 MiB` Target Reclaim Before `baresip` `~1.5–2.5 MiB` RSS)
+
+| Rank | ID | Action | Impact (est.) | Risk | Effort | Status |
+|---:|---|---|---|---|---|---|
+| 1 | **RAM-01** | Keep `baresip` stripped to `g711`, `rtkfxs`, `account`, `stdio`, `menu` (no TLS, SRTP, video, ALSA, X11); confirm `RSS <= 2.5 MiB` under active call and `MemFree >= 18 MiB`. | Saves `~4–8 MiB` vs full `baresip` / Asterisk | Low | Low | `target` |
+| 2 | **RAM-02** | Produce a release kernel profile with `CONFIG_DEBUG_FS=n` (once debugfs-based PON/FXS tuning finishes; keep debugfs enabled on bench images). Also strip `CONFIG_FTRACE` / `CONFIG_KALLSYMS_ALL` if enabled. | `~0.5–1.5 MiB` RAM + smaller kernel text | Low–Med | Low | `deferred-until-FXS-done` |
+| 3 | **RAM-03** | Audit `/proc/slabinfo`, `vm.min_free_kbytes`, and page-cache pressure (`vm.vfs_cache_pressure=100..150`, keep `min_free_kbytes` conservative around `1024–2048 KiB` so 10 ms PCM + PPPoE bursts avoid OOM stalls). | `~0.5–1.0 MiB` headroom & steadier tail alloc latency | Low | Low | `target` |
+| 4 | **RAM-04** | Audit unused netfilter / IPv6 helper / conntrack modules in `gr6011-squashfs.config` (when used purely as a transparent VLAN bridge, omit unused ALG/helpers; if routing with `firewall4`, load only required `nft` sets). | `~0.3–1.0 MiB` RAM | Low | Low | `target` |
+| 5 | **RAM-05** | Prune unused built-in kernel drivers in `config-6.18` (PCIe Wi-Fi, USB host, SPI-NAND/ECC — DG-GR6011 uses SPI NOR only, no PCIe/USB). Test one subsystem at a time against cold boot and `gr6011-pon-check`. | `~0.5–1.5 MiB` RAM + better L2 locality | Med | Med | `deferred-until-FXS-done` |
+| 6 | **RAM-06** | Evaluate `CONFIG_SLUB_TINY` vs standard `SLUB` on MIPS interAptiv (benchmark `iperf3` + PPPoE CPU first, as `SLUB_TINY` trades allocation throughput for RAM). | `~0.3–0.8 MiB` RAM | Med | Low | `deferred-until-FXS-done` |
+
+### 2.2 CPU Isolation, IRQ Pinning & VoIP Jitter (`10 ms` PCM Budget)
+
+| Rank | ID | Action | Impact (est.) | Risk | Effort | Status |
+|---:|---|---|---|---|---|---|
+| 1 | **CPU-01** | Keep strict dual-VPE split: **`eth0` (GISR `26`, carrying LAN + PON data)** pinned to **`CPU1`** (`smp_affinity = 2`, already done by `gr6011-tune`), and **`pcm0` (GISR `17`, `100 Hz` `10 ms` DMA)** pinned to **`CPU0`** (`smp_affinity = 1`). | Prevents GbE/PPPoE softirq bursts from stalling `10 ms` PCM audio | Low | Low | `measured` (LAN/EPON), `target` (verify under live FXS load) |
+| 2 | **CPU-02** | Run `baresip` audio loop (and RTP tx/rx if separate) with bounded `SCHED_FIFO` priority (e.g. `chrt -f 50`, well below kernel IRQ threads) while leaving `oamd` (`200 ms`/`1000 ms` poll) and `dnsmasq` at `SCHED_OTHER`. | Cuts scheduling tail jitter during PPPoE/HTTP load (`< 1–2 ms` target) | Low–Med | Low | `deferred-until-FXS-done` |
+| 3 | **CPU-03** | Measure actual `10 ms` PCM tick jitter (min / avg / max / p99 interval delta + `tx_ua`/`rx_ua` delta) under simultaneous `iperf3` + PPPoE 100 Mbps download before and after `CPU-02`. | Quantifies real jitter budget instead of guessing | Low | Low | `target` |
+| 4 | **CPU-04** | Profile `RX_INT_12PKTS` coalescing (`8`/`12`/`16`/`24` pkts) and `net.core.netdev_budget` / GRO on `eth0` and `pon0`; avoid bouncing non-coherent MIPS DMA skbs across VPEs (recall `v8` `napi_alloc_skb` collision). | Typically `+2–8%` throughput or lower IRQ/s on `CPU1` | Low–Med | Med | `target` |
+| 5 | **CPU-05** | Evaluate `fq_codel` (or `cake` if WAN-shaped) vs `pfifo_fast` and tune `txqueuelen` on `eth0`/`pon0`/`pppoe-wan` for loaded ping stability alongside voice. | Lower loaded p99 latency under saturation | Low | Low | `deferred-until-FXS-done` |
+| 6 | **CPU-06** | Investigate software flow offloading (`nf_flow_table`, if `firewall4` is enabled) or `RTL9603CVD` HW L2/NAT offload for routed PPPoE VLAN traffic. | Potential reduction in WAN NAT CPU overhead | Med–High | High | `deferred-until-FXS-done` |
+
+### 2.3 Boot Time & Flash Footprint (`16 MiB` SPI NOR)
+
+| Rank | ID | Action | Impact (est.) | Risk | Effort | Status |
+|---:|---|---|---|---|---|---|
+| 1 | **FLS-01** | Keep `rtkfxs-selftest` optional (`CONFIG_PACKAGE_rtkfxs-selftest=y` on bench builds) and exclude `iperf3` / `i2c-tools` from a lean prod config if extra `/overlay` space is needed. | Reclaims `~0.1–0.4 MiB` flash | Low | Low | `target` |
+| 2 | **FLS-02** | Benchmark SquashFS **`xz`** (`256 KiB` current vs `512 KiB` block) against **`zstd`**: `xz` shrinks flash best (critical in `14.5 MiB`), whereas `zstd` decompresses faster on MIPS 24Kc at the cost of a larger image and slightly higher page-cache churn during cold boot. Measure both image size and RAM/boot time. | Trade-off: `~0.2–0.7 MiB` size vs `~1–3 s` cold-start read latency | Low–Med | Med | `target` |
+| 3 | **FLS-03** | Strip unused kernel symbols/debug info (`CONFIG_DEBUG_INFO=n`, `CONFIG_KALLSYMS_ALL=n`) and keep `CONFIG_DEBUG_FS=n` in a production profile (separate from bench images). | `~0.3–1.0 MiB` smaller kernel / faster SPI NOR load | Low | Low | `deferred-until-FXS-done` |
+| 4 | **FLS-04** | Profile init timing around `gr6011-bosa` (`START=98`, mounts read-only `mtd3` JFFS2 transiently), `gr6011-tune` (`START=99`), and `oamd` (`START=99`): skip redundant reads/restarts and consider parallelizing non-dependent user init steps after `gr6011-bosa` finishes. | `~1–4 s` faster cold boot | Low | Low | `target` |
+| 5 | **FLS-05** | Test `CONFIG_JFFS2_SUMMARY` vs default JFFS2 scan time on `/overlay` (`~8.5 MiB` free) after repeated reboots. | Potentially faster `/overlay` mount | Low | Low | `target` |
+
+### 2.4 Security Hardening & Reproducibility
+
+| Rank | ID | Action | Impact | Risk | Effort | Status |
+|---:|---|---|---|---|---|---|
+| 1 | **SEC-01** | Keep `CONFIG_KERNEL_DEVMEM` and `CONFIG_BUSYBOX_CONFIG_DEVMEM` disabled in `gr6011-squashfs.config` (allow only in RAM-boot `gr6011-initramfs.config`). | Removes raw physical memory write surface | Low | Low | `measured` |
+| 2 | **SEC-02** | Keep `/dev/rtkfxs0` root-only (`mode 0600`, single-open) and enforce `chmod 0600` on `/etc/baresip/accounts` + `/etc/config/gr6011` if credentials are stored on-device. | Prevents unprivileged audio/linefeed/credential access | Low | Low | `measured` (`/dev/rtkfxs0`), `target` (configs) |
+| 3 | **SEC-03** | Configure `dropbear` SSH key-only login (`PasswordAuth='0'`, `RootPasswordAuth='0'`) once owner SSH key is installed via UCI; keep default LAN isolated on `192.168.3.1/24`. | Eliminates password brute-force exposure on LAN | Low | Low | `target` |
+| 4 | **SEC-04** | Document & enforce firewall defaults: minimal `gr6011-squashfs.config` omits `firewall4` / `nftables-json`. Never expose a direct PPPoE public IP without installing `firewall4` (default-drop WAN, allow only established/related) or keeping GR6011 as an isolated transparent VLAN bridge behind a firewalling router. | Prevents accidental WAN exposure | Low | Low | `target` |
+| 5 | **SEC-05** | Pin OpenWrt commit, publish `sha256sums` for every `.bin` artifact, verify `cmp -s` sync for `rtl9603d_epon.h` and `rtkfxs.h`/`rtkfxs_selftest.c` in CI/build script, and run privacy scan before every release tag. | Supply-chain & public-repo hygiene | Low | Low | `measured` (`build-local.sh`), `target` (CI tag flow) |
+
+### 2.5 Power & Thermal Headroom (Low Priority)
+
+| Rank | ID | Action | Impact (est.) | Risk | Effort | Status |
+|---:|---|---|---|---|---|---|
+| 1 | **PWR-01** | Measure wall-meter idle wattage with unused internal PHYs (`port 0..2`) powered down and unused USB/PCIe clocks gated (`0x18000600`/`0x1800063c`), plus `DUSLIC XS` idle `STANDBY` vs `POWER_DOWN` delta. | Lower power & `< 40 °C` idle target | Med | Med | `deferred-until-FXS-done` |
+
+---
+
+## 3. Repeatable Profiling & Measurement Commands
+
+Run on the router (`ssh root@192.168.3.1`) and a wired LAN client (`iperf3 -s`):
 
 ```sh
-# 1. Boot time & kernel/overlay/RAM snapshot
-dmesg | grep -E "init as init|Freeing unused|jffs2|oamd|pon0|rtl9603d" | head -n 30
+# 1. RAM, slab, overlay & process RSS snapshot (before and after baresip)
 free -k
 df -h /overlay
 cat /proc/slabinfo | sort -k3 -nr | head -n 15
 ps w | awk 'NR==1 || /oamd|pppd|dnsmasq|baresip|dropbear/'
+grep -E '^(MemTotal|MemFree|MemAvailable|Slab|SReclaimable|SUnreclaim|Cached):' /proc/meminfo
 
-# 2. Interrupt balance & softirq profile (run before/after load)
-cat /proc/interrupts
+# 2. Boot timeline
+dmesg | grep -E "init as init|Freeing unused|jffs2|gr6011|oamd|pon0|rtl9603d" | head -n 40
+
+# 3. CPU / IRQ affinity check (expect eth0 on CPU1, pcm0 IRQ 17 on CPU0)
+cat /proc/interrupts | grep -E "CPU|eth0|pcm0|ERR"
 cat /proc/softirqs
-mpstat -P ALL 1 5 2>/dev/null || cat /proc/stat
 
-# 3. LAN throughput & zero-drop verification (from LAN client)
-iperf3 -c 192.168.3.1 -t 10 -P 1
+# 4. 10 ms PCM tick jitter check under concurrent network load
+# Capture 2 s idle vs 2 s during iperf3 -c 192.168.3.1 -t 5 -P 4:
+cat /sys/kernel/debug/rtl9603d-pcm/status
+sleep 2
+cat /sys/kernel/debug/rtl9603d-pcm/status
+# Check tx_hz/rx_hz stay ~100, tx_ua/rx_ua stay 0, and eth0 stays on CPU1.
+
+# 5. Optional SCHED_FIFO launch example for baresip (once Phase 3 live)
+# chrt -f 50 baresip -f /etc/baresip
+
+# 6. Throughput & loaded latency
 iperf3 -c 192.168.3.1 -t 10 -P 4
 iperf3 -c 192.168.3.1 -t 10 -P 4 -R
 iperf3 -c 192.168.3.1 -t 10 -P 2 --bidir
-
-# 4. Loaded latency / bufferbloat (run ping during iperf3 / HTTP download)
 ping -c 30 -i 0.2 1.1.1.1
 
-# 5. Image & kernel size (on build host)
-ls -lh build-openwrt/openwrt/bin/targets/realtek/rtl960x/*.bin
-# mips-openwrt-linux-size build-openwrt/openwrt/build_dir/target-*/linux-realtek_rtl960x/linux-6.18.68/vmlinux
-
-# 6. Post-test health check
+# 7. Post-test health check
 gr6011-pon-check
-ethtool -S eth0 2>/dev/null | head -n 30 || ip -s link show eth0
+gr6011-fxs-check
 ```
 
 ---
 
 ## 4. Before / After Results Template
 
-| Opt ID | Commit / Build | Metric | Before | After | Delta | Drops / `ERR` / Deregs | Keep? |
+| Opt ID | Commit / Build | Metric | Before | After | Delta | Drops / `ERR` / Deregs / UA | Keep? |
 |---|---|---|---|---|---|---|---|
-| `OPT-__` | `_______` | *(e.g. `iperf3` RX 4s, Free RAM, Boot s, p99 ms)* | `_____` | `_____` | `____%` | `0 / 0 / 0` | `Y/N` |
+| `OPT-__` | `_______` | *(e.g. `MemFree` KiB, `tx_hz`/`rx_hz`, Boot s, p99 ms, `.bin` B)* | `_____` | `_____` | `____%` | `0 / 0 / 0 / 0` | `Y/N` |

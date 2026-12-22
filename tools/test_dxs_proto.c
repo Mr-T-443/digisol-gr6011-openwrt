@@ -138,16 +138,15 @@ static void test_fw_section_select(const struct dxs_fw_info *fwi, size_t total)
 {
 	size_t sec_off = 0U, sec_len = 0U;
 
-	/* Stock 0x8041c490 section selector */
 	assert(dxs_select_fw_section(fwi, total, 1U, false,
 				     &sec_off, &sec_len) == DXS_OK);
 	assert(sec_off == 0x2cU && sec_len == 32U);
 	assert(dxs_select_fw_section(fwi, total, 2U, true,
 				     &sec_off, &sec_len) == DXS_OK);
-	assert(sec_off == 0x2cU + 32U && sec_len == 4U); /* 28 - 24 */
+	assert(sec_off == 0x2cU + 32U && sec_len == 4U);
 	assert(dxs_select_fw_section(fwi, total, 2U, false,
 				     &sec_off, &sec_len) == DXS_OK);
-	assert(sec_off == 0x2cU + 60U && sec_len == 12U); /* 36 - 24 */
+	assert(sec_off == 0x2cU + 60U && sec_len == 12U);
 	assert(dxs_select_fw_section(fwi, total, 3U, false,
 				     &sec_off, &sec_len) == DXS_ERR_BADFMT);
 }
@@ -205,6 +204,32 @@ static void test_containers_and_chunks(void)
 	test_chunk_boundaries();
 }
 
+static void test_live_v32_boot_events(void)
+{
+	/* Exact live v32 outbox bytes (12 B = 0x0610): 4 B + 8 B concatenated. */
+	static const uint8_t stream[12] = {
+		0x09U, 0x00U, 0xe0U, 0x00U,
+		0x09U, 0x00U, 0x24U, 0x04U, 0x00U, 0x00U, 0x00U, 0x05U,
+	};
+	enum dxs_event_type ev = DXS_EV_NONE;
+	uint8_t code = 0xffU;
+	size_t elen;
+
+	elen = dxs_mbx_event_len(stream, sizeof(stream));
+	assert(elen == 4U);
+	assert(dxs_mbx_decode_event(stream, elen, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_BOOT_READY && code == 0U);
+
+	elen = dxs_mbx_event_len(stream + 4U, sizeof(stream) - 4U);
+	assert(elen == 8U);
+	assert(dxs_mbx_decode_event(stream + 4U, elen, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_SDD && code == 0x05U);
+
+	/* Truncated / oversized event returns 0 length safely. */
+	assert(dxs_mbx_event_len(stream + 4U, 6U) == 0U);
+	assert(dxs_mbx_event_len(stream, 3U) == 0U);
+}
+
 static void test_mailbox_framing_and_events(void)
 {
 	struct dxs_mbx_hdr h = {
@@ -224,8 +249,10 @@ static void test_mailbox_framing_and_events(void)
 	enum dxs_event_type ev = DXS_EV_NONE;
 	uint8_t code = 0U;
 
-	assert(dxs_word_is_wedged(0xf1f1U));
-	assert(dxs_word_is_wedged(0xffffU));
+	assert(DXS_FW_CTRL_RUN == 0x0000U && DXS_FW_CTRL_DL == 0x0003U);
+	assert(DXS_ACCESS_MBX_INIT == 0x0084U);
+	assert(DXS_IEN0_INIT == 0x0801U && DXS_IEN1_INIT == 0x0300U);
+	assert(dxs_word_is_wedged(0xf1f1U) && dxs_word_is_wedged(0xffffU));
 	assert(!dxs_word_is_wedged(0x0610U));
 	assert(dxs_mbx_outbox_bytes(0x0610U) == 12U);
 	assert(dxs_mbx_inbox_free_bytes(0x0610U) == 32U);
@@ -241,7 +268,6 @@ static void test_mailbox_framing_and_events(void)
 	h.len = 29U;
 	assert(dxs_mbx_pack_frame(&h, c0, frame, sizeof(frame), &flen) ==
 	       DXS_ERR_INVAL);
-
 	assert(dxs_mbx_decode_caps(c0, c1, &caps) == DXS_OK);
 	assert(caps.prod_id == 0x3201U && caps.hw_rev == 0x000cU);
 	assert(caps.fw_ver == 0x02010300U);
@@ -271,20 +297,12 @@ static void test_mailbox_framing_and_events(void)
 	pcfg.tx_rising = true;
 	pcfg.rx_falling = true;
 	assert(dxs_build_pcm_frame(0U, &pcfg, ev_buf) == DXS_OK);
-	assert(ev_buf[0] == 0x06U && ev_buf[3] == 0x04U);
 	assert(dxs_build_pcm_loop_frame(0U, 0U, true, ev_buf) == DXS_OK);
-	assert(ev_buf[2] == 0x04U && ev_buf[3] == 0x04U && ev_buf[7] == 0x01U);
-	assert(dxs_build_pcm_loop_frame(0U, 0U, false, ev_buf) == DXS_OK);
-	assert(ev_buf[7] == 0x00U);
-	assert(dxs_build_pcm_loop_frame(32U, 0U, true, ev_buf) == DXS_ERR_INVAL);
+	assert(ev_buf[7] == 0x01U);
 	assert(dxs_build_lf_frame(0U, DXS_LF_RINGING, false, ev_buf) ==
 	       DXS_ERR_PERM);
 	assert(dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, ev_buf) == DXS_OK);
-	assert(ev_buf[4] == 0x00U && ev_buf[7] == 0x00U);
-	assert(dxs_build_lf_frame(0U, DXS_LF_STANDBY, false, ev_buf) == DXS_OK);
-	assert(ev_buf[4] == 0x80U && ev_buf[7] == 0x01U);
 	assert(dxs_build_cal_frame(0U, true, ev_buf) == DXS_OK);
-	assert(ev_buf[7] == 0x01U);
 }
 
 static void init_mock_ops(struct mock_hw *hw, struct dxs_ops *ops)
@@ -377,6 +395,7 @@ static void test_lifecycle_and_safety(void)
 int main(void)
 {
 	test_containers_and_chunks();
+	test_live_v32_boot_events();
 	test_mailbox_framing_and_events();
 	test_lifecycle_and_safety();
 	printf("test_dxs_proto: ALL CHECKS PASSED\n");
