@@ -437,6 +437,58 @@ static void test_ring_ops_and_notify(struct mock_pcm *m)
 	assert(rc == -EAGAIN);
 }
 
+static int hex_nibble(unsigned char c)
+{
+	if (c >= '0' && c <= '9')
+		return (int)(c - '0');
+	if (c >= 'a' && c <= 'f')
+		return (int)(c - 'a' + 10);
+	if (c >= 'A' && c <= 'F')
+		return (int)(c - 'A' + 10);
+	return -1;
+}
+
+static bool parse_ts_hex8(const char *buf, uint32_t *out)
+{
+	size_t i;
+	uint32_t v = 0U;
+
+	if (!buf || !out || strncmp(buf, "ts ", 3) != 0)
+		return false;
+	if (strlen(buf + 3) < 8U || (buf[11] != '\0' && buf[11] != '\n'))
+		return false;
+	for (i = 0U; i < 8U; i++) {
+		int d = hex_nibble((unsigned char)buf[3U + i]);
+
+		if (d < 0)
+			return false;
+		v = (v << 4) | (uint32_t)d;
+	}
+	*out = v;
+	return true;
+}
+
+static void test_ts_override_parse(void)
+{
+	uint32_t v = 0U;
+	bool ok;
+
+	ok = parse_ts_hex8("ts 00000000", &v);
+	assert(ok && v == 0x00000000U);
+	ok = parse_ts_hex8("ts 00020406\n", &v);
+	assert(ok && v == 0x00020406U);
+	ok = parse_ts_hex8("ts 00010203", &v);
+	assert(ok && v == 0x00010203U);
+	ok = parse_ts_hex8("ts 0002", &v);
+	assert(!ok);
+	ok = parse_ts_hex8("ts 0002040g", &v);
+	assert(!ok);
+	ok = parse_ts_hex8("cr 00003800", &v);
+	assert(!ok);
+	ok = parse_ts_hex8("ts 000000001", &v);
+	assert(!ok);
+}
+
 int main(void)
 {
 	static struct mock_pcm m;
@@ -446,5 +498,6 @@ int main(void)
 	test_per_window_rates(&m);
 	test_ring_ops_and_notify(&m);
 	printf("PASS: test_rtl9603d_pcm_isr (v32: per-window 100/200/100 Hz, ring ovr/udr, notify order)\n");
+	test_ts_override_parse();
 	return 0;
 }
