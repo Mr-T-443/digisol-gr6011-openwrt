@@ -177,10 +177,10 @@ static void rtl9603d_sds_rmw(struct rtl9603d_pon *p, u32 off, u32 mask, u32 val)
 }
 
 /*
- * Verified RTL9603CVD EPON SerDes + MAC bring-up (adapted from odi-oss PR #578
- * epon-stock-emu.txt with +0x1e000 SerDes shift, cross-checked against
- * reglist-rtl9607c.csv). Skips REG46 (absent on 0x96032000), 0x03611c, and
- * laser-enabling writes (WSDS_DIG_18 BURST_OE / FORCE_BEN).
+ * Exact RTL9603CVD EPON SerDes bring-up extracted verbatim from the unit's
+ * stock Linux-4.4.140 dal_rtl9603cvd_ponmac_mode_set(EPON) (0x801eaf08..
+ * 0x801eb380) and cross-checked against rtk_reg_t + reglist-rtl9607c.csv.
+ * Keeps TX_DISABLE_OPTIC / BURST_OE / FORCE_BEN strictly OFF.
  */
 struct rtl9603d_reg_patch {
 	u32 off;
@@ -189,31 +189,39 @@ struct rtl9603d_reg_patch {
 };
 
 static const struct rtl9603d_reg_patch rtl9603d_epon_sds_init[] = {
+	{ 0x0a4, 0x00010000, 0x00010000 }, /* WSDS_DIG_1D: CFG_SFT_RSTB_INF_TX=1 */
+	{ 0x0a4, 0x00008000, 0x00000000 }, /* WSDS_DIG_1D: CFG_SFT_RSTB_INF_RX=0 */
+	{ 0x0a4, 0x00008000, 0x00008000 }, /* WSDS_DIG_1D: CFG_SFT_RSTB_INF_RX=1 */
+	{ 0x030, 0x00000010, 0x00000000 }, /* WSDS_DIG_00: CFG_FRC_125M_EN=0 */
+};
+
+static const struct rtl9603d_reg_patch rtl9603d_epon_sds_com[] = {
+	{ 0x038, 0x00000400, 0x00000000 }, /* WSDS_DIG_02: REG_EN_PDOWN_BEN=0 */
 	{ 0xc00, 0x00000800, 0x00000000 }, /* FIB_REG0 */
-	{ 0x808, 0x00000300, 0x00000100 }, /* SDS_REG2: SP_SDS_FRC_AN = 1 (off) */
-	{ 0x508, 0x00003000, 0x00003000 }, /* SDS_ANA_MISC_REG02: FRC_BER_NOTIFY */
-	{ 0x5d8, 0x0000003f, 0x00000029 }, /* SDS_ANA_COM_REG22 */
-	{ 0x5ac, 0x000000ff, 0x00000000 }, /* SDS_ANA_COM_REG11 */
-	{ 0x5b0, 0x00004000, 0x00004000 }, /* SDS_ANA_COM_REG12 */
-	{ 0x030, 0x00000100, 0x00000000 }, /* WSDS_DIG_00 bit 8 reset pulse */
-	{ 0x030, 0x00000100, 0x00000100 },
-	{ 0x500, 0x00000030, 0x00000010 }, /* SDS_ANA_MISC_REG00: FRC_RX_EN off */
-	{ 0x500, 0x00000020, 0x00000020 }, /* FRC_RX_EN_VAL = 1 */
-	{ 0x038, 0x00000400, 0x00000000 }, /* WSDS_DIG_02 */
-	{ 0x5b0, 0x00008000, 0x00008000 }, /* SDS_ANA_COM_REG12 */
+	{ 0x58c, 0x00002000, 0x00000000 }, /* SDS_ANA_COM_REG03 */
+	{ 0x5a4, 0x00000010, 0x00000000 }, /* SDS_ANA_COM_REG09 */
+	{ 0x5a4, 0x00000001, 0x00000001 }, /* SDS_ANA_COM_REG09 */
+	{ 0x5c4, 0x0000fc00, 0x00003000 }, /* SDS_ANA_COM_REG17 (0x0c << 10) */
+	{ 0x5d0, 0x00000f80, 0x00000d80 }, /* SDS_ANA_COM_REG20 (0x1b << 7) */
+	{ 0x5d0, 0x0000000c, 0x0000000c }, /* SDS_ANA_COM_REG20 (0x3 << 2) */
+	{ 0x5d4, 0x00003800, 0x00001000 }, /* SDS_ANA_COM_REG21 (0x2 << 11) */
+	{ 0x5d4, 0x00000078, 0x00000020 }, /* SDS_ANA_COM_REG21 (0x4 << 3) */
+	{ 0x5e8, 0x0000000c, 0x0000000c }, /* SDS_ANA_COM_REG26 (0x3 << 2) */
+	{ 0x5ec, 0x00000078, 0x00000020 }, /* SDS_ANA_COM_REG27 (0x4 << 3) */
+};
+
+static const struct rtl9603d_reg_patch rtl9603d_epon_sds_post[] = {
+	{ 0x030, 0x00000100, 0x00000000 }, /* WSDS_DIG_00: CFG_SFT_RSTB=0 */
+	{ 0x030, 0x00000100, 0x00000100 }, /* WSDS_DIG_00: CFG_SFT_RSTB=1 */
 	{ 0x804, 0x00000f00, 0x00000000 }, /* SDS_REG1 */
-	{ 0x808, 0x00003000, 0x00001000 }, /* SDS_REG2: SP_FRC_IPG = 1 */
+	{ 0x808, 0x00003000, 0x00001000 }, /* SDS_REG2: SP_FRC_IPG=1 */
 	{ 0xa30, 0x00000007, 0x00000003 }, /* SDS_EXT_REG12: SEP_CFG_IPG_CNT=3 */
 	{ 0xa18, 0x0000ffff, 0x00000043 }, /* SDS_EXT_REG6: SEP_CFG_FEC_MK_OPT */
-	{ 0xa1c, 0xffffffff, 0x00000003 }, /* SDS_EXT_REG7 */
 	{ 0xa34, 0xffffffff, 0x00004e6a }, /* SDS_EXT_REG13 */
-	{ 0xa3c, 0xffffffff, 0x00001162 }, /* SDS_EXT_REG15 */
+	{ 0xa3c, 0xffffffff, 0x00001562 }, /* SDS_EXT_REG15 (RTL9603CVD!) */
 	{ 0xa40, 0xffffffff, 0x0000bd2a }, /* SDS_EXT_REG16 */
-	{ 0x81c, 0xffffffff, 0x00000059 }, /* SDS_REG7 */
+	{ 0x81c, 0xffffffff, 0x00004059 }, /* SDS_REG7 (RTL9603CVD!) */
 	{ 0x034, 0xffffffff, 0x0000000c }, /* WSDS_DIG_01 = EPON */
-	{ 0x584, 0x00004000, 0x00004000 }, /* SDS_ANA_COM_REG01 */
-	{ 0x800, 0x00000010, 0x00000010 }, /* SDS_REG0 bit 4 pulse */
-	{ 0x800, 0x00000010, 0x00000000 },
 };
 
 static const struct rtl9603d_reg_patch rtl9603d_epon_mac_init[] = {
@@ -243,25 +251,47 @@ static void rtl9603d_epon_hw_init(struct rtl9603d_pon *p)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(rtl9603d_epon_sds_init); i++) {
+	for (i = 0; i < ARRAY_SIZE(rtl9603d_epon_sds_init); i++)
 		rtl9603d_sds_rmw(p, rtl9603d_epon_sds_init[i].off,
 				 rtl9603d_epon_sds_init[i].mask,
 				 rtl9603d_epon_sds_init[i].val);
-	}
+
+	/* Turn SerDes OFF while programming RTL9603CVD analog COM registers. */
+	rtl9603d_sw_rmw(p, RTL9603D_SERDES_PON_CTRL,
+			RTL9603D_SERDES_PON_CTRL_MODE,
+			RTL9603D_SERDES_PON_CTRL_MODE_OFF);
+	usleep_range(100, 200);
+
+	for (i = 0; i < ARRAY_SIZE(rtl9603d_epon_sds_com); i++)
+		rtl9603d_sds_rmw(p, rtl9603d_epon_sds_com[i].off,
+				 rtl9603d_epon_sds_com[i].mask,
+				 rtl9603d_epon_sds_com[i].val);
+
+	/* Switch SDS_CFG to EPON (0x0c) and set SFP_REG_CTRL3 bit 10. */
+	rtl9603d_sw_rmw(p, RTL9603D_SERDES_PON_CTRL,
+			RTL9603D_SERDES_PON_CTRL_MODE,
+			RTL9603D_SERDES_PON_CTRL_MODE_EPON);
+	rtl9603d_sw_rmw(p, 0x0000e0, BIT(10), BIT(10));
+	usleep_range(100, 200);
+
+	for (i = 0; i < ARRAY_SIZE(rtl9603d_epon_sds_post); i++)
+		rtl9603d_sds_rmw(p, rtl9603d_epon_sds_post[i].off,
+				 rtl9603d_epon_sds_post[i].mask,
+				 rtl9603d_epon_sds_post[i].val);
+
 	/* Pulse WSDS_DIG_00 bit 9 around EPON MAC init (mirrors stock modeset). */
 	rtl9603d_sds_rmw(p, RTL9603D_WSDS_DIG_00, RTL9603D_WSDS_DIG_00_RX_RSTB, 0);
 	usleep_range(100, 200);
-	for (i = 0; i < ARRAY_SIZE(rtl9603d_epon_mac_init); i++) {
+	for (i = 0; i < ARRAY_SIZE(rtl9603d_epon_mac_init); i++)
 		rtl9603d_sw_rmw(p, rtl9603d_epon_mac_init[i].off,
 				rtl9603d_epon_mac_init[i].mask,
 				rtl9603d_epon_mac_init[i].val);
-	}
 	rtl9603d_sds_rmw(p, RTL9603D_WSDS_DIG_00,
 			 RTL9603D_WSDS_DIG_00_RX_RSTB,
 			 RTL9603D_WSDS_DIG_00_RX_RSTB);
 	/* Keep laser strictly OFF after SerDes/MAC init. */
 	sds_keep_laser_off(p);
-	dev_info(p->dev, "EPON SerDes+MAC init applied (laser OFF)\n");
+	dev_info(p->dev, "RTL9603CVD EPON SerDes+MAC init applied (laser OFF)\n");
 }
 
 static int rtl9603d_apply_mode(struct rtl9603d_pon *p, bool epon)
@@ -622,8 +652,8 @@ static int rtl9603d_serdes_show(struct seq_file *s, void *unused)
 	struct rtl9603d_pon *p = s->private;
 	static const u32 offs[] = {
 		0x000, 0x030, 0x034, 0x038, 0x03c, 0x090, 0x0a4, 0x0e4,
-		0x4c0, 0x500, 0x508, 0x584, 0x5ac, 0x5b0, 0x5d8,
-		0x700, 0x704, 0x708, 0x70c, 0x710, 0x714, 0x718,
+		0x4c0, 0x500, 0x508, 0x584, 0x58c, 0x5a4, 0x5ac, 0x5b0,
+		0x5c4, 0x5d0, 0x5d4, 0x5d8, 0x5e8, 0x5ec,
 		0x780, 0x784, 0x788, 0x78c, 0x790, 0x794, 0x798,
 		0x800, 0x804, 0x808, 0x81c,
 		0xa18, 0xa1c, 0xa30, 0xa34, 0xa3c, 0xa40, 0xa74, 0xc00,
