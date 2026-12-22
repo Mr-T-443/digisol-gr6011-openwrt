@@ -96,7 +96,8 @@ Read-only verification on live `v12` (no fiber attached, `TX_DISABLE` asserted, 
 
 - Stock `config_hs.xml`: `BOSA_VENDOR_NAME=Semtech`, `BOSA_PART_NUMBER=GN25L95`, `PON_MODE=2`.
 - `/var/config/rtkbosa_k.bin` (1024 B): bytes `0x000..0x0ff` are zeros (except `0x7f=0x55`); **`0x100..0x17f` = `A2h[0x00..0x7f]`**, **`0x180..0x1ff` = `A2h` Table 0 (`0x80..0xff`)**, **`0x200..0x27f` = `A2h` Table 2 (`0x80..0xff`, incl. `0xc7=0x03`)**, and **`0x280..0x3ff` = LUT calibration tables** (3× 128 B).
-  - **Cold-boot discovery (v14, after `relay.py off 4`):** `A0h[0x00..0xff]`, `A2h[0x00..0x5f]`, `A2h[0x6a..0x6e]`, and `Table 0` match `step 1153` & `rtkbosa_k.bin` verbatim, **but `A2h[0x60..0x63]` (Temp/Vcc DDM), `A2h[0x70..0x77]`, `A2h[0x7f]`, and `Table 2[0xa0..0xc7]` read `0x00`** after cold power-cycle (whereas v12 warm-rebooted from stock read `30.914 °C` / `3.252 V` / `0x7f=0x02`). Stock `bin/rtkbosa` initializes `GN25L95` after cold boot! **Do NOT write `Table 2` while `0xc7 == 0x00` (EEPROM writes would persist).**
+  - **Cold-boot discovery (v14, after `relay.py off 4`):** `A0h[0x00..0xff]`, `A2h[0x00..0x5f]`, `A2h[0x6a..0x6e]`, and `Table 0` match `step 1153` & `rtkbosa_k.bin` verbatim, **but `A2h[0x60..0x63]` (Temp/Vcc DDM), `A2h[0x70..0x77]`, `A2h[0x7f]`, and `Table 2[0xa0..0xc7]` read `0x00`** after cold power-cycle (whereas v12 warm-rebooted from stock read `30.914 °C` / `3.252 V` / `0x7f=0x02`).
+  - **Root cause confirmed in stock `bin/rtkbosa`:** contains `Semtech_GN25L95_GN25L98_GN28L95_Initialization_From_MCU`, which loads `/var/config/rtkbosa_k.bin` (1024 B, preserved in read-only `mtd3:config`!) into `GN25L95` RAM on every cold boot to populate `Table 2` (incl. `0xc7=0x03`) and start DDM ADC conversion. **Do NOT write `Table 2` while `0xc7 == 0x00`.**
 - **Verified live (OpenWrt v7):**
   - Bus: `i2c_mst1` (`reg = <0xb4 0x4>`, `I2C_CONFIG = 0x23008`, `IND_WD = 0xb4`, `IND_ADR = 0xbc`, `IND_CMD = 0xc4`, `IND_RD = 0xcc`) with **`IO_MODE_EN` (`0x23014`) `BIT(12)` (`0x1000`)** — NOT `BIT(13)`.
   - `I2C_IND_CMD` bit polarity (confirmed from `regfieldlist-rtl9607c.csv` & `odi-oss`): `bit 3 = SLV_NACK`, `bit 2 = BUSY`, **`bit 1 = RW_EN` (`0=read, 1=write`)**, `bit 0 = CMD_EN`.
@@ -114,13 +115,30 @@ Read-only verification on live `v12` (no fiber attached, `TX_DISABLE` asserted, 
 
 ## 5. Phase 3 (FXS / VoIP) Early Notes
 
-- Stock kernel uses **Intel/MaxLinear DUSLIC XS** (`drv_dxs_linux`, `duslicxs`, `SLIC_init_dxs`) over **standard PCM** (NOT ZSI/ISI — stock explicitly logs `"ZSI/ISI mode are not supported"`).
-- GISR IRQ: `pcm0` (stock Linux IRQ 32 / `rtkgic 9`).
+- Stock kernel uses **Intel/MaxLinear DUSLIC XS** (`drv_dxs_linux` v1.3.1.0, `duslicxs`, `SLIC_init_dxs`, firmware `image/fw_dxs-2.1.3.bin` 20 KiB) over **standard PCM** (NOT ZSI/ISI — stock explicitly logs `"ZSI/ISI mode are not supported"`).
+- GISR IRQ: `pcm0` = **GISR 17** (`rtkgic 9`, Linux IRQ 32 in stock `/proc/interrupts`).
+- PCM MMIO register span used in stock kernel: **`0x18008000..0x180080e0`**.
+- Switch/PON GISR IRQ: `apl_sw` = **GISR 8** (`rtkgic 15`, Linux IRQ 38 in stock `/proc/interrupts`).
+- Stock IRQ affinity: `CPU0` runs `rtk-tick`, `apl_sw`, `pcm0`, `serial`; **`CPU1` runs `rtk-tick` + `eth0` (GISR 26)**.
 - Character devices: `/dev/voip/pcmtx0`, `pcmrx0`, `pcmtx1`, `pcmrx1` (major 253).
 
-## 6. Next Steps
+## 6. `open-dfp-34x-2c` Register Audit (`RTL9602C` → `RTL9603CVD`)
+
+Automated audit against all 1,391 entries of stock `rtk_reg_t` (`0x806a585c..0x806adab0`):
+- **`70 / 112`** exact 1:1 matches (all **63 / 63** GPON MAC `0x70xxxx` regs, `0x000104`, `0x0001d0`, `0x0230e4/e8`, `0x02311c`, etc.).
+- **`18 / 112`** exact SerDes `+0x1e000` shift (`0x022xxx` → `0x040xxx`).
+- **`24 / 112`** mapped deltas:
+  - 3× `CDR_LOOP_{1G25,EPON,GPON}` → replaced by `REG32..38` at `0x040680..0x040798`.
+  - `PBO US` (`0xf02xxx`): `PKTBUF_CTRL=0xf020ec`, `POOL_LIMIT=0xf020f4`, `DRN_CMD=0xf020f8`, `DRAM_BASE=0xf020fc`, `POOL_USED=0xf02100`, `FIFO_CFG=0xf02104`, `STAT=0xf02108`, `SID2QID=0xf0210c`, `SIDVALID=0xf0218c`, `GRANT_THR=0xf021a0`, `OMCC_CFG=0xf021a4`, `POOL_CFG=0xf021ac`, `TOKEN_CLK=0xf021e0`, `SCH_CTRL=0xf021e4`, `CIR=0xf021e8`, `PIR=0xf023e8`, `SCH_QMAP=0xf025e8` (**4 T-CONTs/word, 8b each**), `TCONT_EN=0xf025fc`, `WFQ_TYPE=0xf02600`, `WEIGHT=0xf02614`, `THR_STOP=0xf026c0`, `THR_GLB=0xf026c4`, `THR_RPV=0xf026c8`.
+  - `PBO DS` (`0xf0axxx`): `PKTBUF_CTRL=0xf0a0c0`, `POOL_LIMIT=0xf0a0cc`, `DRAM_BASE=0xf0a0d0`, `POOL_USED=0xf0a0d4`, `STAT=0xf0a0d8`, `POOL_CFG=0xf0a0e4`, `SID_Q_MAP=0xf0a0ec`, `THR_DS=0xf0a110`.
+  - `PBO DMA US/DS`: **18 / 18** identical each (`0xf04xxx`/`0xf05xxx`/`0xf0cxxx`/`0xf0dxxx`).
+  - Switch port indices: `RTL9603CVD` uses **`PORT_PON=4`, `PORT_CPU=5`** (vs `2`/`3` on `RTL9602C`).
+
+## 7. Next Steps
 
 1. ~~Verify native Linux `i2c-0` and `gn25l95` `hwmon` DDM~~ — **DONE in v12!**
 2. ~~Confirm GR6011's `TX_DISABLE` wiring~~ — **DONE:** dedicated `TX_DISABLE_OPTIC` pad (`WSDS_ANA_00` bit 13 / `WSDS_DIG_18` bit 11).
-3. Port `pon_core` + `pon_gem` + `pon_netlink` + `rtl9602c-gpon` (with `RTL9603CVD` `+0x04/+0x08/-0x68` PBO & `+0x1e000` SerDes register deltas, `WSDS_DIG_18` `TX_DISABLE_OPTIC` callback, and `reserved-memory` at `0x02f00000`/`0x03f00000`).
-4. Research clean-room EPON MAC/MPCP/OAM on `0x036000` (69 regs) using `odi-oss` / `rtl9602c-openwrt`.
+3. ~~Audit all 112 `RTL9602C` PON registers against stock `rtk_reg_t`~~ — **DONE!**
+4. Add `rtl9603d-pon` probe driver (Step 2a: SerDes `MODE_GPON`, `GPON_RESET_CTRL`, verify `0xCA0ECA0F` clears, read `GPON_REVISION`, verify `PBO` `INIT_DONE`, `TX_DISABLE_OPTIC` locked HIGH / laser OFF, read-only `debugfs`).
+5. Integrate `pon_core` + `pon_gem` + `pon_netlink` + `rtl9602c-gpon` (Step 2b) + `rtkbosa_k.bin` cold-boot loader in `gn25l95`.
+6. Research clean-room EPON MAC/MPCP/OAM on `0x036000` (69 regs) using `odi-oss` / `rtl9602c-openwrt`.

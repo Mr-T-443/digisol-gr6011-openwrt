@@ -140,7 +140,7 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 - **Reliability:** 1.45+ GB soak across v6/v7 + 1.4+ GB on v9 + v10/v12 (`415/323 Mbps` sanity, `0` retr) + v14 (`1.50M` pkts, `0` `non-realtek`, `0/0/0/0` `eth0` drops/errors, thermal steady `40.0 °C`, booted cleanly in `49 s`).
 - **Factory MAC:** `eth0`, `lan1`, `br-lan` auto-configured to `00:17:7c:cd:56:ea` from `mtd3:config_hs.xml` (XOR `tecomtec`).
 - **SPI NOR / JFFS2:** All 8 MTDs use `erasesize = 0x1000` (4 KiB); `mtd3` mounts read-only cleanly with all 12 files.
-- **v14 dynamic flash layout:** `mtd4` = `firmware` (`compatible = "denx,uimage"`, `0x100000..0xf80000`, `14.5 MiB`), split into `mtd5 kernel` (`0x280000`), `mtd6 rootfs` (`0xc00000`), `mtd7 rootfs_data` (`0x600000`), with `boot`/`env`/`env2`/`config`/`opt3` kept read-only.
+- **v14 dynamic flash layout (COLD-BOOT VERIFIED 2026-12-22):** `mtd4` = `firmware` (`compatible = "denx,uimage"`, `0x100000..0xf80000`, `14.5 MiB`), split into `mtd5 kernel` (`0x350000`), `mtd6 rootfs` (`0xb30000`), `mtd7 rootfs_data` (`0x959000`, `9.3 MiB` JFFS2, `8.9 MiB` free), with `boot`/`env`/`env2`/`config`/`opt3` kept read-only. Verified SHA-256 readback (`ef822b43...3a0def`), cold boot via `relay.py off 4` (no TFTP, `II: power-on reset; info: 0000`), and overlay/UCI persistence (`192.168.3.1/24`, MAC `00:17:7c:cd:56:ea`, `0.437 ms` RTT) across a second reboot.
 
 ### Verified `RTL9603CVD` I2C Master 1 & `IO_MODE_EN`
 - `mst0`: `IND_WD=0xb0, IND_ADR=0xb8, IND_CMD=0xc0, IND_RD=0xc8, I2C_CONFIG=0x23004`.
