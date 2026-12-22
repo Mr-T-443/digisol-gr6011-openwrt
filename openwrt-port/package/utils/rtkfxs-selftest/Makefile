@@ -3,7 +3,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=rtkfxs-selftest
-PKG_VERSION:=31.0
+PKG_VERSION:=32.0
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 
@@ -22,25 +22,27 @@ define Package/rtkfxs-selftest/description
   credentials and zero vendor firmware blobs.
 endef
 
-# Keep sources in sync with repo tools/rtkfxs_selftest.c and
-# openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h
-# (copy into ./src/ or set RTKFXS_SRC_DIR / RTKFXS_UAPI_H in build-local.sh):
-#   cmp -s tools/rtkfxs_selftest.c openwrt-port/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c
+# Staged into ./src/ by scripts/build-local.sh (with cmp -s sync check against
+# tools/rtkfxs_selftest.c and target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h).
 RTKFXS_SRC_FILE?=$(CURDIR)/src/rtkfxs_selftest.c
-RTKFXS_UAPI_H?=$(TOPDIR)/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h
+RTKFXS_UAPI_H?=$(if $(wildcard $(CURDIR)/src/rtkfxs.h),$(CURDIR)/src/rtkfxs.h,$(TOPDIR)/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h)
 
+# Place rtkfxs_selftest.c under $(PKG_BUILD_DIR)/tools/ so its relative
+# #include "../openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"
+# resolves identically inside the OpenWrt build directory without patching source.
 define Build/Prepare
-	$(INSTALL_DIR) $(PKG_BUILD_DIR)/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux
+	$(INSTALL_DIR) $(PKG_BUILD_DIR)/tools \
+		$(PKG_BUILD_DIR)/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux
 	$(CP) $(RTKFXS_UAPI_H) \
 		$(PKG_BUILD_DIR)/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h
-	$(CP) $(RTKFXS_SRC_FILE) $(PKG_BUILD_DIR)/rtkfxs_selftest.c
+	$(CP) $(RTKFXS_SRC_FILE) $(PKG_BUILD_DIR)/tools/rtkfxs_selftest.c
 endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) \
 		-std=c11 -Os -Wall -Wextra -Werror -Wformat=2 \
 		-D_POSIX_C_SOURCE=200809L \
-		$(PKG_BUILD_DIR)/rtkfxs_selftest.c \
+		$(PKG_BUILD_DIR)/tools/rtkfxs_selftest.c \
 		$(TARGET_LDFLAGS) \
 		-o $(PKG_BUILD_DIR)/rtkfxs_selftest
 endef

@@ -1,7 +1,7 @@
-# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v28`), Recovery & Next Steps
+# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v31`), Recovery & Next Steps
 
-> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v28` (`a83a81c`, Phase 3 bench build on `feat/phase3-fxs-pcm`).
-> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): Stage 0 & 2 passed live on `v28`; `v29` active PCM DMA + `0x18009000` DXS SPI in progress.**
+> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v31` (`694fb7a`, Phase 3 bench build on `feat/phase3-fxs-pcm`).
+> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl` mailbox wedge (`0xf1f1`) & `/dev/rtkfxs0` bind next.**
 
 ---
 
@@ -34,6 +34,9 @@
 | **v26** | `01bc65e` | Stock `RTL9603CVD` OAM TX tag (`0x0f90`, `16*idx+8`), `oam_dump`/`oam_tx_cfg` debugfs, `PSEL=1` on `PORT_PON=4` data TX, standalone `pon0` UP isolated from `br-lan`, `BSNL-EPON-PPPOE.md` | Live `oam_dump` + `oam_tx_cfg` sweep proved `oam_mib_p4=w0:20,w1:16` (all frames exited port 4) & 60/60 OAM wire bytes exact; exposed `PBO_US` `tcont_en=0x0`, `qmap=0x0`, `sid2qid=0x0` |
 | **v27** | `0132281` | Exact stock `RTL9603CVD` `PBO_US` scheduler (`T-CONT 0`, `QMAP[0]=0xff`, `SID2QID` `0..7->0..7` & `OAM(8)/MPCP(9)->7`, `CIR=0`, `PIR=0x3ffff`, strict priority, `BW_THRES=0x00050005`, `SCH_CTRL|=BIT(18)|BIT(16)`, `DBA_IFG|=BIT(0)`, `DBG_CTRL_US` IPG=`0x0d`, `PON_TRAP_CFG=7`) | **PHASE 2 100% COMPLETE (production build)!** `LLID <ASSIGNED_LLID>` in 1.14s, **`oamd`: `state up`, `oam_complete=1`, `ctc_version 0x30`, `auth ok`, `deregistered=0`**, zero-touch cold-boot recovery verified (`ERR: 0`, `8.5 MiB` free `/overlay`, `22.9 MiB` free RAM, `irq=26 eff=2`), **live FTTH internet (IPv4 + IPv6)**: `ping 1.1.1.1` **`7.19 ms` (0% loss)**, `cloudflare.com` **`5.69 ms`**, **4-stream HTTP `101 Mbps`** (`101.5 MB / 8 s`, `pppoe drop=0`, `fec_corr=0`, `crc8=0`, `dereg=0`), **`2.5 h` soak with `0` deregs / `0` FEC errors / `ERR: 0`**! *(Note: BSNL binds PPPoE port-binding to cloned `pon0.202` MAC, keeping `EPON LLID0 MAC` distinct.)* |
 | **v28** | `a83a81c` | Wired `834-misc-add-rtl9603d-pcm.patch`, `pcm0` DTS (`status = "okay"`, `reset-gpios` commented out), `CONFIG_REALTEK_RTL9603D_PCM=y` (zero active writes at probe), `-Werror=format=` cast | **Phase 3 Stage 0 & 2 passed live** alongside live EPON (`state up`, `dereg=0`, `i2c_mst1` `BIT(12)` preserved). Prepares `v29` active PCM DMA IRQ + `0x18009000` DXS SPI probe. |
+| **v29** | `adb770f` | `CH0TXBSA`/`CH0RXBSA` `OWN` bits `[1:0]`, `835-misc-add-rtl9603d-dxs.patch`, `dxs0` DTS (`0x18009000`), read-only VoIP HW SPI probe | Unlocked `100 Hz` PCM TX + clean `isr_after_stop=0x00000000`; first non-blank `DUSLIC XS` reads over dedicated `0x18009000..0x1800901c` SPI. |
+| **v30** | `9801c8c` | Fixed `PCMISR03` layout, `10 B` skip-`rx[0]` + per-byte CS0 DXS probe, `echo_test`, `fw_load` validator, `rtkfxs_selftest`, duplicate `*_open` fix | **Bidirectional `DUSLIC XS` SPI verified** (`0x06=0x0004`, `0x18=0x0610`, `0x24=0x0012`, `0x48=0x0202`, `echo_test pass=1`); `fw_load validated-staged` (`20168 B` + `514 B`); Phase 2 `state up`, `5.43 ms` ping, `0` deregs/errors. |
+| **v31** | `694fb7a` | PCM NB linear/A-law/μ-law/WB presets + `imr_stock` (`0x3f000000`), DXS mailbox `fw_dl`/`bbd_cal` (`5 s` timeout)/`pcm_cfg`/`lf_state`, `/dev/rtkfxs0` glue (`836` patch, `CONFIG_REALTEK_RTL9603D_RTKFXS=n`), `SELF_TEST` `_IOWR` | **PCM silicon-proven offline (laser OFF):** NB/A-law (`0xea80`)/μ-law (`0x8284`) at `100 Hz` (`0` UA), WB `BIT(27)=1` at `~200 Hz` TX, `isr_after_stop=0x00000000`. DXS `fw_dl` timed out at `5.021 s` -> `POWER_DOWN` + `fault_latched=1` (`-EPERM` interlocks; `0xf1f1` wedge cleared by soft reboot). See [PHASE3-LIVE-BENCH.md](PHASE3-LIVE-BENCH.md). |
 
 ---
 
@@ -61,9 +64,9 @@
 - Native EPON + `oamd` CTC `0x30` + `PBO_US` scheduler + isolated `pon0` + VLAN PPPoE (`101 Mbps`, `2.5 h` soak `0` deregs / `0` FEC / `ERR: 0`, `22.9 MiB` free RAM).
 
 ### Active / Remaining
-1. **Phase 3 (`v29`+, FXS / `DUSLIC XS`):**
-   - Finish PCM DMA IRQ fix (`rtl9603d_pcm.c`) and dedicated `0x18009000` VoIP HW SPI probe (`rtl9603d_dxs.c`).
-   - Run Stages 3–7 from [`analysis/09-phase3-dxs-bringup-plan.md`](analysis/09-phase3-dxs-bringup-plan.md) (`IBB12` cal → 1 kHz PCM loopback → hook/flash → `400 Hz` dial tone + DTMF → `25 Hz` ring + ring-trip → `baresip` SIP call).
+1. **Phase 3 (`v32`+, FXS / `DUSLIC XS`):**
+   - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v31` silicon results (PCM verified, bidirectional SPI verified, `fw_dl` mailbox timeout latch verified).
+   - Next: `mbx_probe` (resolve `0xf1f1` wedge) -> `fw_dl` -> `bbd_cal safe` -> `dxs_loop` `1 kHz pass=1` -> bind `/dev/rtkfxs0` -> handset + `baresip`.
 2. **Release hardening & UX:**
    - Test `sysupgrade -n` end-to-end with SHA-256 readback.
    - Map remaining front-panel LEDs (`pon`, `los`, `phone`) and verify `btn,reset` (`gpio1-5`).
