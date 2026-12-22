@@ -22,3 +22,11 @@ config PON_GN25L95_STORE
 	default n
 	help
 	  Keep disabled unless explicitly repairing a GN25L95 module EEPROM.
+
+config PON_RTL9603D
+	bool "Realtek RTL9603CVD/RTL9601D-VD PON bring-up probe (Phase 2a)"
+	depends on PON && OF
+	default n
+	help
+	  Safe laser-OFF bring-up probe for RTL9603CVD GPON MAC, PON SerDes,
+	  EPON MAC, and PBO packet buffers with read-only debugfs status.

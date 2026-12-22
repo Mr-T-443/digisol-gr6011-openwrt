@@ -34,6 +34,35 @@
 		reg = <0x0 0x4000000>;
 	};
 
+	/* Stock Linux 4.4 PBO DMA DRAM windows (1 MiB each, no-map) */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		pbo_us: pbo-us@2f00000 {
+			reg = <0x2f00000 0x100000>;
+			no-map;
+		};
+
+		pbo_ds: pbo-ds@3f00000 {
+			reg = <0x3f00000 0x100000>;
+			no-map;
+		};
+	};
+
+	/* Phase 2a safe laser-OFF PON probe (GPON/SerDes/PBO/EPON) */
+	pon: pon@1b700000 {
+		compatible = "realtek,rtl9603d-pon";
+		realtek,switch = <&switch0>;
+		reg = <0x1b040000 0x1000>,
+		      <0x1b700000 0x7000>,
+		      <0x1bf02000 0xc000>;
+		reg-names = "serdes", "gpon", "pbo";
+		memory-region = <&pbo_us>, <&pbo_ds>;
+		memory-region-names = "pbo-us", "pbo-ds";
+	};
+
 	aliases {
 		led-boot = &led_power;
 		led-failsafe = &led_power;
