@@ -16,7 +16,7 @@
   - Verified MMIO span: **`0x18008000..0x180080e0`** (`0x8000..0x8008, 0x800c, 0x8010..0x8018, 0x8020..0x8028, 0x8030..0x803c, 0x8040..0x804c, 0x8054..0x806c, 0x8070..0x809c, 0x80a0..0x80e0`).
   - Stock char devs: `/dev/voip/pcmtx0`, `pcmrx0`, `pcmtx1`, `pcmrx1` (major 253).
   - Pinmux note: verify `IO_MODE_EN` (`0x1b023014`) `SLIC_PCM_EN` bit on `RTL9603CVD` (do NOT assume `RTL9607C` bit 17!).
-- **Where to work:** Inside `~/gr6011-workers/w3-fxs/` ONLY. No full OpenWrt rebuild needed unless you want to syntax-check `rtl9603d_pcm.c`.
+- **Where to work (NO COMPILE!):** You are an API worker — you do **NOT** have a build server. Do **NOT** clone OpenWrt or run `make` / `build-local.sh`! Work strictly inside `~/gr6011-workers/w3-fxs/`.
 - **Hardware rule:** Do **NOT** touch any live router, `bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, or relay.
 - **Public repo rule:** NEVER commit `fw_dxs-2.1.3.bin`, flash dumps, credentials, or tokens.
 - **Output rule:** Write ALL detailed findings to **`~/gr6011-workers/w3-fxs/REPORT.md`** AND **`docs/analysis/08-phase3-fxs-pcm-map.md`** on your branch. Keep your chat reply **MAX 3 lines**. Do NOT dump walls of text in chat.

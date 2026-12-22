@@ -15,7 +15,7 @@
   - BSNL OLT uses **CTC OAM (`OUI 11:11:11`)**, `"the OLT provisions without authenticating: taken as accepted"`, `LLID 0x0033`, `fec_us=0`, `fec_ds=0`.
   - **`MAC_KEY` is NOT needed on OpenWrt** — cloning `epon_mac` from `/etc/config/gr6011` (UCI) is sufficient. Never hardcode any MAC address.
 - **Laser safety rule:** NEVER enable the optical laser automatically at boot unless explicit UCI option `gr6011.pon.laser='1'` is set.
-- **Where to work / compile:** **Inside `~/gr6011-workers/w2-epon/` ONLY** (do NOT wait on Worker 1; if you want a full kernel compile test use `~/gr6011-workers/w2-epon/openwrt-build` OR syntax/cross-compile check cleanly and state which).
+- **Where to work (NO COMPILE!):** You are an API worker — you do **NOT** have a build server. Do **NOT** clone OpenWrt or run `make` / `build-local.sh`! A separate build server will compile your pushed branch later. Work strictly inside `~/gr6011-workers/w2-epon/`.
 - **Hardware rule:** Do **NOT** touch any live router, `bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, or relay.
 - **Public repo rule:** NEVER commit `rtkbosa_k.bin`, dumps, passwords, tokens, or `odi-oss` full clone.
 - **Output rule:** Write ALL findings, register tables, diffs, and build output into **`~/gr6011-workers/w2-epon/REPORT.md`** AND **`docs/analysis/07-v24-epon-oamd-design.md`** on your branch. Keep your chat reply **MAX 3 lines**. Do NOT dump logs/code in chat.
