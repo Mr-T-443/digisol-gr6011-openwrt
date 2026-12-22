@@ -1,0 +1,19 @@
+# baresip 4.9.0 defaults to UDP and signed 16-bit audio.
+sip_listen		0.0.0.0:5060
+sip_transports		udp
+call_max_calls		1
+
+audio_player		rtkfxs,/dev/rtkfxs0
+audio_source		rtkfxs,/dev/rtkfxs0
+audio_alert		rtkfxs,/dev/rtkfxs0
+ausrc_srate		8000
+auplay_srate		8000
+ausrc_channels		1
+auplay_channels		1
+
+module_path		/usr/lib/baresip/modules
+module			g711.so
+module			rtkfxs.so
+module			stdio.so
+module_app		account.so
+module_app		menu.so
