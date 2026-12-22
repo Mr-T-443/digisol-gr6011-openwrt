@@ -2,7 +2,15 @@
 
 > **API workers do NOT compile OpenWrt.** All compilation happens on the separate build server (`docs/BUILD-SERVER.md` + `scripts/build-local.sh`).
 
-## Round 7 — Public Repo Privacy/Docs Overhaul + Phase 3 `v29` (ACTIVE)
+## Round 8 — PHASE 3 `v30` (PCM `rx_ok` Loopback + `DUSLIC XS` ID/FW + `/dev/rtkfxs0` Selftest) (ACTIVE)
+
+| Worker | Model | Prompt | Isolated Folder | Branch |
+|---|---|---|---|---|
+| **w1-pcm-lb** | **Gemini-Helium** | [round8/w1-pcm-lb/PROMPT.md](round8/w1-pcm-lb/PROMPT.md) | `~/gr6011-workers/w1-pcm-lb/` | `feat/phase3-v30-pcm-lb` (fix `rx_ok=0` / `tx_ua` / `PCMCR` `BIT(13)`) |
+| **w2-dxs-fw** | **Gemini-Helium** | [round8/w2-dxs-fw/PROMPT.md](round8/w2-dxs-fw/PROMPT.md) | `~/gr6011-workers/w2-dxs-fw/` | `feat/phase3-v30-dxs-fw` (validate live SPI bytes + opt-in `fw_load`) |
+| **w3-rtkfxs-v30** | **Gemini-Helium** | [round8/w3-rtkfxs-v30/PROMPT.md](round8/w3-rtkfxs-v30/PROMPT.md) | `~/gr6011-workers/w3-rtkfxs-v30/` | `feat/phase3-v30-rtkfxs` (`rtkfxs_selftest.c` + integration contract) |
+
+## Round 7 — Public Repo Privacy/Docs Overhaul + Phase 3 `v29` (DONE & MERGED ON `feat/phase3-fxs-pcm`)
 
 | Worker | Model | Prompt | Isolated Folder | Branch |
 |---|---|---|---|---|
