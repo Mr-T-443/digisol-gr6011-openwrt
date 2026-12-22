@@ -2,7 +2,15 @@
 
 > **API workers do NOT compile OpenWrt.** All compilation happens on the separate build server (`docs/BUILD-SERVER.md` + `scripts/build-local.sh`).
 
-## Round 2 (ACTIVE)
+## Round 3 (ACTIVE)
+
+| Worker | Model | Prompt | Isolated Folder | Branch |
+|---|---|---|---|---|
+| **w1-oam-tx** | **Helium** | [round3/w1-oam-tx/PROMPT.md](round3/w1-oam-tx/PROMPT.md) | `~/gr6011-workers/w1-oam-tx/` | `fix/v26-epon-oam-tx` (fix `oam_tx`/24s `dereg`, add `oam_dump`, NO compile) |
+| **w2-pppoe** | **Neon / Helium** | [round3/w2-pppoe/PROMPT.md](round3/w2-pppoe/PROMPT.md) | `~/gr6011-workers/w2-pppoe/` | `feat/v26-pon0-pppoe` (`pon0` up, data TX tag audit, PPPoE docs, NO compile) |
+| **w3-fxs-next** | **Helium** | [round3/w3-fxs-next/PROMPT.md](round3/w3-fxs-next/PROMPT.md) | `~/gr6011-workers/w3-fxs-next/` | `feat/phase3-fxs-pcm` (read-only `phase3-fxs.patch` + Stage 0–7 runbook, NO compile) |
+
+## Round 2 (DONE & MERGED)
 
 | Worker | Model | Prompt | Isolated Folder | Branch |
 |---|---|---|---|---|
