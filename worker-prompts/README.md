@@ -1,15 +1,16 @@
 # Multi-Agent Worker Prompts (`DIGISOL DG-GR6011` OpenWrt)
 
-Hand one prompt per worker instance on the build server. Never let two workers push to the same branch.
+Each worker gets its **own isolated folder**, **own branch**, **own `REPORT.md`**, and a **strict 3-line chat reply cap** so nothing collides or floods chat.
 
-| Worker | Recommended Model | Prompt | Branch / Output |
-|---|---|---|---|
-| **Worker 1 — Build Runner** | **Neon** (fast, mechanical) | [01-worker-build-v23.md](01-worker-build-v23.md) | Builds `347aecf` (`v23`), keeps OpenWrt cache warm, returns `.bin` + `sha256sums` |
-| **Worker 2 — EPON `oamd` + Switch** | **Helium** (deep C/kernel) | [02-worker-epon-v24-oamd-dsa.md](02-worker-epon-v24-oamd-dsa.md) | Branch `feat/v24-epon-oamd-dsa` (do NOT touch `master`) |
-| **Worker 3 — Phase 3 FXS/PCM** | **Helium** (deep driver/RE) | [03-worker-fxs-pcm-research.md](03-worker-fxs-pcm-research.md) | Branch `feat/phase3-fxs-pcm` (do NOT touch `master` or EPON files) |
+| Worker | Model | Prompt | Isolated Folder | Branch / Output |
+|---|---|---|---|---|
+| **w1-build** | **Neon** | [w1-build/PROMPT.md](w1-build/PROMPT.md) | `~/gr6011-workers/w1-build/` | Builds `347aecf` (`v23`), outputs `.bin` + `sha256sums` to `out/` |
+| **w2-epon** | **Helium** | [w2-epon/PROMPT.md](w2-epon/PROMPT.md) | `~/gr6011-workers/w2-epon/` | Branch `feat/v24-epon-oamd-dsa` |
+| **w3-fxs** | **Helium** | [w3-fxs/PROMPT.md](w3-fxs/PROMPT.md) | `~/gr6011-workers/w3-fxs/` | Branch `feat/phase3-fxs-pcm` |
 
-## Hard Safety Rules for ALL Workers
-- Never commit calibration blobs (`rtkbosa_k.bin`), vendor firmware (`fw_dxs-2.1.3.bin`), flash dumps, passwords, tokens, or `photos/` to this public repo.
-- Never modify `boot`, `env`, `env2`, `config`, or `opt3` partitions.
-- Never auto-enable the optical laser at boot (must stay strictly OFF until explicitly enabled).
-- Always report: branch name, commit SHA, files changed, build verification output, and (for builds) exact `.bin` size + `sha256sums`.
+## Rules for ALL Workers
+- Never touch live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+- Never touch `~/routerv1` or another worker's folder.
+- Never push to `master`.
+- Never commit calibration blobs (`rtkbosa_k.bin`), `fw_dxs-2.1.3.bin`, dumps, tokens, or `photos/`.
+- Write everything to your own `REPORT.md`; keep chat replies to **max 3 lines**.
