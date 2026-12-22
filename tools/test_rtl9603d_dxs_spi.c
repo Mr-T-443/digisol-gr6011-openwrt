@@ -224,6 +224,24 @@ int main(void)
 	test_wedge_repro_and_4b_cap(&m);
 	test_v33_stock_pram_polarity_and_cfg(&m);
 
+	{
+		static const uint8_t stale_plus_cap0[16] = {
+			0x00U, 0x00U, 0x00U, 0x05U,
+			0x09U, 0x00U, 0xe2U, 0x08U,
+			0x32U, 0x01U, 0x00U, 0x0cU, 0x02U, 0x01U, 0x03U, 0x00U
+		};
+		enum dxs_event_type ev = DXS_EV_NONE;
+		uint8_t code = 0U;
+		size_t flen = dxs_mbx_event_len(stale_plus_cap0 + 4U, 12U);
+		struct dxs_mbx_caps caps;
+
+		assert(flen == 12U);
+		assert(dxs_mbx_decode_event(stale_plus_cap0 + 4U, flen, &ev, &code) == DXS_OK);
+		assert(ev == DXS_EV_CAP_RESP && code == 8U);
+		assert(dxs_mbx_decode_caps(stale_plus_cap0 + 8U,
+					   stale_plus_cap0 + 12U, &caps) == DXS_OK);
+		assert(caps.prod_id == 0x3201U && caps.fw_ver == 0x02010300U);
+	}
 	printf("PASS: test_rtl9603d_dxs_spi (v33: reg20 DL=3/RUN=0, reg06=84, reg08/0a, boot/SDD events)\n");
 	return 0;
 }

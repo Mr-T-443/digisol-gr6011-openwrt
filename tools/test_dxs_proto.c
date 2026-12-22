@@ -274,6 +274,22 @@ static void test_mailbox_framing_and_events(void)
 	assert(dxs_mbx_decode_caps(bad0, bad1, &caps) == DXS_ERR_IO);
 	assert(dxs_mbx_decode_caps(wedge, c1, &caps) == DXS_ERR_IO);
 
+	{
+		static const uint8_t cap0_ev[12] = {
+			0x09U, 0x00U, 0xe2U, 0x08U,
+			0x00U, 0x01U, 0x02U, 0x03U, 0x04U, 0x05U, 0x06U, 0x07U
+		};
+		static const uint8_t cap1_ev[8] = {
+			0x09U, 0x00U, 0xe3U, 0x04U, 0x02U, 0x01U, 0x03U, 0x00U
+		};
+
+		assert(dxs_mbx_event_len(cap0_ev, sizeof(cap0_ev)) == 12U);
+		assert(dxs_mbx_decode_event(cap0_ev, sizeof(cap0_ev), &ev, &code) == DXS_OK);
+		assert(ev == DXS_EV_CAP_RESP && code == 8U);
+		assert(dxs_mbx_event_len(cap1_ev, sizeof(cap1_ev)) == 8U);
+		assert(dxs_mbx_decode_event(cap1_ev, sizeof(cap1_ev), &ev, &code) == DXS_OK);
+		assert(ev == DXS_EV_CAP_RESP && code == 4U);
+	}
 	memset(ev_buf, 0, sizeof(ev_buf));
 	ev_buf[2] = DXS_EV_CLS_SIG;
 	ev_buf[7] = DXS_EV_SIG_OFF_HOOK;

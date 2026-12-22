@@ -112,6 +112,8 @@
 /* Event outbox header bytes (stock 0x804143c4..0x80414658 + live v32). */
 #define DXS_EV_CLS_MASK_HI		0xe0U
 #define DXS_EV_CLS_BOOT_READY		0xe0U	/* live: 09 00 e0 00 (4 B) */
+#define DXS_EV_CLS_CAP0_RESP		0xe2U	/* live: 09 00 e2 08 + 8 B payload */
+#define DXS_EV_CLS_CAP1_RESP		0xe3U	/* CAP1 response: 09 00 e3 XX */
 #define DXS_EV_CLS_SDD			0x24U	/* live: 09 00 24 04 00 00 00 05 */
 #define DXS_EV_CLS_SYS			0x00U
 #define DXS_EV_CLS_ACK			0x02U
@@ -166,6 +168,7 @@ enum dxs_event_type {
 	DXS_EV_FAULT = 5,
 	DXS_EV_BOOT_READY = 6,
 	DXS_EV_SDD = 7,
+	DXS_EV_CAP_RESP = 8,
 };
 
 enum dxs_phase {
