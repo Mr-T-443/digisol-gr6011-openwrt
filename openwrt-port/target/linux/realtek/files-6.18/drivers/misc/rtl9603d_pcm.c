@@ -837,7 +837,7 @@ static int rtl9603d_pcm_regs_show(struct seq_file *s, void *unused)
 	(void)unused;
 	if (!pcm->mmio_readable) {
 		seq_printf(s, "pcm_block_gated ip_en_rst=0x%08x (need 0x%08x)\n",
-			   pcm->ip_en_rst_boot, RTL9603D_IP_EN_PCM_MASK);
+			   pcm->ip_en_rst_boot, (u32)RTL9603D_IP_EN_PCM_MASK);
 		return 0;
 	}
 
