@@ -51,6 +51,8 @@
 #define RTL9603D_PORT_ABILITY_BASE		0x0001c0
 #define RTL9603D_PORT_ABILITY(p)		(RTL9603D_PORT_ABILITY_BASE + 4U * (p))
 #define RTL9603D_PORT_ABILITY_LINK		BIT(4)
+#define RTL9603D_CPU_TAG_INSERT_CTRL		0x02303c
+#define RTL9603D_CPU_TAG_AWARE_CTRL		0x023040
 
 /* Switch chip interrupt controller (verified 22-field 1:1 vs RTL9607C) */
 #define RTL9603D_CHIP_IRQ_EN			0x01d00c
@@ -91,6 +93,8 @@
 #define RTL9603D_MIB_PORT_BASE			0x032000
 #define RTL9603D_MIB_PORT_STRIDE		0x80U
 #define RTL9603D_MIB_MAX_OFFSET			0x7cU
+/* STAT_PORT_OAM_MIB (verified stock rtk_reg_t 0x032c00, 64b, ports 0..6) */
+#define RTL9603D_STAT_PORT_OAM_MIB(p)		(0x032c00U + 8U * (p))
 
 /* EPON MAC offset inside switch syscon (base 0x1b000000, verified 1:1) */
 #define RTL9603D_EPON_CTRL			0x036000	/* EPON_FEC_CONFIG */
@@ -156,9 +160,14 @@ static inline unsigned int rtl9603d_epon_data_flow(unsigned int idx)
 	return 16U * (idx / 2U);
 }
 
+/*
+ * Verified verbatim from stock RTL9603CVD rt_epon_oam_tx_impl (0x80233ee8..
+ * 0x80233f20, chipId == 0x96030003): LLID 0..7 map to stream IDs
+ * 8, 24, 40, 56, 72, 88, 104, 120 (i.e. 16*idx + 8).
+ */
 static inline unsigned int rtl9603d_epon_oam_flow(unsigned int idx)
 {
-	return 16U * (idx / 2U) + 8U + 2U * (idx & 1U);
+	return 16U * idx + 8U;
 }
 
 /* EPON statistic counters inside switch syscon (verified in stock rtk_reg_t) */
@@ -254,7 +263,17 @@ static inline unsigned int rtl9603d_epon_oam_flow(unsigned int idx)
 #define RTL9603D_PBO_US_POOL_CFG		0x01ac
 #define RTL9603D_PBO_US_TOKEN_CLK		0x01e0
 #define RTL9603D_PBO_US_SCH_CTRL		0x01e4
+/* Verified stock rtk_reg_t PBO US scheduler (RTL9603CVD +0x04 / -0x68) */
+#define RTL9603D_PBO_US_CIR_RATE(q)		(0x01e8U + 4U * (q))
+#define RTL9603D_PBO_US_PIR_RATE(q)		(0x03e8U + 4U * (q))
+/* 8 bits per T-CONT (4 T-CONTs/word, array 0..16), NOT 32 bits! */
+#define RTL9603D_PBO_US_SCH_QMAP(t)		(0x05e8U + 4U * ((t) / 4U))
 #define RTL9603D_PBO_US_TCONT_EN		0x05fc
+#define RTL9603D_PBO_US_WFQ_TYPE(q)		(0x0600U + 4U * ((q) / 32U))
+#define RTL9603D_PBO_US_WFQ_WEIGHT(q)		(0x0614U + 4U * ((q) / 3U))
+#define RTL9603D_PBO_US_SID_STOP_TH		0x06c0
+#define RTL9603D_PBO_US_SID_GLB_TH		0x06c4
+#define RTL9603D_PBO_US_SID_RPV_TH(s)		(0x06c8U + 4U * (s))
 #define RTL9603D_PBO_US_MAC_CFG			0x204c
 #define RTL9603D_PBO_US_DMA_CTRL		0x3434
 #define RTL9603D_PBO_US_DMA_PAGE_CFG		0x3438
@@ -283,5 +302,13 @@ static inline unsigned int rtl9603d_epon_oam_flow(unsigned int idx)
 #define RTL9603D_CPUTAG_W2_PSEL			BIT(4)
 #define RTL9603D_CPUTAG_W2_DIRTX		BIT(1)
 #define RTL9603D_CPUTAG_W3_PSID_MASK		GENMASK(6, 0)
+/*
+ * Match stock RTL9603CVD rt_epon_oam_tx_impl (0x80233dc8..0x80233de4):
+ * aspri=1, pri=7, keep=1, psel=1 (0x0f90). Stock omits DISLRN and DIRTX.
+ */
+#define RTL9603D_CPUTAG_W2_OAM_DEFAULT		(RTL9603D_CPUTAG_W2_PRI_EN | \
+						 (7U << RTL9603D_CPUTAG_W2_PRI_SHIFT) | \
+						 RTL9603D_CPUTAG_W2_KEEP | \
+						 RTL9603D_CPUTAG_W2_PSEL)
 
 #endif /* _RTL9603D_PON_REGS_H */

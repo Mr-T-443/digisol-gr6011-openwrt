@@ -28,3 +28,6 @@ if [ -x /usr/sbin/oamd ]; then
 else
 	echo "oamd not installed"
 fi
+
+echo "=== OAM DUMP ==="
+cat /sys/kernel/debug/rtl9603d-pon/oam_dump 2>/dev/null || echo "oam_dump missing"

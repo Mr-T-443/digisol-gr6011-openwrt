@@ -4,7 +4,7 @@
 START=99
 
 start() {
-	local irq pon_mode epon_mac dbg="/sys/kernel/debug/rtl9603d-pon"
+	local irq pon_mode epon_mac cur_mac want_mac dbg="/sys/kernel/debug/rtl9603d-pon"
 
 	# Pin eth0 GMAC IRQ to CPU1 (matches stock Linux 4.4 affinity, ~645 Mbps RX).
 	irq=$(awk -F: '/eth0$/ {gsub(/ /,"",$1); print $1; exit}' /proc/interrupts)
@@ -20,8 +20,12 @@ start() {
 		[ -w "$dbg/mode" ] && [ "$(cat "$dbg/mode" 2>/dev/null)" != "$pon_mode" ] && \
 			echo "$pon_mode" > "$dbg/mode" 2>/dev/null
 		if [ -n "$epon_mac" ] && [ -w "$dbg/epon_mac" ]; then
-			echo "$epon_mac" > "$dbg/epon_mac" 2>/dev/null && \
-				logger -t gr6011-tune "EPON LLID0 MAC set to ${epon_mac}"
+			cur_mac=$(cat "$dbg/epon_mac" 2>/dev/null | tr 'A-F' 'a-f')
+			want_mac=$(echo "$epon_mac" | tr 'A-F' 'a-f')
+			if [ "$cur_mac" != "$want_mac" ]; then
+				echo "$epon_mac" > "$dbg/epon_mac" 2>/dev/null && \
+					logger -t gr6011-tune "EPON LLID0 MAC set to ${epon_mac}"
+			fi
 		fi
 	fi
 }
