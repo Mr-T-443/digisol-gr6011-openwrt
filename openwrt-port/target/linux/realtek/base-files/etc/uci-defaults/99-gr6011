@@ -38,6 +38,7 @@ if [ ! -f /etc/config/gr6011 ]; then
 		set gr6011.pon=pon
 		set gr6011.pon.mode='epon'
 		set gr6011.pon.epon_mac='${lan_mac}'
+		set gr6011.pon.laser='0'
 		commit gr6011
 	EOF
 fi
@@ -45,5 +46,6 @@ fi
 # Enable boot scripts on first boot.
 [ -x /etc/init.d/gr6011-bosa ] && /etc/init.d/gr6011-bosa enable
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune enable
+[ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable
 
 exit 0

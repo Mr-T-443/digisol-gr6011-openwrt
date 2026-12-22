@@ -34,6 +34,48 @@
 #include <linux/wait.h>
 
 #include "pon_core.h"
+#include <linux/rtl960x_pon_rx.h>
+
+static rtl960x_pon_rx_fn __rcu pon_rx_cb;
+static void __rcu *pon_rx_ctx;
+
+int rtl960x_pon_rx_register(rtl960x_pon_rx_fn fn, void *ctx)
+{
+	if (!fn)
+		return -EINVAL;
+	rcu_assign_pointer(pon_rx_ctx, ctx);
+	rcu_assign_pointer(pon_rx_cb, fn);
+	synchronize_rcu();
+	return 0;
+}
+EXPORT_SYMBOL_GPL(rtl960x_pon_rx_register);
+
+void rtl960x_pon_rx_unregister(rtl960x_pon_rx_fn fn)
+{
+	if (rcu_access_pointer(pon_rx_cb) == fn) {
+		rcu_assign_pointer(pon_rx_cb, NULL);
+		synchronize_rcu();
+		rcu_assign_pointer(pon_rx_ctx, NULL);
+	}
+}
+EXPORT_SYMBOL_GPL(rtl960x_pon_rx_unregister);
+
+bool rtl960x_pon_rx_dispatch(struct sk_buff *skb, u8 src_port,
+			     u8 stream_id, u8 reason)
+{
+	rtl960x_pon_rx_fn fn;
+	void *ctx;
+	bool handled = false;
+
+	rcu_read_lock();
+	fn = rcu_dereference(pon_rx_cb);
+	ctx = rcu_dereference(pon_rx_ctx);
+	if (fn)
+		handled = fn(ctx, skb, src_port, stream_id, reason);
+	rcu_read_unlock();
+	return handled;
+}
+EXPORT_SYMBOL_GPL(rtl960x_pon_rx_dispatch);
 
 /* Minors of the pon_omci region: one per OMCI port, and so per MAC. */
 #define PON_MAX_MINORS		256
