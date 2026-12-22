@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Host mock-MMIO unit test for RTL9603CVD PCM DMA page OWN bits [1:0],
- * 100 Hz ping-pong ISR progression, PCMCR BIT(13) internal loopback,
- * W1C PCMISR03 teardown, and 1 kHz tone metric check.
+ * verified stock PCMISR03 bit layout ([31:30] TX_OK, [29:28] RX_OK,
+ * [27:26] TX_UA, [25:24] RX_UA), PCMCHCNR03 BIT(27) linear + BIT(26) ch0 LB,
+ * W1C teardown, and reproduction of the v29 rx_ok=0 / tx_ua=rx_ua bug.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -23,19 +24,24 @@
 
 #define PCMCR_INIT_VAL		0x00001800U
 #define PCMCR_INT_LOOPBACK	BIT(13)
+#define PCMCHCNR_CH0_LINEAR	BIT(27)
+#define PCMCHCNR_CH0_LB		BIT(26)
 #define PCMCHCNR_CH0_EN		(BIT(25) | BIT(24))
+#define PCMCHCNR_CH0_ALL	(PCMCHCNR_CH0_LINEAR | PCMCHCNR_CH0_LB | \
+				 PCMCHCNR_CH0_EN)
 #define PCM_BSA_OWN_P0		BIT(0)
 #define PCM_BSA_OWN_P1		BIT(1)
 #define PCM_BSA_OWN_BOTH	(PCM_BSA_OWN_P0 | PCM_BSA_OWN_P1)
 #define PCM_BSA_ADDR_MASK	(0x1fffffffU & ~0x3U)
 
+/* True RTL9603CVD stock layout (tables 0x80716790 / 0x807167b0). */
 #define PCMISR_CH0_MASK		0xff000000U
 #define PCMISR_TX_P0_OK		BIT(31)
 #define PCMISR_TX_P1_OK		BIT(30)
-#define PCMISR_TX_P0_UA		BIT(29)
-#define PCMISR_TX_P1_UA		BIT(28)
-#define PCMISR_RX_P0_OK		BIT(27)
-#define PCMISR_RX_P1_OK		BIT(26)
+#define PCMISR_RX_P0_OK		BIT(29)
+#define PCMISR_RX_P1_OK		BIT(28)
+#define PCMISR_TX_P0_UA		BIT(27)
+#define PCMISR_TX_P1_UA		BIT(26)
 #define PCMISR_RX_P0_UA		BIT(25)
 #define PCMISR_RX_P1_UA		BIT(24)
 
@@ -60,7 +66,8 @@ struct mock_pcm {
 	uint32_t isr_after_stop;
 	int16_t rx_snap[PCM_SAMPLES];
 	bool tone_1khz;
-	bool int_lb;
+	bool ch_lb;
+	bool cr_lb;
 };
 
 static uint32_t rread(const struct mock_pcm *m, uint32_t off)
@@ -89,12 +96,13 @@ static void fill_sine(int16_t *dst)
 		dst[i] = sine_1khz[i % 8U];
 }
 
-static void mock_start(struct mock_pcm *m, bool int_lb)
+static void mock_start(struct mock_pcm *m, bool ch_lb, bool cr_lb)
 {
-	m->int_lb = int_lb;
+	m->ch_lb = ch_lb;
+	m->cr_lb = cr_lb;
 	rwrite(m, PCM_CR, PCMCR_INIT_VAL);
 	rwrite(m, PCM_CR, 0U);
-	rwrite(m, PCM_CR, PCMCR_INIT_VAL | (int_lb ? PCMCR_INT_LOOPBACK : 0U));
+	rwrite(m, PCM_CR, PCMCR_INIT_VAL | (cr_lb ? PCMCR_INT_LOOPBACK : 0U));
 	rwrite(m, PCM_TSR03, 0x00020406U);
 	rwrite(m, PCM_BSIZE03, 0x27000000U);
 	rwrite(m, PCM_CH0_TXBSA, m->tx_dma & PCM_BSA_ADDR_MASK);
@@ -105,7 +113,9 @@ static void mock_start(struct mock_pcm *m, bool int_lb)
 	arm_page(m, PCM_CH0_RXBSA, 1U);
 	rwrite(m, PCM_ISR03, PCMISR_CH0_MASK);
 	rwrite(m, PCM_IMR03, PCMISR_CH0_MASK);
-	rwrite(m, PCM_CHCNR03, rread(m, PCM_CHCNR03) | PCMCHCNR_CH0_EN);
+	rwrite(m, PCM_CHCNR03,
+	       PCMCHCNR_CH0_EN | PCMCHCNR_CH0_LINEAR |
+	       (ch_lb ? PCMCHCNR_CH0_LB : 0U));
 }
 
 static void mock_tx_isr(struct mock_pcm *m, uint32_t isr)
@@ -167,7 +177,7 @@ static void mock_stop(struct mock_pcm *m)
 {
 	uint32_t isr;
 
-	rwrite(m, PCM_CHCNR03, rread(m, PCM_CHCNR03) & ~PCMCHCNR_CH0_EN);
+	rwrite(m, PCM_CHCNR03, rread(m, PCM_CHCNR03) & ~PCMCHCNR_CH0_ALL);
 	rwrite(m, PCM_IMR03, 0U);
 	rwrite(m, PCM_CR, 0U);
 	rwrite(m, PCM_ISR03, PCMISR_CH0_MASK);
@@ -177,8 +187,30 @@ static void mock_stop(struct mock_pcm *m)
 	m->isr_after_stop = rread(m, PCM_ISR03);
 }
 
-/* Simulate 10 ms HW tick across 2 s (200 ticks). */
-static void hw_tick_10ms(struct mock_pcm *m, unsigned int page)
+static void buggy_v29_isr(struct mock_pcm *m, unsigned int page)
+{
+	uint32_t isr = rread(m, PCM_ISR03);
+	uint32_t tx_ok_bit = page ? PCMISR_TX_P1_OK : PCMISR_TX_P0_OK;
+	uint32_t rx_ok_bit = page ? PCMISR_RX_P1_OK : PCMISR_RX_P0_OK;
+	uint32_t rx_ua_bit = page ? PCMISR_RX_P1_UA : PCMISR_RX_P0_UA;
+
+	rwrite(m, PCM_ISR03, isr);
+	m->irq_cnt++;
+	if (isr & tx_ok_bit) {
+		m->tx_ok[page]++;
+		arm_page(m, PCM_CH0_TXBSA, page);
+	}
+	if (isr & rx_ok_bit) {
+		m->tx_ua++;
+		arm_page(m, PCM_CH0_TXBSA, page);
+	}
+	if (isr & rx_ua_bit) {
+		m->rx_ua++;
+		arm_page(m, PCM_CH0_RXBSA, page);
+	}
+}
+
+static void hw_tick_10ms(struct mock_pcm *m, unsigned int page, bool buggy_v29)
 {
 	uint32_t tx_own = rread(m, PCM_CH0_TXBSA) & BIT(page);
 	uint32_t rx_own = rread(m, PCM_CH0_RXBSA) & BIT(page);
@@ -190,7 +222,7 @@ static void hw_tick_10ms(struct mock_pcm *m, unsigned int page)
 		m->regs[PCM_ISR03 / 4] |= page ? PCMISR_TX_P1_UA : PCMISR_TX_P0_UA;
 	}
 	if (rx_own) {
-		if (m->int_lb)
+		if (m->ch_lb && (rread(m, PCM_CHCNR03) & PCMCHCNR_CH0_LINEAR))
 			memcpy(m->rx_buf + page * PCM_SAMPLES,
 			       m->tx_buf + page * PCM_SAMPLES,
 			       PCM_SAMPLES * sizeof(int16_t));
@@ -199,7 +231,10 @@ static void hw_tick_10ms(struct mock_pcm *m, unsigned int page)
 	} else {
 		m->regs[PCM_ISR03 / 4] |= page ? PCMISR_RX_P1_UA : PCMISR_RX_P0_UA;
 	}
-	mock_isr(m);
+	if (buggy_v29)
+		buggy_v29_isr(m, page);
+	else
+		mock_isr(m);
 }
 
 int main(void)
@@ -207,20 +242,23 @@ int main(void)
 	static struct mock_pcm m;
 	unsigned int t;
 
+	/* 1. Verify fixed v30 driver: 200 ticks = 100/100 TX/RX, 0 UA, clean sine */
 	memset(&m, 0, sizeof(m));
-	m.tx_dma = 0x02836000U;
-	m.rx_dma = 0x027c4000U;
+	m.tx_dma = 0x02763000U;
+	m.rx_dma = 0x026d2000U;
 	m.tone_1khz = true;
 	fill_sine(m.tx_buf);
 	fill_sine(m.tx_buf + PCM_SAMPLES);
 
-	mock_start(&m, true);
-	assert((rread(&m, PCM_CR) & PCMCR_INT_LOOPBACK) != 0U);
+	mock_start(&m, true, false);
+	assert((rread(&m, PCM_CHCNR03) & (PCMCHCNR_CH0_LINEAR | PCMCHCNR_CH0_LB |
+					  PCMCHCNR_CH0_EN)) == 0x0f000000U);
+	assert((rread(&m, PCM_CR) & PCMCR_INT_LOOPBACK) == 0U);
 	assert((rread(&m, PCM_CH0_TXBSA) & PCM_BSA_OWN_BOTH) == PCM_BSA_OWN_BOTH);
 	assert((rread(&m, PCM_CH0_RXBSA) & PCM_BSA_OWN_BOTH) == PCM_BSA_OWN_BOTH);
 
 	for (t = 0; t < 200U; t++)
-		hw_tick_10ms(&m, t & 1U);
+		hw_tick_10ms(&m, t & 1U, false);
 
 	assert(m.irq_cnt == 200U);
 	assert(m.tx_ok[0] == 100U && m.tx_ok[1] == 100U);
@@ -228,12 +266,22 @@ int main(void)
 	assert(m.tx_ua == 0U && m.rx_ua == 0U);
 	assert(memcmp(m.rx_snap, m.tx_buf, PCM_SAMPLES * sizeof(int16_t)) == 0);
 
-	/* Simulate latched RX_P0_OK right before stop; stop must clear it to 0. */
-	m.regs[PCM_ISR03 / 4] |= PCMISR_RX_P0_OK;
+	m.regs[PCM_ISR03 / 4] |= PCMISR_TX_P0_UA;
 	mock_stop(&m);
 	assert(m.isr_after_stop == 0U);
 	assert(rread(&m, PCM_CR) == 0U && rread(&m, PCM_CHCNR03) == 0U);
 
-	printf("PASS: test_rtl9603d_pcm_isr (200 ticks = 100 Hz tx/rx, 0 UA, PCMISR03=0 on stop)\n");
+	/* 2. Reproduce exact v29 symptom when bits [29:28] are treated as TX_UA */
+	memset(&m, 0, sizeof(m));
+	m.tx_dma = 0x02763000U;
+	m.rx_dma = 0x026d2000U;
+	mock_start(&m, true, false);
+	for (t = 0; t < 200U; t++)
+		hw_tick_10ms(&m, t & 1U, true);
+	assert(m.tx_ok[0] == 100U && m.tx_ok[1] == 100U);
+	assert(m.rx_ok[0] == 0U && m.rx_ok[1] == 0U);
+	assert(m.tx_ua == 100U && m.rx_ua == 100U);
+
+	printf("PASS: test_rtl9603d_pcm_isr (v30: 100/100 TX/RX, 0 UA, CH0_LB+LIN; v29 bug reproduced)\n");
 	return 0;
 }
