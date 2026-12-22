@@ -96,6 +96,17 @@
 
 /* Stock 0x8041e000..0x8041e260 PCM internal loop header (ch/slot=0). */
 #define DXS_MBX_HDR_PCM_LOOP		0x00000404U
+#define DXS_MBX_HDR_PCM_CH_EN		0x06000104U	/* stock 0x8041e014..60 */
+
+/* Stock dxs_bbd_BlockHandler (0x805e23cc) TLV block tags. */
+#define DXS_BBD_TAG_END_MARKER		0x5555U
+#define DXS_BBD_TAG_END_MARKER2		0x3333U
+#define DXS_BBD_TAG_VER			0x1002U
+#define DXS_BBD_TAG_MAGIC		0x1003U
+#define DXS_BBD_TAG_BASIC_CFG		0x1005U
+#define DXS_BBD_TAG_DCDC_CFG		0x1007U
+#define DXS_BBD_TAG_RING_CFG		0x1008U
+#define DXS_BBD_TAG_EXT_CFG		0x1009U
 
 /*
  * Provisional v31-v33 sub-opcodes [O: confirm against live response before
@@ -192,6 +203,12 @@ struct dxs_fw_info {
 	uint32_t sec3_off;
 	uint32_t sec3_len;
 	bool has_dxs2_trailer;
+};
+
+struct dxs_bbd_tlv {
+	uint16_t tag;
+	uint16_t len;		/* payload bytes */
+	size_t val_offset;	/* offset from start of BBD buffer */
 };
 
 struct dxs_bbd_info {
@@ -292,6 +309,9 @@ int dxs_parse_fw_header(const uint8_t *buf, size_t len,
 int dxs_select_fw_section(const struct dxs_fw_info *info, size_t total_len,
 			  uint8_t boot_mode, bool ext_flag,
 			  size_t *off_out, size_t *len_out);
+int dxs_bbd_iter_next(const uint8_t *buf, size_t len, size_t cursor,
+		      struct dxs_bbd_tlv *out, size_t *next_cursor);
+int dxs_build_pcm_ch_frame(uint8_t ch, bool enable, uint8_t out[8]);
 int dxs_parse_bbd_header(const uint8_t *buf, size_t len,
 			 struct dxs_bbd_info *out);
 int dxs_init(struct dxs_dev *dev, const struct dxs_ops *ops);

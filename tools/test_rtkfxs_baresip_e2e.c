@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
+ * Compile & run (from repo root; links real rtkfxs_core.c + rtl9603d_rtkfxs.c + fxs_fsm.c):
+ *   See ~/gr6011-workers/w3-rtkfxs-check/REPORT.md for the exact kshim TU recipe,
+ *   because rtl9603d_rtkfxs.c #includes Linux kernel headers (<linux/mutex.h>,
+ *   <linux/miscdevice.h>, etc.). Passing -I.../drivers/misc alone now resolves
+ *   rtl9603d_rtkfxs.h cleanly on host thanks to its #ifdef __KERNEL__ guard.
+ *
  * End-to-end host test linking:
  *   1. Real openwrt-port/package/baresip-mod-rtkfxs/src/rtkfxs_core.c
  *   2. Real openwrt-port/target/linux/realtek/files-6.18/drivers/misc/rtl9603d_rtkfxs.c

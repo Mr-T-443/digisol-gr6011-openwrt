@@ -242,6 +242,21 @@ int main(void)
 					   stale_plus_cap0 + 12U, &caps) == DXS_OK);
 		assert(caps.prod_id == 0x3201U && caps.fw_ver == 0x02010300U);
 	}
+	/* v35: reject 00 00 00 01 01 false fault + verify stock pcm_ch_en + loop frames */
+	{
+		static const uint8_t bad_tail[5] = { 0x00U, 0x00U, 0x00U, 0x01U, 0x01U };
+		enum dxs_event_type ev4 = DXS_EV_NONE;
+		uint8_t code4 = 0U;
+		uint8_t ch_en[8];
+		uint8_t lp[8];
+
+		assert(dxs_mbx_event_len(bad_tail, sizeof(bad_tail)) == 0U);
+		assert(dxs_mbx_decode_event(bad_tail, sizeof(bad_tail), &ev4, &code4) == DXS_OK);
+		assert(ev4 == DXS_EV_NONE);
+		assert(dxs_build_pcm_ch_frame(0U, true, ch_en) == DXS_OK);
+		assert(dxs_build_pcm_loop_frame(0U, 0U, true, lp) == DXS_OK);
+		assert(ch_en[0] == 0x06U && ch_en[4] == 0x20U && lp[2] == 0x04U && lp[7] == 0x01U);
+	}
 	printf("PASS: test_rtl9603d_dxs_spi (v33: reg20 DL=3/RUN=0, reg06=84, reg08/0a, boot/SDD events)\n");
 	return 0;
 }

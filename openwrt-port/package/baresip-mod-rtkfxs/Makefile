@@ -45,6 +45,13 @@ endef
 define Package/baresip-mod-rtkfxs/install
 	$(INSTALL_DIR) $(1)/usr/lib/baresip/modules
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/rtkfxs.so $(1)/usr/lib/baresip/modules/
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/baresip-rtkfxs.init $(1)/etc/init.d/baresip-rtkfxs
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) ./files/gr6011-voip-setup $(1)/usr/sbin/
+	$(INSTALL_DIR) $(1)/etc/baresip
+	$(INSTALL_DATA) ./files/config.template $(1)/etc/baresip/
+	$(INSTALL_DATA) ./files/accounts.template $(1)/etc/baresip/
 endef
 
 $(eval $(call BuildPackage,baresip-mod-rtkfxs))
