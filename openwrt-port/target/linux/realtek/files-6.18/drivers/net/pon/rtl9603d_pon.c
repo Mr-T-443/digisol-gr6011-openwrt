@@ -40,6 +40,7 @@
 #include <linux/rtl960x_pon_rx.h>
 #include <linux/seq_file.h>
 #include <linux/skbuff.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
@@ -1097,15 +1098,20 @@ static ssize_t rtl9603d_epon_dev_read(struct file *file, char __user *ubuf,
 				      size_t count, loff_t *ppos)
 {
 	struct rtl9603d_pon *p = file->private_data;
-	struct rtl9603d_epon_rx_slot slot;
+	struct rtl9603d_epon_rx_slot *slot;
 	unsigned long flags;
 	u8 hdr[RTL9603D_EPON_HDR_LEN];
 	size_t total;
+	ssize_t out;
 	int ret;
 
 	(void)ppos;
 	if (count < RTL9603D_EPON_HDR_LEN)
 		return -EINVAL;
+
+	slot = kmalloc(sizeof(*slot), GFP_KERNEL);
+	if (!slot)
+		return -ENOMEM;
 
 	for (;;) {
 		spin_lock_irqsave(&p->rx_lock, flags);
@@ -1113,33 +1119,46 @@ static ssize_t rtl9603d_epon_dev_read(struct file *file, char __user *ubuf,
 			total = RTL9603D_EPON_HDR_LEN + p->rx_ring[p->rx_tail].len;
 			if (count < total) {
 				spin_unlock_irqrestore(&p->rx_lock, flags);
-				return -EMSGSIZE;
+				out = -EMSGSIZE;
+				goto free_slot;
 			}
-			slot = p->rx_ring[p->rx_tail];
+			*slot = p->rx_ring[p->rx_tail];
 			p->rx_tail = (p->rx_tail + 1U) % EPON_RX_RING_SLOTS;
 			spin_unlock_irqrestore(&p->rx_lock, flags);
 			break;
 		}
 		spin_unlock_irqrestore(&p->rx_lock, flags);
 
-		if (file->f_flags & O_NONBLOCK)
-			return -EAGAIN;
+		if (file->f_flags & O_NONBLOCK) {
+			out = -EAGAIN;
+			goto free_slot;
+		}
 		ret = wait_event_interruptible(p->rx_wq,
 					       READ_ONCE(p->rx_head) != READ_ONCE(p->rx_tail));
-		if (ret)
-			return ret;
+		if (ret) {
+			out = ret;
+			goto free_slot;
+		}
 	}
 
-	hdr[0] = slot.kind;
-	hdr[1] = slot.idx;
-	hdr[2] = slot.event;
+	hdr[0] = slot->kind;
+	hdr[1] = slot->idx;
+	hdr[2] = slot->event;
 	hdr[3] = 0;
-	if (copy_to_user(ubuf, hdr, RTL9603D_EPON_HDR_LEN))
-		return -EFAULT;
-	if (slot.len && copy_to_user(ubuf + RTL9603D_EPON_HDR_LEN,
-				     slot.data, slot.len))
-		return -EFAULT;
-	return (ssize_t)total;
+	if (copy_to_user(ubuf, hdr, RTL9603D_EPON_HDR_LEN)) {
+		out = -EFAULT;
+		goto free_slot;
+	}
+	if (slot->len && copy_to_user(ubuf + RTL9603D_EPON_HDR_LEN,
+				      slot->data, slot->len)) {
+		out = -EFAULT;
+		goto free_slot;
+	}
+	out = (ssize_t)total;
+
+free_slot:
+	kfree(slot);
+	return out;
 }
 
 static ssize_t rtl9603d_epon_dev_write(struct file *file,
