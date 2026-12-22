@@ -20,7 +20,7 @@ IO_MODE_EN bit 12 (verified live on DG-GR6011 with Semtech GN25L95 at
  #define RTL9607_IO_MODE_EN				0x23014
  #define RTL9607_I2C_IND_WD				0x0
  #define RTL9607_I2C_IND_ADR				0x8
-@@ -303,14 +304,26 @@ static int rtl9300_i2c_do_xfer(struct rt
+@@ -303,14 +304,36 @@ static int rtl9300_i2c_do_xfer(struct rt
  	if (ret)
  		return ret;
  
@@ -28,13 +28,23 @@ IO_MODE_EN bit 12 (verified live on DG-GR6011 with Semtech GN25L95 at
 -	if (ret)
 -		return ret;
 +	if (device_is_compatible(i2c->dev, "realtek,rtl9603d-i2c")) {
-+		/* I2C_IND_CMD SLV_NACK (bit 3) is read-to-clear on RTL9603CVD. */
++		/*
++		 * On RTL9603CVD, I2C_IND_CMD SLV_NACK (bit 3) is read-to-clear
++		 * and BUSY (bit 2) may still read 0 right after setting TRIG.
++		 * Wait before the first read, then check BUSY and SLV_NACK
++		 * from that same register read.
++		 */
 +		u32 cmd_reg = i2c->reg_base + RTL9607_I2C_IND_CMD;
++		int rc = 0;
 +
-+		ret = regmap_read_poll_timeout(i2c->regmap, cmd_reg, val,
-+					       !(val & BIT(2)), 100, 100000);
++		ret = read_poll_timeout(regmap_read, rc,
++					rc || !(val & BIT(2)),
++					500, 100000, true,
++					i2c->regmap, cmd_reg, &val);
 +		if (ret)
 +			return ret;
++		if (rc)
++			return rc;
 +		if (val & BIT(3))
 +			return -ENXIO;
 +	} else {
@@ -55,7 +65,7 @@ IO_MODE_EN bit 12 (verified live on DG-GR6011 with Semtech GN25L95 at
 +	}
  
  	if (!xfer->write) {
-@@ -466,6 +479,17 @@ static int rtl9607_i2c_init(struct rtl93
+@@ -466,6 +489,17 @@ static int rtl9607_i2c_init(struct rtl93
  	return regmap_field_write(i2c->fields[F_EXT_SCK_5MS], 1);
  }
  
@@ -73,7 +83,7 @@ IO_MODE_EN bit 12 (verified live on DG-GR6011 with Semtech GN25L95 at
  static int rtl9300_i2c_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -647,6 +671,31 @@ static const struct rtl9300_i2c_drv_data
+@@ -647,6 +681,31 @@ static const struct rtl9300_i2c_drv_data
  	.reg_addr_8bit_len = RTL9607_REG_ADDR_8BIT_LEN,
  };
  
@@ -105,7 +115,7 @@ IO_MODE_EN bit 12 (verified live on DG-GR6011 with Semtech GN25L95 at
  static const struct of_device_id i2c_rtl9300_dt_ids[] = {
  	{ .compatible = "realtek,rtl9301-i2c", .data = (void *) &rtl9300_i2c_drv_data },
  	{ .compatible = "realtek,rtl9302b-i2c", .data = (void *) &rtl9300_i2c_drv_data },
-@@ -664,6 +713,7 @@ static const struct of_device_id i2c_rtl
+@@ -664,6 +723,7 @@ static const struct of_device_id i2c_rtl
  	{ .compatible = "realtek,rtl9313-i2c", .data = (void *) &rtl9310_i2c_drv_data },
  	{ .compatible = "realtek,rtl9607-i2c", .data = (void *) &rtl9607_i2c_drv_data },
  	{ .compatible = "realtek,rtl9607c-i2c", .data = (void *) &rtl9607_i2c_drv_data },

@@ -126,23 +126,25 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 ## 7. Verified OpenWrt v6/v7 Benchmarks, I2C Pinmux & L2 Cache Routine
 
 ### `iperf3` Throughput (no L2 cache, `nosmp`, 1000 Mbps full-duplex `br-lan`)
-| Test | v6 Baseline | v7 (`xmit_more` + cached `io_cmd` + `writel`) | Delta |
+| Test | v6 Baseline | v7 (`xmit_more` + cached `io_cmd` + `writel`) | v9 (+ direct `readw`/`writew` ISR/IMR) |
 |---|---|---|---|
-| Host → GR6011 (1-stream) | 389 Mbps (383 rx, 0 retr) | **391 Mbps** (386 rx, 0 retr) | +0.5% |
-| GR6011 → Host (1-stream) | 304 Mbps (0 retr) | **317 Mbps** (0 retr) | **+4.3%** |
-| Host → GR6011 (4-stream) | 401 Mbps (378 rx, 319 retr) | **401 Mbps** (377 rx, 327 retr) | — |
-| GR6011 → Host (4-stream) | 302 Mbps (0 retr) | **318 Mbps** (0 retr) | **+5.3%** |
-| Bidir (1+1) | 352 Mbps (235 + 117) | 350 Mbps (231 + 119) | — |
-| Interrupt batching | 5.84 pkts/IRQ | **6.77 pkts/IRQ** | **+16% fewer IRQs** |
+| Host → GR6011 (1-stream) | 389 Mbps (383 rx, 0 retr) | 391 Mbps (386 rx, 0 retr) | **391 Mbps** (388 rx, 0 retr) |
+| GR6011 → Host (1-stream) | 304 Mbps (0 retr) | **317 Mbps** (0 retr) | 316 Mbps (0 retr) |
+| Host → GR6011 (4-stream) | 401 Mbps (378 rx, 319 retr) | 401 Mbps (377 rx, 327 retr) | **397 Mbps** (382 rx, 537 retr) |
+| GR6011 → Host (4-stream) | 302 Mbps (0 retr) | **318 Mbps** (0 retr) | 313 Mbps (0 retr) |
+| Bidir (1+1) | 352 Mbps (235 + 117) | 350 Mbps (231 + 119) | **362 Mbps** (236 + 126) |
+| Interrupt batching | 5.84 pkts/IRQ | **6.77 pkts/IRQ** | 6.29 pkts/IRQ |
 
-- **Reliability:** 1.45+ GB soak across v6/v7, `0` drops/discards/CRC errors, thermal steady `40.0 °C`.
+> **Non-coherent DMA lesson (v8 → v9):** Switching `rtl960x_gmac_rx()` from `netdev_alloc_skb()` to `napi_alloc_skb()` caused 66× `non-realtek ethertype 0x04cc` corruptions and stalled `iperf3` because shared page fragments collide on non-coherent MIPS DMA cachelines. Reverting to `netdev_alloc_skb()` in v9 restored **0** `non-realtek` messages and **0** drops/errors across 1.25M+ packets (1.4+ GB).
+
+- **Reliability:** 1.45+ GB soak across v6/v7 + 1.4+ GB on v9, `0` drops/discards/CRC errors, thermal steady `40.0 °C`.
 - **Factory MAC:** `eth0`, `lan1`, `br-lan` auto-configured to `00:17:7c:cd:56:ea` from `mtd3:config_hs.xml` (XOR `tecomtec`).
 - **SPI NOR / JFFS2:** All 8 MTDs use `erasesize = 0x1000` (4 KiB); `mtd3` mounts read-only cleanly with all 12 files.
 
 ### Verified `RTL9603CVD` I2C Master 1 & `IO_MODE_EN`
 - `mst0`: `IND_WD=0xb0, IND_ADR=0xb8, IND_CMD=0xc0, IND_RD=0xc8, I2C_CONFIG=0x23004`.
 - **`mst1` (`GN25L95` BOSA):** `IND_WD=0xb4, IND_ADR=0xbc, IND_CMD=0xc4, IND_RD=0xcc, I2C_CONFIG=0x23008` (`+0x22f54` from `IND_WD`).
-- `I2C_IND_CMD` bits: `bit 3 = SLV_NACK`, `bit 2 = BUSY`, `bit 1 = RW_EN` (`0=read, 1=write`), `bit 0 = CMD_EN`.
+- `I2C_IND_CMD` bits: `bit 3 = SLV_NACK` (**read-to-clear!** verified live: `R1=0x08 R2=0x00 R3=0x00`), `bit 2 = BUSY` (may still read `0` immediately after `TRIG` — wait 500 us before first poll; verified `10/10` deterministic NACK on `0x77`), `bit 1 = RW_EN` (`0=read, 1=write`), `bit 0 = CMD_EN`.
 - **`IO_MODE_EN` (`0x1b023014`):** `BIT(12)` (`0x1000`) enables `mst1` (NOT `BIT(13)` as labeled in `pinctrl-rtl9607c.c`). Verified live with `0x50`/`0x51` ACK and `0x77` NACK (`cmd=0x08`).
 
 ### Stock 128 KiB L2 Cache Enable Routine (`0x80011514..0x80011554`, 17 instructions)

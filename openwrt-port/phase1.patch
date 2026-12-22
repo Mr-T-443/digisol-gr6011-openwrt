@@ -674,9 +674,18 @@ index c37b812..f416094 100644
  restore_standalone:
  	if (rtl960x_vlan_set_standalone(priv, port, true))
 diff --git a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
-index 2eac7ae..85fb515 100644
+index 2eac7ae..752b832 100644
 --- a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
 +++ b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
+@@ -21,7 +21,7 @@
+ #define RTL9607C_IO_CMD_CONFIG							\
+ 	(IO_CMD_MAX_DMA_128B |						\
+ 	 IO_CMD_EN_EARLY_TX |						\
+-	 FIELD_PREP(IO_CMD_RX_INT_TRIG_L, IO_CMD_RX_INT_4PKTS) |	\
++	 FIELD_PREP(IO_CMD_RX_INT_TRIG_L, IO_CMD_RX_INT_12PKTS) |	\
+ 	 FIELD_PREP(IO_CMD_RX_FIFO_THRESH, IO_CMD_RX_FIFO_64B) |	\
+ 	 FIELD_PREP(IO_CMD_RX_PKT_TMR_L, IO_CMD_RX_PKT_TMR_4TU) |	\
+ 	 FIELD_PREP(IO_CMD_TX_INT_TRIG_L, IO_CMD_TX_INT_28PKTS) |	\
 @@ -49,6 +49,8 @@
  struct rtl960x_gmac {
  	struct net_device *dev;
