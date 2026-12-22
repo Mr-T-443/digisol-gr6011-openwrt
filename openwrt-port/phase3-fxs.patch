@@ -1,5 +1,5 @@
 From: DIGISOL DG-GR6011 OpenWrt port <openwrt@local>
-Subject: [PATCH] misc: wire up read-only rtl9603d_pcm Phase 3 skeleton (default n)
+Subject: [PATCH] misc: wire up rtl9603d_pcm Phase 3 driver (default n, off at probe)
 
 Hooks drivers/misc/rtl9603d_pcm.c into drivers/misc/{Kconfig,Makefile} as
 a tristate option defaulting to n so default builds remain unchanged.
@@ -34,14 +34,14 @@ Phase 3 activation notes (keep disabled until Phase 2 EPON is complete):
  source "drivers/misc/rp1/Kconfig"
 +
 +config REALTEK_RTL9603D_PCM
-+	tristate "Realtek RTL9603CVD PCM controller (Phase 3 FXS read-only skeleton)"
++	tristate "Realtek RTL9603CVD PCM controller (Phase 3 FXS, opt-in DMA)"
 +	depends on (MACH_REALTEK_RTL || COMPILE_TEST) && OF && HAS_IOMEM
 +	select MFD_SYSCON
 +	default n
 +	help
-+	  Clean-room read-only skeleton driver for the Realtek RTL9603CVD /
++	  Clean-room opt-in driver for the Realtek RTL9603CVD /
 +	  RTL9601D-VD PCM controller (0x18008000..0x180080e0, GISR IRQ 17).
-+	  Performs zero MMIO, regmap, GPIO, or IRQ writes at probe.
++	  Performs zero MMIO, regmap, GPIO, DMA, or IRQ writes at probe.
 +
  endmenu
 --- a/drivers/misc/Makefile	2026-12-22 19:57:26.437663162 +0530
