@@ -345,6 +345,155 @@ static int rtl9603d_pbo_queue_drain(struct rtl9603d_pon *p, unsigned int q)
 				  !(val & RTL9603D_PBO_DRN_FLG), 5, 10000);
 }
 
+static void rtl9603d_pbo_sid2qid_set(struct rtl9603d_pon *p,
+				     unsigned int sid, unsigned int qid)
+{
+	u32 off, shift, v;
+
+	if (!p->pbo_ready || !p->pbo || sid >= RTL9603D_PBO_NUM_QUEUES ||
+	    qid >= RTL9603D_PBO_NUM_QUEUES)
+		return;
+	off = RTL9603D_PBO_US_SID2QID + 4U * (sid / 4U);
+	shift = (sid % 4U) * 7U;
+	v = readl(p->pbo + off);
+	v = (v & ~(0x7fU << shift)) | ((qid & 0x7fU) << shift);
+	writel(v, p->pbo + off);
+}
+
+static void rtl9603d_pbo_qmap_set(struct rtl9603d_pon *p,
+				  unsigned int tcont, u8 qmask)
+{
+	u32 off, shift, v;
+
+	if (!p->pbo_ready || !p->pbo || tcont > RTL9603D_PBO_NUM_TCONTS)
+		return;
+	off = RTL9603D_PBO_US_SCH_QMAP(tcont);
+	shift = (tcont % 4U) * 8U;
+	v = readl(p->pbo + off);
+	v = (v & ~(0xffU << shift)) | ((u32)qmask << shift);
+	writel(v, p->pbo + off);
+}
+
+static void rtl9603d_pbo_tcont_en_set(struct rtl9603d_pon *p,
+				      unsigned int tcont, bool on)
+{
+	u32 bit, v;
+
+	if (!p->pbo_ready || !p->pbo || tcont > RTL9603D_PBO_NUM_TCONTS)
+		return;
+	bit = BIT(tcont);
+	v = readl(p->pbo + RTL9603D_PBO_US_TCONT_EN);
+	v = on ? (v | bit) : (v & ~bit);
+	writel(v, p->pbo + RTL9603D_PBO_US_TCONT_EN);
+}
+
+static void rtl9603d_pbo_wfq_weight_set(struct rtl9603d_pon *p,
+					unsigned int q, unsigned int weight)
+{
+	u32 off, shift, v;
+
+	if (!p->pbo_ready || !p->pbo || q >= RTL9603D_PBO_NUM_QUEUES ||
+	    weight == 0U || weight > 0x3ffU)
+		return;
+	off = RTL9603D_PBO_US_WFQ_WEIGHT(q);
+	shift = (q % 3U) * 10U;
+	v = readl(p->pbo + off);
+	v = (v & ~(0x3ffU << shift)) | ((weight & 0x3ffU) << shift);
+	writel(v, p->pbo + off);
+}
+
+/*
+ * Baseline PBO_US scheduler init matching stock dal_rtl9603cvd_ponmac_init
+ * (0x801ec34c): disables T-CONTs 0..15, clears QMAPs, sets PON_BW_THRES,
+ * PON_SCH_CTRL (PIR_DROP + WFQ_IFG), all 128 queues strict priority with
+ * CIR=0 / PIR=0x3ffff / weight=1, and switch PON_TRAP_CFG priority=7.
+ */
+static void rtl9603d_pbo_us_sched_reset(struct rtl9603d_pon *p)
+{
+	unsigned int t, q;
+	u32 v;
+
+	if (!p->pbo_ready || !p->pbo)
+		return;
+
+	writel(RTL9603D_PBO_US_BW_THRES_VAL, p->pbo + RTL9603D_PBO_US_BW_THRES);
+
+	for (t = 0; t < RTL9603D_PBO_NUM_TCONTS; t++) {
+		rtl9603d_pbo_tcont_en_set(p, t, false);
+		rtl9603d_pbo_qmap_set(p, t, 0);
+	}
+
+	v = readl(p->pbo + RTL9603D_PBO_US_SCH_CTRL);
+	v |= RTL9603D_PBO_SCH_GEN_PIR_DROP | RTL9603D_PBO_SCH_WFQ_IFG;
+	writel(v, p->pbo + RTL9603D_PBO_US_SCH_CTRL);
+
+	/* WFQ_TYPE bit=0 is strict priority (stock xori $a1, 1). */
+	for (q = 0; q < RTL9603D_PBO_NUM_QUEUES / 32U; q++)
+		writel(0, p->pbo + RTL9603D_PBO_US_WFQ_TYPE(q * 32U));
+
+	for (q = 0; q < RTL9603D_PBO_NUM_QUEUES; q++) {
+		writel(0, p->pbo + RTL9603D_PBO_US_CIR_RATE(q));
+		writel(RTL9603D_PBO_RATE_MAX, p->pbo + RTL9603D_PBO_US_PIR_RATE(q));
+		rtl9603d_pbo_wfq_weight_set(p, q, 1U);
+	}
+
+	regmap_update_bits(p->switch_regmap, RTL9603D_PON_TRAP_CFG,
+			   RTL9603D_PON_TRAP_OMCI_MPCP_PRIO_MASK, 7U);
+}
+
+/*
+ * Program LLID0 EPON upstream scheduler (T-CONT 0 = 2 * LLID0, queues 0..7)
+ * matching stock dal_rtl9603cvd_epon_init + epon_queueMode_init(1):
+ *   - flows 0..7 (data) -> physical queues 0..7 (strict priority)
+ *   - flow 8 (OAM) & flow 9 (MPCP) -> queue 7 (strict highest on T-CONT 0)
+ *   - PON_DBA_IFG bit 0 = 1, PONIP_DBG_CTRL_US.CFG_US_EP_IPG = 0x0d
+ * Drains queues not yet in QMAP[0] before adding them (stock order).
+ */
+static void rtl9603d_pbo_epon_sched_apply(struct rtl9603d_pon *p, bool enable)
+{
+	unsigned int q;
+	u32 v, old_qmap;
+
+	if (!p->pbo_ready || !p->pbo)
+		return;
+
+	if (!enable) {
+		rtl9603d_pbo_tcont_en_set(p, 0, false);
+		rtl9603d_pbo_qmap_set(p, 0, 0);
+		return;
+	}
+
+	v = readl(p->pbo + RTL9603D_PBO_US_DBA_IFG);
+	writel(v | RTL9603D_PBO_DBA_IFG_EN, p->pbo + RTL9603D_PBO_US_DBA_IFG);
+
+	v = readl(p->pbo + RTL9603D_PBO_US_DBG_CTRL);
+	v = (v & ~RTL9603D_PBO_DBG_US_EP_IPG_MASK) |
+	    RTL9603D_PBO_DBG_US_EP_IPG_VAL;
+	writel(v, p->pbo + RTL9603D_PBO_US_DBG_CTRL);
+
+	old_qmap = readl(p->pbo + RTL9603D_PBO_US_SCH_QMAP(0)) & 0xffU;
+	/* Enable T-CONT 0 first when adding queues (matches ponmac_queue_add). */
+	rtl9603d_pbo_tcont_en_set(p, 0, true);
+	for (q = 0; q < RTL9603D_PBO_TCONT_QUEUES; q++) {
+		if (!(old_qmap & BIT(q)) && rtl9603d_pbo_queue_drain(p, q))
+			dev_warn_ratelimited(p->dev,
+					     "PBO US init queue %u drain timeout\n", q);
+		writel(0, p->pbo + RTL9603D_PBO_US_CIR_RATE(q));
+		writel(RTL9603D_PBO_RATE_MAX, p->pbo + RTL9603D_PBO_US_PIR_RATE(q));
+		rtl9603d_pbo_wfq_weight_set(p, q, 1U);
+		rtl9603d_pbo_sid2qid_set(p, q, q);
+	}
+	writel(readl(p->pbo + RTL9603D_PBO_US_WFQ_TYPE(0)) & ~0xffU,
+	       p->pbo + RTL9603D_PBO_US_WFQ_TYPE(0));
+	rtl9603d_pbo_qmap_set(p, 0, 0xffU);
+
+	/* Map LLID0 OAM (flow 8) & MPCP (flow 9) to strict-highest queue 7. */
+	rtl9603d_pbo_sid2qid_set(p, rtl9603d_epon_oam_flow(0),
+				  RTL9603D_EPON_OAM_QUEUE);
+	rtl9603d_pbo_sid2qid_set(p, rtl9603d_epon_oam_flow(0) + 1U,
+				  RTL9603D_EPON_OAM_QUEUE);
+}
+
 static void rtl9603d_epon_llid_flows(struct rtl9603d_pon *p,
 				     unsigned int idx, bool on)
 {
@@ -1021,14 +1170,18 @@ static void rtl9603d_pbo_mode_apply(struct rtl9603d_pon *p)
 	if (p->epon_mode) {
 		us |= RTL9603D_PBO_CTL_EPON_MODE | RTL9603D_PBO_CTL_PBUF_EN;
 		ds |= RTL9603D_PBO_CTL_EPON_MODE | RTL9603D_PBO_CTL_PBUF_EN;
-		/* Keep OAM flow 8 open; data flows 0..7 wait for LLID0. */
-		rtl9603d_pbo_sidvalid_set(p, rtl9603d_epon_oam_flow(0), true);
 	} else {
+		rtl9603d_pbo_epon_sched_apply(p, false);
 		us &= ~RTL9603D_PBO_CTL_EPON_MODE;
 		ds &= ~RTL9603D_PBO_CTL_EPON_MODE;
 	}
 	writel(us, p->pbo + RTL9603D_PBO_US_CTRL);
 	writel(ds, p->pbo + RTL9603D_PBO_DS_CTRL);
+	if (p->epon_mode) {
+		rtl9603d_pbo_epon_sched_apply(p, true);
+		/* Keep OAM flow 8 open; data flows 0..7 wait for LLID0. */
+		rtl9603d_pbo_sidvalid_set(p, rtl9603d_epon_oam_flow(0), true);
+	}
 }
 
 static void rtl9603d_epon_hw_init(struct rtl9603d_pon *p)
@@ -1776,7 +1929,10 @@ static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 		seq_printf(s, "oam_mib_p4 w0=%u w1=%u oam_en=0x%x parser=0x%x mux=0x%x rma02=0x%x tx_tag2=0x%04x tx_sid=%d\n",
 			   om0, om1, oen, op, omx, rma2, p->oam_tx_tag2, p->oam_tx_sid_override);
 	}
-	if (p->pbo_ready && p->pbo)
+	if (p->pbo_ready && p->pbo) {
+		u32 us_pool = readl(p->pbo + RTL9603D_PBO_US_POOL_USED);
+		u32 ds_pool = readl(p->pbo + RTL9603D_PBO_DS_POOL_USED);
+
 		seq_printf(s, "pbo_sidvalid0 0x%08x ponip_us 0x%08x ponip_ds 0x%08x sid2qid_0=0x%08x sid2qid_2=0x%08x qmap0=0x%08x tcont_en=0x%08x\n",
 			   readl(p->pbo + RTL9603D_PBO_US_SIDVALID),
 			   readl(p->pbo + RTL9603D_PBO_US_CTRL),
@@ -1785,6 +1941,17 @@ static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 			   readl(p->pbo + RTL9603D_PBO_US_SID2QID + 8),
 			   readl(p->pbo + RTL9603D_PBO_US_SCH_QMAP(0)),
 			   readl(p->pbo + RTL9603D_PBO_US_TCONT_EN));
+		seq_printf(s, "pbo_pool us=0x%08x(sram=%u,dram=%u,vld=%u) ds=0x%08x us_stat=0x%08x ds_stat=0x%08x sch_ctl=0x%08x wfq0=0x%08x\n",
+			   us_pool,
+			   us_pool & (u32)RTL9603D_PBO_POOL_SRAM_MASK,
+			   (us_pool & (u32)RTL9603D_PBO_POOL_DRAM_MASK) >> 16,
+			   !!(us_pool & RTL9603D_PBO_POOL_PIPE_VLD),
+			   ds_pool,
+			   readl(p->pbo + RTL9603D_PBO_US_STAT),
+			   readl(p->pbo + RTL9603D_PBO_DS_STAT),
+			   readl(p->pbo + RTL9603D_PBO_US_SCH_CTRL),
+			   readl(p->pbo + RTL9603D_PBO_US_WFQ_TYPE(0)));
+	}
 	rtl9603d_seq_gpio_regs(s, p);
 	return 0;
 }
@@ -2122,6 +2289,7 @@ static int rtl9603d_pbo_init(struct rtl9603d_pon *p)
 	}
 
 	p->pbo_ready = true;
+	rtl9603d_pbo_us_sched_reset(p);
 	rtl9603d_pbo_mode_apply(p);
 	return 0;
 }
@@ -2211,6 +2379,9 @@ static int rtl9603d_oam_dump_show(struct seq_file *s, void *unused)
 		   atomic_read(&p->cnt_gate_rx), p->cnt_reg_done,
 		   p->cnt_dereg, p->cnt_refused);
 	if (p->pbo_ready && p->pbo) {
+		u32 us_pool = readl(p->pbo + RTL9603D_PBO_US_POOL_USED);
+		u32 ds_pool = readl(p->pbo + RTL9603D_PBO_DS_POOL_USED);
+
 		seq_printf(s, "pbo: us_ctl=0x%08x ds_ctl=0x%08x sidvalid0=0x%08x sch_ctl=0x%08x tcont_en=0x%08x\n",
 			   readl(p->pbo + RTL9603D_PBO_US_CTRL),
 			   readl(p->pbo + RTL9603D_PBO_DS_CTRL),
@@ -2231,6 +2402,20 @@ static int rtl9603d_oam_dump_show(struct seq_file *s, void *unused)
 			   readl(p->pbo + RTL9603D_PBO_US_PIR_RATE(8)),
 			   readl(p->pbo + RTL9603D_PBO_US_SID_GLB_TH),
 			   readl(p->pbo + RTL9603D_PBO_US_SID_RPV_TH(0)));
+		seq_printf(s, "pbo: us_pool=0x%08x(sram=%u,dram=%u,vld=%u) ds_pool=0x%08x us_stat=0x%08x ds_stat=0x%08x\n",
+			   us_pool,
+			   us_pool & (u32)RTL9603D_PBO_POOL_SRAM_MASK,
+			   (us_pool & (u32)RTL9603D_PBO_POOL_DRAM_MASK) >> 16,
+			   !!(us_pool & RTL9603D_PBO_POOL_PIPE_VLD),
+			   ds_pool,
+			   readl(p->pbo + RTL9603D_PBO_US_STAT),
+			   readl(p->pbo + RTL9603D_PBO_DS_STAT));
+		seq_printf(s, "pbo: wfq_type0=0x%08x wfq_w0=0x%08x bw_thres=0x%08x dba_ifg=0x%08x dbg_us=0x%08x\n",
+			   readl(p->pbo + RTL9603D_PBO_US_WFQ_TYPE(0)),
+			   readl(p->pbo + RTL9603D_PBO_US_WFQ_WEIGHT(0)),
+			   readl(p->pbo + RTL9603D_PBO_US_BW_THRES),
+			   readl(p->pbo + RTL9603D_PBO_US_DBA_IFG),
+			   readl(p->pbo + RTL9603D_PBO_US_DBG_CTRL));
 	}
 
 	rx_cnt = READ_ONCE(p->oam_rx_seq);
