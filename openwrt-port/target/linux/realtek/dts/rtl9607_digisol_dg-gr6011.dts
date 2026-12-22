@@ -24,7 +24,7 @@
 	model = "DIGISOL DG-GR6011";
 
 	chosen {
-		bootargs = "earlycon";
+		bootargs = "earlycon nosmp";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -189,21 +189,9 @@
 			};
 
 			partition@100000 {
-				label = "k0";
-				reg = <0x100000 0x280000>;
-				read-only;
-			};
-
-			partition@380000 {
-				label = "r0";
-				reg = <0x380000 0x600000>;
-				read-only;
-			};
-
-			partition@980000 {
-				label = "r1";
-				reg = <0x980000 0x600000>;
-				read-only;
+				compatible = "denx,uimage";
+				label = "firmware";
+				reg = <0x100000 0xe80000>;
 			};
 
 			partition@f80000 {
