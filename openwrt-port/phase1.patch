@@ -815,7 +815,7 @@ index 2eac7ae..752b832 100644
  					    &rtl960x_gmac_regmap16_config);
  	if (IS_ERR(priv->map16))
 diff --git a/target/linux/realtek/files-6.18/net/dsa/tag_rtl8_4ap.c b/target/linux/realtek/files-6.18/net/dsa/tag_rtl8_4ap.c
-index 60972ae..1bb2226 100644
+index 60972ae..611781c 100644
 --- a/target/linux/realtek/files-6.18/net/dsa/tag_rtl8_4ap.c
 +++ b/target/linux/realtek/files-6.18/net/dsa/tag_rtl8_4ap.c
 @@ -58,6 +58,9 @@
@@ -828,7 +828,12 @@ index 60972ae..1bb2226 100644
  
  #include "tag.h"
  
-@@ -85,6 +88,7 @@
+@@ -81,10 +84,12 @@
+ #define RTL9607C_TX_PORTMASK_HIGH	GENMASK(10, 8)
+ 
+ #define RTL8_4AP_DIRTX			BIT(1)
++#define RTL8_4AP_PSEL			BIT(4)
+ #define RTL8_4_LEARN_DIS		BIT(5)
  #define RTL8_4_KEEP			BIT(7)
  
  #define RTL8_4_RX_SOURCE_PORT		GENMASK(3, 0)
@@ -836,7 +841,29 @@ index 60972ae..1bb2226 100644
  
  #define RTL8_4AP_DST_PMASK		GENMASK(6, 0)
  #define   RTL8_4AP_DST_CPU_MASK		BIT(0)
-@@ -128,7 +132,7 @@ static struct sk_buff *rtl8_4ap_tag_xmit(struct sk_buff *skb,
+@@ -105,11 +110,18 @@ static void rtl8_4ap_write_tag(struct sk_buff *skb, struct net_device *dev,
+ 			 FIELD_PREP(RTL8_4AP_TX_PORTMASK_LOW, pmask_low));
+ 
+ 	pmask_high = FIELD_GET(RTL9607C_TX_PORTMASK_HIGH, pmask);
+-	/* set high forwarding port mask, KEEP, LEARN_DIS and DIRTX */
++	/*
++	 * Set high forwarding port mask, KEEP, LEARN_DIS and DIRTX.
++	 * On RTL9603CVD PON port 4, also set PSEL so CPU-originated data frames
++	 * (e.g. VLAN/PPPoE on pon0) explicitly select PON_STREAM_ID = 0 (LLID0
++	 * data flow 0) instead of relying on unprogrammed classification rules.
++	 */
+ 	tag16[2] = htons(FIELD_PREP(RTL8_4AP_TX_PORTMASK_HIGH, pmask_high) |
+-			 RTL8_4_LEARN_DIS | RTL8_4_KEEP | RTL8_4AP_DIRTX);
++			 RTL8_4_LEARN_DIS | RTL8_4_KEEP | RTL8_4AP_DIRTX |
++			 ((IS_ENABLED(CONFIG_PON_RTL9603D) && pmask == BIT(4)) ?
++			  RTL8_4AP_PSEL : 0));
+ 
+-	/* Zero EXTSPA, PPPOE_ACT/IDX and PON_STREAM_ID */
++	/* Zero EXTSPA, PPPOE_ACT/IDX and PON_STREAM_ID (flow 0 on PON port) */
+ 	tag16[3] = 0;
+ 
+ 	memcpy(tag, tag16, RTL8_4_TAG_LEN);
+@@ -128,7 +140,7 @@ static struct sk_buff *rtl8_4ap_tag_xmit(struct sk_buff *skb,
  }
  
  static int rtl8_4ap_read_tag(struct sk_buff *skb, struct net_device *dev,
@@ -845,7 +872,7 @@ index 60972ae..1bb2226 100644
  {
  	__be16 tag16[RTL8_4_TAG_LEN / 2];
  	u16 etype;
-@@ -161,6 +165,9 @@ static int rtl8_4ap_read_tag(struct sk_buff *skb, struct net_device *dev,
+@@ -161,6 +173,9 @@ static int rtl8_4ap_read_tag(struct sk_buff *skb, struct net_device *dev,
  
  	/* Parse RX (switch->CPU) */
  	port = FIELD_GET(RTL8_4_RX_SOURCE_PORT, ntohs(tag16[2]));
@@ -855,7 +882,7 @@ index 60972ae..1bb2226 100644
  	skb->dev = dsa_conduit_find_user(dev, 0, port);
  	if (!skb->dev) {
  		dev_warn_ratelimited(&dev->dev,
-@@ -173,7 +180,10 @@ static int rtl8_4ap_read_tag(struct sk_buff *skb, struct net_device *dev,
+@@ -173,7 +188,10 @@ static int rtl8_4ap_read_tag(struct sk_buff *skb, struct net_device *dev,
  
  	is_lut = reason == RTL8_4AP_REASON_LUT;
  	if (!is_lut && reason != RTL8_4AP_REASON_FLOOD) {
@@ -867,7 +894,7 @@ index 60972ae..1bb2226 100644
  	} else if (!is_lut || (dst_pmask & RTL8_4AP_DST_CPU_MASK)) {
  		dsa_default_offload_fwd_mark(skb);
  	}
-@@ -184,10 +194,13 @@ static int rtl8_4ap_read_tag(struct sk_buff *skb, struct net_device *dev,
+@@ -184,10 +202,13 @@ static int rtl8_4ap_read_tag(struct sk_buff *skb, struct net_device *dev,
  static struct sk_buff *rtl8_4ap_tag_rcv(struct sk_buff *skb,
  					struct net_device *dev)
  {
@@ -882,7 +909,7 @@ index 60972ae..1bb2226 100644
  		return NULL;
  
  	/* Remove tag and recalculate checksum */
-@@ -195,6 +208,12 @@ static struct sk_buff *rtl8_4ap_tag_rcv(struct sk_buff *skb,
+@@ -195,6 +216,12 @@ static struct sk_buff *rtl8_4ap_tag_rcv(struct sk_buff *skb,
  
  	dsa_strip_etype_header(skb, RTL8_4_TAG_LEN);
  

@@ -1,10 +1,59 @@
 #!/bin/sh /etc/rc.common
-# Persistent DG-GR6011 tuning: pin eth0 IRQ to CPU1 and apply PON mode/MAC.
+# Persistent DG-GR6011 tuning: pin eth0 IRQ to CPU1, apply PON mode/MAC,
+# and ensure standalone pon0 is UP with a non-colliding MAC (isolated from br-lan).
 
 START=99
 
+_valid_unicast_mac() {
+	local mac="$1" first
+	case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+		[ "$mac" = "00:00:00:00:00:00" ] && return 1
+		first="0x${mac%%:*}"
+		[ $((first & 1)) -eq 0 ] && return 0
+		;;
+	esac
+	return 1
+}
+
+_setup_pon0() {
+	local epon_mac="$1" wan_mac="$2" pon_mtu="$3"
+	local lan_mac cur_mac target_mac=""
+
+	[ -d /sys/class/net/pon0 ] || return 0
+	lan_mac=$(cat /sys/class/net/lan1/address /sys/class/net/br-lan/address 2>/dev/null | head -n1 | tr 'A-F' 'a-f')
+	cur_mac=$(cat /sys/class/net/pon0/address 2>/dev/null | tr 'A-F' 'a-f')
+
+	if _valid_unicast_mac "$wan_mac" && [ "$wan_mac" != "$lan_mac" ]; then
+		target_mac="$wan_mac"
+	elif _valid_unicast_mac "$epon_mac" && [ "$epon_mac" != "$lan_mac" ]; then
+		target_mac="$epon_mac"
+	elif _valid_unicast_mac "$lan_mac" && [ -r /lib/functions/system.sh ]; then
+		. /lib/functions/system.sh
+		target_mac=$(macaddr_setbit_la "$(macaddr_add "$lan_mac" 1)" 2>/dev/null | tr 'A-F' 'a-f')
+	fi
+
+	if _valid_unicast_mac "$target_mac" && [ "$target_mac" != "$lan_mac" ] && [ "$target_mac" != "$cur_mac" ]; then
+		ip link set dev pon0 down 2>/dev/null
+		ip link set dev pon0 address "$target_mac" 2>/dev/null && \
+			logger -t gr6011-tune "pon0 MAC set to ${target_mac} (lan1=${lan_mac})"
+	fi
+
+	case "$pon_mtu" in
+	''|*[!0-9]*) ;;
+	*)
+		if [ "$pon_mtu" -ge 1500 ] && [ "$pon_mtu" -le 1572 ]; then
+			ip link set dev pon0 mtu "$pon_mtu" 2>/dev/null && \
+				logger -t gr6011-tune "pon0 MTU set to ${pon_mtu}"
+		fi
+		;;
+	esac
+
+	ip link set dev pon0 up 2>/dev/null
+}
+
 start() {
-	local irq pon_mode epon_mac cur_mac want_mac dbg="/sys/kernel/debug/rtl9603d-pon"
+	local irq pon_mode epon_mac wan_mac pon_mtu cur_mac want_mac dbg="/sys/kernel/debug/rtl9603d-pon"
 
 	# Pin eth0 GMAC IRQ to CPU1 (matches stock Linux 4.4 affinity, ~645 Mbps RX).
 	irq=$(awk -F: '/eth0$/ {gsub(/ /,"",$1); print $1; exit}' /proc/interrupts)
@@ -13,10 +62,16 @@ start() {
 			logger -t gr6011-tune "pinned eth0 IRQ ${irq} to CPU1"
 	fi
 
+	# Read UCI settings if present.
+	if [ -f /etc/config/gr6011 ]; then
+		pon_mode=$(uci -q get gr6011.pon.mode || echo epon)
+		epon_mac=$(uci -q get gr6011.pon.epon_mac | tr 'A-F' 'a-f')
+		wan_mac=$(uci -q get gr6011.pon.wan_mac | tr 'A-F' 'a-f')
+		pon_mtu=$(uci -q get gr6011.pon.pon_mtu)
+	fi
+
 	# Apply saved PON mode and EPON LLID0 MAC (no MAC_KEY lock).
 	if [ -d "$dbg" ] && [ -f /etc/config/gr6011 ]; then
-		pon_mode=$(uci -q get gr6011.pon.mode || echo epon)
-		epon_mac=$(uci -q get gr6011.pon.epon_mac)
 		[ -w "$dbg/mode" ] && [ "$(cat "$dbg/mode" 2>/dev/null)" != "$pon_mode" ] && \
 			echo "$pon_mode" > "$dbg/mode" 2>/dev/null
 		if [ -n "$epon_mac" ] && [ -w "$dbg/epon_mac" ]; then
@@ -28,4 +83,6 @@ start() {
 			fi
 		fi
 	fi
+
+	_setup_pon0 "$epon_mac" "$wan_mac" "$pon_mtu"
 }
