@@ -7,6 +7,7 @@
  *    -fsanitize=address,undefined -I"$src" -I"$uapi" tools/test_baresip_rtkfxs.c \
  *    "$src/rtkfxs_core.c" -Wl,--wrap=open,--wrap=close,--wrap=ioctl,--wrap=poll,--wrap=read,--wrap=write \
  *    -o test_baresip_rtkfxs && ./test_baresip_rtkfxs
+ * Note: -Wl,--wrap=... is REQUIRED so open() returns MOCK_FD=42 instead of ENOENT.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>

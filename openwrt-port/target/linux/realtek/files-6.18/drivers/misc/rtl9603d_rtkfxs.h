@@ -18,8 +18,22 @@
 #ifndef _RTL9603D_RTKFXS_H
 #define _RTL9603D_RTKFXS_H
 
+#ifdef __KERNEL__
 #include <linux/types.h>
 #include <uapi/linux/rtkfxs.h>
+#else
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "../../include/uapi/linux/rtkfxs.h"
+#ifndef _RTL9603D_RTKFXS_HOST_TYPES
+#define _RTL9603D_RTKFXS_HOST_TYPES
+typedef uint8_t  u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef int16_t  s16;
+#endif
+#endif
 
 #include "dxs_proto.h"
 
