@@ -870,47 +870,6 @@ static int rtl9603d_dxs_stream_raw_pram(struct rtl9603d_dxs *d,
 	return 0;
 }
 
-static int rtl9603d_dxs_stream_chunks(struct rtl9603d_dxs *d, u8 ecmd,
-				      const u8 *data, size_t len, u32 *live_cnt)
-{
-	size_t cursor = 0U;
-
-	if (live_cnt)
-		*live_cnt = 0U;
-	while (cursor < len) {
-		struct dxs_mbx_chunk ch;
-		struct dxs_mbx_hdr h;
-		u8 frame[DXS_MBX_MAX_FRAME];
-		size_t flen = 0U;
-		int ret;
-
-		if (dxs_mbx_chunk_next(len, cursor, DXS_MBX_MAX_PAYLOAD, &ch) !=
-		    DXS_OK)
-			return -EINVAL;
-
-		h.read = false;
-		h.cmd = DXS_MBX_CMD_SYS;
-		h.ch = 0U;
-		h.mod = DXS_MBX_MOD_ALM;
-		h.ecmd = ecmd;
-		h.len = (u8)ch.len;
-		if (dxs_mbx_pack_frame(&h, data + ch.offset, frame,
-				       sizeof(frame), &flen) != DXS_OK)
-			return -EINVAL;
-
-		ret = rtl9603d_dxs_send_mbx(d, frame, flen,
-					    RTL9603D_DXS_CAL_TIMEOUT_NS);
-		if (ret) {
-			rtl9603d_dxs_set_fail(d, "stream_chunk_tx");
-			return ret;
-		}
-		cursor += ch.len;
-		if (live_cnt)
-			(*live_cnt)++;
-	}
-	return 0;
-}
-
 static void rtl9603d_dxs_drain_events(struct rtl9603d_dxs *d, bool log);
 
 static int rtl9603d_dxs_read_caps(struct rtl9603d_dxs *d, u64 limit_ns)
