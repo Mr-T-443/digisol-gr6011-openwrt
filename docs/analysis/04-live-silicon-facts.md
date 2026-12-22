@@ -125,21 +125,22 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 
 ## 7. Verified OpenWrt v6/v7 Benchmarks, I2C Pinmux & L2 Cache Routine
 
-### `iperf3` Throughput (no L2 cache, `nosmp`, 1000 Mbps full-duplex `br-lan`)
-| Test | v6 Baseline | v7 (`xmit_more` + `writel`) | v9 (+ direct `readw`/`writew`) | **v10 (`+ RX_INT_12PKTS`)** |
-|---|---|---|---|---|
-| Host → GR6011 (1-stream) | 389 Mbps (383 rx) | 391 Mbps (386 rx) | 391 Mbps (388 rx) | **`418 Mbps` (414 rx, 0 retr)** |
-| GR6011 → Host (1-stream) | 304 Mbps | 317 Mbps | 316 Mbps | **`317 Mbps` (0 retr)** |
-| Host → GR6011 (4-stream) | 401 Mbps (378 rx) | 401 Mbps (377 rx) | 397 Mbps (382 rx) | **`420 Mbps` (404 rx)** |
-| GR6011 → Host (4-stream) | 302 Mbps | 318 Mbps | 313 Mbps | **`316 Mbps` (0 retr)** |
-| Bidir (1+1) | 352 Mbps | 350 Mbps | 362 Mbps | **`376 Mbps` (`253 + 123`)** |
-| Interrupt batching | 5.84 pkts/IRQ | 6.77 pkts/IRQ | 6.29 pkts/IRQ | **`7.19 pkts/IRQ`** |
+### `iperf3` Throughput (`nosmp`, 1000 Mbps full-duplex `br-lan`)
+| Test | v6 Baseline (no L2) | v7 (`xmit_more` + `writel`) | v9 (+ `readw`/`writew`) | v10 (`+ RX_INT_12PKTS`) | **v14 (+ 128 KiB L2)** |
+|---|---|---|---|---|---|
+| Host → GR6011 (1-stream) | 389 Mbps (383 rx) | 391 Mbps (386 rx) | 391 Mbps (388 rx) | 418 Mbps (414 rx, 0 retr) | **`461 Mbps` (457 rx, 0 retr)** |
+| GR6011 → Host (1-stream) | 304 Mbps | 317 Mbps | 316 Mbps | 317 Mbps (0 retr) | **`387 Mbps` (0 retr)** |
+| Host → GR6011 (4-stream) | 401 Mbps (378 rx) | 401 Mbps (377 rx) | 397 Mbps (382 rx) | 420 Mbps (404 rx) | **`459 Mbps` (443 rx)** |
+| GR6011 → Host (4-stream) | 302 Mbps | 318 Mbps | 313 Mbps | 316 Mbps (0 retr) | **`385 Mbps` (0 retr)** |
+| Bidir (1+1) | 352 Mbps | 350 Mbps | 362 Mbps | 376 Mbps (`253 + 123`) | **`429 Mbps` (`272 + 157`)** |
+| Interrupt batching | 5.84 pkts/IRQ | 6.77 pkts/IRQ | 6.29 pkts/IRQ | 7.19 pkts/IRQ | **`7.18 pkts/IRQ`** |
 
 > **Non-coherent DMA lesson (v8 → v9):** Switching `rtl960x_gmac_rx()` from `netdev_alloc_skb()` to `napi_alloc_skb()` caused 66× `non-realtek ethertype 0x04cc` corruptions and stalled `iperf3` because shared page fragments collide on non-coherent MIPS DMA cachelines. Reverting to `netdev_alloc_skb()` in v9 restored **0** `non-realtek` messages and **0** drops/errors across 1.25M+ packets (1.4+ GB).
 
-- **Reliability:** 1.45+ GB soak across v6/v7 + 1.4+ GB on v9 + v10/v12 (`415/323 Mbps` sanity, `323 Mbps` TX new best, `0` retr), `0` `non-realtek`, `0` `eth0` drops/errors, thermal steady `40.0 °C`, `hwmon0 (gn25l95)` live (`30.914 °C`, `3.245 V`).
+- **Reliability:** 1.45+ GB soak across v6/v7 + 1.4+ GB on v9 + v10/v12 (`415/323 Mbps` sanity, `0` retr) + v14 (`1.50M` pkts, `0` `non-realtek`, `0/0/0/0` `eth0` drops/errors, thermal steady `40.0 °C`, booted cleanly in `49 s`).
 - **Factory MAC:** `eth0`, `lan1`, `br-lan` auto-configured to `00:17:7c:cd:56:ea` from `mtd3:config_hs.xml` (XOR `tecomtec`).
 - **SPI NOR / JFFS2:** All 8 MTDs use `erasesize = 0x1000` (4 KiB); `mtd3` mounts read-only cleanly with all 12 files.
+- **v14 dynamic flash layout:** `mtd4` = `firmware` (`compatible = "denx,uimage"`, `0x100000..0xf80000`, `14.5 MiB`), split into `mtd5 kernel` (`0x280000`), `mtd6 rootfs` (`0xc00000`), `mtd7 rootfs_data` (`0x600000`), with `boot`/`env`/`env2`/`config`/`opt3` kept read-only.
 
 ### Verified `RTL9603CVD` I2C Master 1 & `IO_MODE_EN`
 - `mst0`: `IND_WD=0xb0, IND_ADR=0xb8, IND_CMD=0xc0, IND_RD=0xc8, I2C_CONFIG=0x23004`.
@@ -149,4 +150,4 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 
 ### Stock 128 KiB L2 Cache Enable Routine (`0x80011514..0x80011554`, 17 instructions)
 - Clears `CP0 Config2` bit 12 (`L2_BYPASS`: `0x80001307 -> 0x80000347`), zeros `TagLo` (sel 0) and `STagLo` (sel 4), invalidates/stores tags with `cache 0x8` (I-cache) and `cache 0xb` (`Index_Store_Tag_SD`) over 128 KiB in 32-byte steps, followed by `sync` + `jr.hb ra`.
-- **Deferred until user is physically present** (requires uncached early-boot execution; safe recovery available once back on-site).
+- **LIVE VERIFIED in v13 & v14 (`833-mips-rtl9603d-enable-l2-cache.patch`):** `rtl9603d: L2 cache enabled (Config2 80001307 -> 80000347)`, `MIPS secondary cache 128kB, 8-way, linesize 32 bytes`. Boosted `iperf3` TCP throughput by **+10.3% to +27.5%** (`461 / 387 / 459 / 385 / 429 Mbps`).

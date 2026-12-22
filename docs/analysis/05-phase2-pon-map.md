@@ -95,7 +95,8 @@ Read-only verification on live `v12` (no fiber attached, `TX_DISABLE` asserted, 
 ## 4. Laser Driver / BOSA (`GN25L95`) — LIVE VERIFIED
 
 - Stock `config_hs.xml`: `BOSA_VENDOR_NAME=Semtech`, `BOSA_PART_NUMBER=GN25L95`, `PON_MODE=2`.
-- `/var/config/rtkbosa_k.bin` is 1024 bytes of zeros — calibration lives inside `GN25L95` internal EEPROM (`0x50` A0h / `0x51` A2h).
+- `/var/config/rtkbosa_k.bin` (1024 B): bytes `0x000..0x0ff` are zeros (except `0x7f=0x55`); **`0x100..0x17f` = `A2h[0x00..0x7f]`**, **`0x180..0x1ff` = `A2h` Table 0 (`0x80..0xff`)**, **`0x200..0x27f` = `A2h` Table 2 (`0x80..0xff`, incl. `0xc7=0x03`)**, and **`0x280..0x3ff` = LUT calibration tables** (3× 128 B).
+  - **Cold-boot discovery (v14, after `relay.py off 4`):** `A0h[0x00..0xff]`, `A2h[0x00..0x5f]`, `A2h[0x6a..0x6e]`, and `Table 0` match `step 1153` & `rtkbosa_k.bin` verbatim, **but `A2h[0x60..0x63]` (Temp/Vcc DDM), `A2h[0x70..0x77]`, `A2h[0x7f]`, and `Table 2[0xa0..0xc7]` read `0x00`** after cold power-cycle (whereas v12 warm-rebooted from stock read `30.914 °C` / `3.252 V` / `0x7f=0x02`). Stock `bin/rtkbosa` initializes `GN25L95` after cold boot! **Do NOT write `Table 2` while `0xc7 == 0x00` (EEPROM writes would persist).**
 - **Verified live (OpenWrt v7):**
   - Bus: `i2c_mst1` (`reg = <0xb4 0x4>`, `I2C_CONFIG = 0x23008`, `IND_WD = 0xb4`, `IND_ADR = 0xbc`, `IND_CMD = 0xc4`, `IND_RD = 0xcc`) with **`IO_MODE_EN` (`0x23014`) `BIT(12)` (`0x1000`)** — NOT `BIT(13)`.
   - `I2C_IND_CMD` bit polarity (confirmed from `regfieldlist-rtl9607c.csv` & `odi-oss`): `bit 3 = SLV_NACK`, `bit 2 = BUSY`, **`bit 1 = RW_EN` (`0=read, 1=write`)**, `bit 0 = CMD_EN`.
