@@ -56,6 +56,8 @@
 #define EPON_CDR_PERIOD_MS	2000U
 #define EPON_PEND_DEREG		0
 #define EPON_PEND_NACK		1
+#define OAM_DUMP_SLOTS		8U
+#define OAM_DUMP_BYTES		64U
 
 static char *pon_mode = "epon";
 module_param(pon_mode, charp, 0444);
@@ -64,6 +66,18 @@ MODULE_PARM_DESC(pon_mode, "Initial PON mode: epon (default) or gpon");
 static char *conduit_name = "eth0";
 module_param(conduit_name, charp, 0444);
 MODULE_PARM_DESC(conduit_name, "DSA conduit netdev for EPON OAM TX (default: eth0)");
+
+struct rtl9603d_oam_log_entry {
+	u32 seq;
+	u32 ts_ms;
+	u16 len;
+	u16 tag2;
+	u8 sid;
+	u8 reason;
+	u8 valid;
+	u8 pad;
+	u8 data[OAM_DUMP_BYTES];
+};
 
 struct rtl9603d_epon_rx_slot {
 	u8 kind;
@@ -133,6 +147,15 @@ struct rtl9603d_pon {
 	u8 tx_buf[RTL9603D_EPON_HDR_LEN + RTL9603D_EPON_FRAME_MAX];
 	unsigned int rx_head;
 	unsigned int rx_tail;
+
+	/* OAM frame capture ring (last 8 RX + 8 TX) & runtime TX tag tuning */
+	spinlock_t oam_log_lock;
+	struct rtl9603d_oam_log_entry oam_rx_log[OAM_DUMP_SLOTS];
+	struct rtl9603d_oam_log_entry oam_tx_log[OAM_DUMP_SLOTS];
+	u32 oam_rx_seq;
+	u32 oam_tx_seq;
+	u16 oam_tx_tag2;
+	int oam_tx_sid_override;	/* -1: auto rtl9603d_epon_oam_flow(idx) */
 
 	/* Legacy bring-up debug info */
 	u32 pre_onu_ctrl;
@@ -248,13 +271,24 @@ static void rtl9603d_epon_llid_get(struct rtl9603d_pon *p, unsigned int idx,
 }
 
 static int rtl9603d_epon_llid_mac_set(struct rtl9603d_pon *p, unsigned int idx,
-				      const u8 mac[ETH_ALEN])
+				      const u8 mac[ETH_ALEN], bool *changed)
 {
 	u32 base = RTL9603D_EPON_LLID_ENTRY(idx);
 	u32 w0 = 0, w1;
+	u8 cur[ETH_ALEN];
 
+	if (changed)
+		*changed = false;
 	if (idx >= RTL9603D_EPON_LLIDS || !is_valid_ether_addr(mac))
 		return -EINVAL;
+	rtl9603d_epon_llid_get(p, idx, cur, NULL, NULL);
+	if (ether_addr_equal(cur, mac)) {
+		if (idx == 0)
+			ether_addr_copy(p->epon_mac, mac);
+		return 0;
+	}
+	if (changed)
+		*changed = true;
 
 	regmap_read(p->switch_regmap, base, &w0);
 	w0 = (w0 & ~RTL9603D_EPON_LLID_W0_MAC_HI) |
@@ -427,6 +461,51 @@ static void rtl9603d_epon_event_push(struct rtl9603d_pon *p, u8 idx, u8 event)
 	rtl9603d_epon_rx_push(p, RTL9603D_EPON_MSG_EVENT, idx, event, NULL, NULL);
 }
 
+static void rtl9603d_oam_log_rx(struct rtl9603d_pon *p, const u8 *mac_hdr,
+				const struct sk_buff *skb, u8 sid, u8 reason)
+{
+	struct rtl9603d_oam_log_entry *e;
+	unsigned long flags;
+	u16 full_len = (u16)(ETH_HLEN + skb->len);
+	u16 body_cap = (u16)min_t(u32, skb->len, OAM_DUMP_BYTES - ETH_HLEN);
+
+	spin_lock_irqsave(&p->oam_log_lock, flags);
+	e = &p->oam_rx_log[p->oam_rx_seq % OAM_DUMP_SLOTS];
+	e->seq = p->oam_rx_seq++;
+	e->ts_ms = (u32)ktime_to_ms(ktime_get());
+	e->len = full_len;
+	e->tag2 = 0;
+	e->sid = sid;
+	e->reason = reason;
+	e->valid = 1;
+	memset(e->data, 0, sizeof(e->data));
+	memcpy(e->data, mac_hdr, ETH_HLEN);
+	if (body_cap)
+		(void)skb_copy_bits(skb, 0, e->data + ETH_HLEN, body_cap);
+	spin_unlock_irqrestore(&p->oam_log_lock, flags);
+}
+
+static void rtl9603d_oam_log_tx(struct rtl9603d_pon *p, const u8 *frame,
+				u32 flen, u8 sid, u16 tag2)
+{
+	struct rtl9603d_oam_log_entry *e;
+	unsigned long flags;
+	u16 cap = (u16)min_t(u32, flen, OAM_DUMP_BYTES);
+
+	spin_lock_irqsave(&p->oam_log_lock, flags);
+	e = &p->oam_tx_log[p->oam_tx_seq % OAM_DUMP_SLOTS];
+	e->seq = p->oam_tx_seq++;
+	e->ts_ms = (u32)ktime_to_ms(ktime_get());
+	e->len = (u16)min_t(u32, flen, 0xffffU);
+	e->tag2 = tag2;
+	e->sid = sid;
+	e->reason = 0;
+	e->valid = 1;
+	memset(e->data, 0, sizeof(e->data));
+	memcpy(e->data, frame, cap);
+	spin_unlock_irqrestore(&p->oam_log_lock, flags);
+}
+
 static bool rtl9603d_epon_rx_cb(void *ctx, struct sk_buff *skb,
 				u8 src_port, u8 stream_id, u8 reason)
 {
@@ -454,6 +533,7 @@ static bool rtl9603d_epon_rx_cb(void *ctx, struct sk_buff *skb,
 			atomic_inc(&p->cnt_oam_rx_drop);
 			return true;
 		}
+		rtl9603d_oam_log_rx(p, mac_hdr, skb, stream_id, reason);
 		idx = stream_id < RTL9603D_EPON_LLIDS ? stream_id : 0U;
 		rtl9603d_epon_rx_push(p, RTL9603D_EPON_MSG_OAM_RX, idx, 0,
 				      mac_hdr, skb);
@@ -532,15 +612,18 @@ static int rtl9603d_epon_tx_oam(struct rtl9603d_pon *p, u8 idx,
 	 *   word 2: PRI_EN=1, PRI=7, KEEP=1, LEARN_DIS=1, PSEL=1, DIRTX=1
 	 *   word 3: PON_STREAM_ID = OAM flow of LLID idx (8 for LLID0)
 	 */
-	tag16[0] = htons(ETH_P_REALTEK);
-	tag16[1] = htons((RTL9603D_CPUTAG_PROTO_4 << 8) | BIT(RTL9603D_PORT_PON));
-	tag16[2] = htons(RTL9603D_CPUTAG_W2_PRI_EN |
-			 (7U << RTL9603D_CPUTAG_W2_PRI_SHIFT) |
-			 RTL9603D_CPUTAG_W2_KEEP |
-			 RTL9603D_CPUTAG_W2_LEARN_DIS |
-			 RTL9603D_CPUTAG_W2_PSEL |
-			 RTL9603D_CPUTAG_W2_DIRTX);
-	tag16[3] = htons(rtl9603d_epon_oam_flow(idx) & RTL9603D_CPUTAG_W3_PSID_MASK);
+	{
+		u16 tag2 = p->oam_tx_tag2;
+		u8 sid = (p->oam_tx_sid_override >= 0) ?
+			 (u8)p->oam_tx_sid_override :
+			 (u8)rtl9603d_epon_oam_flow(idx);
+
+		tag16[0] = htons(ETH_P_REALTEK);
+		tag16[1] = htons((RTL9603D_CPUTAG_PROTO_4 << 8) | BIT(RTL9603D_PORT_PON));
+		tag16[2] = htons(tag2);
+		tag16[3] = htons(sid & RTL9603D_CPUTAG_W3_PSID_MASK);
+		rtl9603d_oam_log_tx(p, frame, flen, sid, tag2);
+	}
 
 	dst = skb_put(skb, pad_len + RTL9603D_CPUTAG_LEN);
 	memcpy(dst, frame, 2 * ETH_ALEN);
@@ -1322,8 +1405,10 @@ static long rtl9603d_epon_dev_ioctl(struct file *file, unsigned int cmd,
 					     RTL9603D_EPON_LLID_NONE, a.mac);
 		if (ret)
 			break;
-		if (!rtl9603d_epon_any_llid_valid(p))
+		if (!rtl9603d_epon_any_llid_valid(p)) {
 			rtl9603d_epon_llid_drain_data(p, a.idx);
+			(void)rtl9603d_pbo_queue_drain(p, rtl9603d_epon_oam_flow(a.idx));
+		}
 		rtl9603d_epon_hw_register(p, a.idx);
 		break;
 	}
@@ -1679,11 +1764,27 @@ static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 		   atomic_read(&p->cnt_oam_tx), atomic_read(&p->cnt_oam_tx_drop),
 		   atomic_read(&p->cnt_gate_rx), p->cnt_reg_done,
 		   p->cnt_dereg, p->cnt_refused);
+	{
+		u32 om0 = 0, om1 = 0, oen = 0, op = 0, omx = 0, rma2 = 0;
+
+		regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON), &om0);
+		regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON) + 4, &om1);
+		regmap_read(p->switch_regmap, RTL9603D_OAM_EN, &oen);
+		regmap_read(p->switch_regmap, RTL9603D_OAM_PARSER, &op);
+		regmap_read(p->switch_regmap, RTL9603D_OAM_MUX, &omx);
+		regmap_read(p->switch_regmap, RTL9603D_RMA_CTRL02, &rma2);
+		seq_printf(s, "oam_mib_p4 w0=%u w1=%u oam_en=0x%x parser=0x%x mux=0x%x rma02=0x%x tx_tag2=0x%04x tx_sid=%d\n",
+			   om0, om1, oen, op, omx, rma2, p->oam_tx_tag2, p->oam_tx_sid_override);
+	}
 	if (p->pbo_ready && p->pbo)
-		seq_printf(s, "pbo_sidvalid0 0x%08x ponip_us 0x%08x ponip_ds 0x%08x\n",
+		seq_printf(s, "pbo_sidvalid0 0x%08x ponip_us 0x%08x ponip_ds 0x%08x sid2qid_0=0x%08x sid2qid_2=0x%08x qmap0=0x%08x tcont_en=0x%08x\n",
 			   readl(p->pbo + RTL9603D_PBO_US_SIDVALID),
 			   readl(p->pbo + RTL9603D_PBO_US_CTRL),
-			   readl(p->pbo + RTL9603D_PBO_DS_CTRL));
+			   readl(p->pbo + RTL9603D_PBO_DS_CTRL),
+			   readl(p->pbo + RTL9603D_PBO_US_SID2QID),
+			   readl(p->pbo + RTL9603D_PBO_US_SID2QID + 8),
+			   readl(p->pbo + RTL9603D_PBO_US_SCH_QMAP(0)),
+			   readl(p->pbo + RTL9603D_PBO_US_TCONT_EN));
 	rtl9603d_seq_gpio_regs(s, p);
 	return 0;
 }
@@ -1774,11 +1875,15 @@ static ssize_t rtl9603d_epon_mac_write(struct file *file,
 	if (hex2bin(mac, hex, ETH_ALEN))
 		return -EINVAL;
 
-	mutex_lock(&p->lock);
-	err = rtl9603d_epon_llid_mac_set(p, 0, mac);
-	mutex_unlock(&p->lock);
-	if (!err)
-		dev_info(p->dev, "EPON LLID0 MAC set to %pM (no MAC_KEY lock)\n", mac);
+	{
+		bool changed = false;
+
+		mutex_lock(&p->lock);
+		err = rtl9603d_epon_llid_mac_set(p, 0, mac, &changed);
+		mutex_unlock(&p->lock);
+		if (!err && changed)
+			dev_info(p->dev, "EPON LLID0 MAC set to %pM (no MAC_KEY lock)\n", mac);
+	}
 	return err ?: (ssize_t)count;
 }
 
@@ -2021,6 +2126,189 @@ static int rtl9603d_pbo_init(struct rtl9603d_pon *p)
 	return 0;
 }
 
+static void rtl9603d_oam_dump_entry(struct seq_file *s,
+				    const struct rtl9603d_oam_log_entry *e,
+				    bool is_tx)
+{
+	const u8 *d = e->data;
+	u16 flags, pdu_sz, rev;
+	u8 code;
+	u32 off = 18;
+
+	if (is_tx)
+		seq_printf(s, "TX #%u @%ums len=%u sid=%u tag2=0x%04x",
+			   e->seq, e->ts_ms, e->len, e->sid, e->tag2);
+	else
+		seq_printf(s, "RX #%u @%ums len=%u sid=%u rsn=%u",
+			   e->seq, e->ts_ms, e->len, e->sid, e->reason);
+
+	if (e->len >= 18) {
+		flags = ((u16)d[15] << 8) | d[16];
+		code = d[17];
+		seq_printf(s, " flags=0x%04x code=0x%02x sa=%pM",
+			   flags, code, d + 6);
+		if (code == 0x00) {
+			while (off + 2 <= OAM_DUMP_BYTES && off + 2 <= e->len) {
+				u8 t = d[off];
+				u8 l = d[off + 1];
+
+				if (t == 0x00 || l < 2 || off + l > OAM_DUMP_BYTES)
+					break;
+				if ((t == 0x01 || t == 0x02) && l == 16) {
+					rev = ((u16)d[off + 3] << 8) | d[off + 4];
+					pdu_sz = ((u16)d[off + 7] << 8) | d[off + 8];
+					seq_printf(s, " %s(v=%u rev=%u st=0x%02x cfg=0x%02x pdu=%u oui=%02x:%02x:%02x vnd=%02x%02x%02x%02x)",
+						   t == 0x01 ? "loc" : "rem",
+						   d[off + 2], rev, d[off + 5], d[off + 6], pdu_sz,
+						   d[off + 9], d[off + 10], d[off + 11],
+						   d[off + 12], d[off + 13], d[off + 14], d[off + 15]);
+				} else if (t == 0xfe && l >= 5) {
+					seq_printf(s, " org(oui=%02x:%02x:%02x l=%u)",
+						   d[off + 2], d[off + 3], d[off + 4], l);
+				}
+				off += l;
+			}
+		}
+	}
+	seq_putc(s, '\n');
+	seq_printf(s, "  00: %32ph\n", d);
+	seq_printf(s, "  32: %32ph\n", d + 32);
+}
+
+static int rtl9603d_oam_dump_show(struct seq_file *s, void *unused)
+{
+	struct rtl9603d_pon *p = s->private;
+	struct rtl9603d_oam_log_entry e;
+	u32 rma1 = 0, rma2 = 0, op = 0, omx = 0, oen = 0, opr = 0;
+	u32 cti = 0, cta = 0, om0 = 0, om1 = 0, txctl = 0, mpcp = 0;
+	u32 rx_cnt, tx_cnt, start, i;
+	unsigned long flags;
+
+	(void)unused;
+	regmap_read(p->switch_regmap, RTL9603D_RMA_CTRL01, &rma1);
+	regmap_read(p->switch_regmap, RTL9603D_RMA_CTRL02, &rma2);
+	regmap_read(p->switch_regmap, RTL9603D_OAM_PARSER, &op);
+	regmap_read(p->switch_regmap, RTL9603D_OAM_MUX, &omx);
+	regmap_read(p->switch_regmap, RTL9603D_OAM_EN, &oen);
+	regmap_read(p->switch_regmap, RTL9603D_OAM_CTRL_0, &opr);
+	regmap_read(p->switch_regmap, RTL9603D_CPU_TAG_INSERT_CTRL, &cti);
+	regmap_read(p->switch_regmap, RTL9603D_CPU_TAG_AWARE_CTRL, &cta);
+	regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON), &om0);
+	regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON) + 4, &om1);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_TX_CTRL, &txctl);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_MPCP_CTR, &mpcp);
+
+	seq_printf(s, "cfg: mode=%s epon_mac=%pM oam_up=%u tx_tag2=0x%04x tx_sid=%d\n",
+		   p->epon_mode ? "epon" : "gpon", p->epon_mac, p->oam_up,
+		   p->oam_tx_tag2, p->oam_tx_sid_override);
+	seq_printf(s, "sw:  rma01=0x%08x rma02=0x%08x parser=0x%08x mux=0x%08x en=0x%08x prio=0x%08x\n",
+		   rma1, rma2, op, omx, oen, opr);
+	seq_printf(s, "cpu: ctag_ins=0x%08x ctag_aware=0x%08x oam_mib_p4=w0:%u,w1:%u tx_ctl=0x%08x mpcp_ctr=0x%08x\n",
+		   cti, cta, om0, om1, txctl, mpcp);
+	seq_printf(s, "cnt: oam_rx=%u rx_drop=%u oam_tx=%u tx_drop=%u gate_rx=%u reg=%u dereg=%u ref=%u\n",
+		   atomic_read(&p->cnt_oam_rx), atomic_read(&p->cnt_oam_rx_drop),
+		   atomic_read(&p->cnt_oam_tx), atomic_read(&p->cnt_oam_tx_drop),
+		   atomic_read(&p->cnt_gate_rx), p->cnt_reg_done,
+		   p->cnt_dereg, p->cnt_refused);
+	if (p->pbo_ready && p->pbo) {
+		seq_printf(s, "pbo: us_ctl=0x%08x ds_ctl=0x%08x sidvalid0=0x%08x sch_ctl=0x%08x tcont_en=0x%08x\n",
+			   readl(p->pbo + RTL9603D_PBO_US_CTRL),
+			   readl(p->pbo + RTL9603D_PBO_DS_CTRL),
+			   readl(p->pbo + RTL9603D_PBO_US_SIDVALID),
+			   readl(p->pbo + RTL9603D_PBO_US_SCH_CTRL),
+			   readl(p->pbo + RTL9603D_PBO_US_TCONT_EN));
+		seq_printf(s, "pbo: sid2qid[0..15]=0x%08x 0x%08x 0x%08x 0x%08x\n",
+			   readl(p->pbo + RTL9603D_PBO_US_SID2QID + 0),
+			   readl(p->pbo + RTL9603D_PBO_US_SID2QID + 4),
+			   readl(p->pbo + RTL9603D_PBO_US_SID2QID + 8),
+			   readl(p->pbo + RTL9603D_PBO_US_SID2QID + 12));
+		seq_printf(s, "pbo: qmap[0..7]=0x%08x 0x%08x cir0/8=0x%x/0x%x pir0/8=0x%x/0x%x glb_th=0x%08x rpv0=0x%08x\n",
+			   readl(p->pbo + RTL9603D_PBO_US_SCH_QMAP(0)),
+			   readl(p->pbo + RTL9603D_PBO_US_SCH_QMAP(4)),
+			   readl(p->pbo + RTL9603D_PBO_US_CIR_RATE(0)),
+			   readl(p->pbo + RTL9603D_PBO_US_CIR_RATE(8)),
+			   readl(p->pbo + RTL9603D_PBO_US_PIR_RATE(0)),
+			   readl(p->pbo + RTL9603D_PBO_US_PIR_RATE(8)),
+			   readl(p->pbo + RTL9603D_PBO_US_SID_GLB_TH),
+			   readl(p->pbo + RTL9603D_PBO_US_SID_RPV_TH(0)));
+	}
+
+	rx_cnt = READ_ONCE(p->oam_rx_seq);
+	start = rx_cnt > OAM_DUMP_SLOTS ? rx_cnt - OAM_DUMP_SLOTS : 0;
+	seq_printf(s, "=== LAST RX (%u total) ===\n", rx_cnt);
+	for (i = start; i < rx_cnt; i++) {
+		spin_lock_irqsave(&p->oam_log_lock, flags);
+		e = p->oam_rx_log[i % OAM_DUMP_SLOTS];
+		spin_unlock_irqrestore(&p->oam_log_lock, flags);
+		if (e.valid)
+			rtl9603d_oam_dump_entry(s, &e, false);
+	}
+
+	tx_cnt = READ_ONCE(p->oam_tx_seq);
+	start = tx_cnt > OAM_DUMP_SLOTS ? tx_cnt - OAM_DUMP_SLOTS : 0;
+	seq_printf(s, "=== LAST TX (%u total) ===\n", tx_cnt);
+	for (i = start; i < tx_cnt; i++) {
+		spin_lock_irqsave(&p->oam_log_lock, flags);
+		e = p->oam_tx_log[i % OAM_DUMP_SLOTS];
+		spin_unlock_irqrestore(&p->oam_log_lock, flags);
+		if (e.valid)
+			rtl9603d_oam_dump_entry(s, &e, true);
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rtl9603d_oam_dump);
+
+static ssize_t rtl9603d_oam_tx_cfg_read(struct file *file, char __user *ubuf,
+					size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	char buf[40];
+	int len = scnprintf(buf, sizeof(buf), "0x%04x %d\n",
+			    p->oam_tx_tag2, p->oam_tx_sid_override);
+
+	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
+}
+
+static ssize_t rtl9603d_oam_tx_cfg_write(struct file *file,
+					 const char __user *ubuf,
+					 size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	char buf[32];
+	unsigned int tag2 = 0;
+	int sid = -1, n;
+
+	(void)ppos;
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	n = sscanf(buf, "%x %d", &tag2, &sid);
+	if (n < 1 || tag2 > 0xffffU)
+		return -EINVAL;
+	if (n >= 2 && (sid < -1 || sid > 127))
+		return -EINVAL;
+
+	mutex_lock(&p->lock);
+	p->oam_tx_tag2 = (u16)tag2;
+	if (n >= 2)
+		p->oam_tx_sid_override = sid;
+	mutex_unlock(&p->lock);
+	dev_info(p->dev, "OAM TX cfg updated: tag2=0x%04x sid=%d\n",
+		 p->oam_tx_tag2, p->oam_tx_sid_override);
+	return (ssize_t)count;
+}
+
+static const struct file_operations rtl9603d_oam_tx_cfg_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = rtl9603d_oam_tx_cfg_read,
+	.write = rtl9603d_oam_tx_cfg_write,
+	.llseek = default_llseek,
+};
+
 static int rtl9603d_pon_status_show(struct seq_file *s, void *unused)
 {
 	struct rtl9603d_pon *p = s->private;
@@ -2125,6 +2413,9 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	p->last_los = -1;
 	mutex_init(&p->lock);
 	spin_lock_init(&p->rx_lock);
+	spin_lock_init(&p->oam_log_lock);
+	p->oam_tx_tag2 = RTL9603D_CPUTAG_W2_OAM_DEFAULT;
+	p->oam_tx_sid_override = -1;
 	init_waitqueue_head(&p->rx_wq);
 	INIT_DELAYED_WORK(&p->epon_work, rtl9603d_epon_work_fn);
 	INIT_DELAYED_WORK(&p->tx_power_work, rtl9603d_tx_power_fn);
@@ -2243,6 +2534,10 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 					    &rtl9603d_serdes_fops);
 			debugfs_create_file("epon_reg_req", 0200, p->dbg_dir, p,
 					    &rtl9603d_reg_req_fops);
+			debugfs_create_file("oam_dump", 0444, p->dbg_dir, p,
+					    &rtl9603d_oam_dump_fops);
+			debugfs_create_file("oam_tx_cfg", 0600, p->dbg_dir, p,
+					    &rtl9603d_oam_tx_cfg_fops);
 		}
 	}
 
