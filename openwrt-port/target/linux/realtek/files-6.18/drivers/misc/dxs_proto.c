@@ -17,6 +17,7 @@
 #define DXS_FW_WRAP_HDR_END	0x2cU
 #define DXS_FW_MAGIC_LEN	4U
 #define DXS_FW_TRAILER_SIZE	12U
+#define DXS_FW_SEC_TRIM_BYTES	24U	/* stock 0x8041c50c: len - 24 */
 
 #define DXS_BBD_WRAP_OFFSET	0x08U
 #define DXS_BBD_MAGIC_LEN	8U
@@ -102,8 +103,11 @@ int dxs_parse_fw_header(const uint8_t *buf, size_t len,
 	out->magic_offset = base;
 	out->payload_offset = base + DXS_FW_HDR_MIN_SIZE;
 	out->version = dxs_be32(buf + base + 0x04U);
+	out->sec1_off = dxs_be32(buf + base + 0x0cU);
 	out->sec1_len = dxs_be32(buf + base + 0x10U);
+	out->sec2_off = dxs_be32(buf + base + 0x14U);
 	out->sec2_len = dxs_be32(buf + base + 0x18U);
+	out->sec3_off = dxs_be32(buf + base + 0x1cU);
 	out->sec3_len = dxs_be32(buf + base + 0x20U);
 
 	if (!dxs_sections_fit(len, out->sec1_len, out->sec2_len, out->sec3_len))
@@ -114,6 +118,51 @@ int dxs_parse_fw_header(const uint8_t *buf, size_t len,
 		(len >= DXS_FW_TRAILER_SIZE) &&
 		(memcmp(buf + len - DXS_FW_TRAILER_SIZE, dxs2,
 			DXS_FW_MAGIC_LEN) == 0);
+	return DXS_OK;
+}
+
+static size_t dxs_trimmed_sec_len(uint32_t raw_len)
+{
+	return (raw_len > DXS_FW_SEC_TRIM_BYTES) ?
+	       (size_t)(raw_len - DXS_FW_SEC_TRIM_BYTES) : 0U;
+}
+
+static bool dxs_fw_sec_pick(const struct dxs_fw_info *info, uint8_t mode,
+			    bool ext_flag, size_t *rel_off, size_t *sec_len)
+{
+	if (mode == 1U) {
+		*rel_off = info->sec1_off;
+		*sec_len = info->sec1_len;
+		return true;
+	}
+	if (mode != 2U)
+		return false;
+	*rel_off = ext_flag ? info->sec2_off : info->sec3_off;
+	*sec_len = dxs_trimmed_sec_len(ext_flag ? info->sec2_len :
+						  info->sec3_len);
+	return true;
+}
+
+int dxs_select_fw_section(const struct dxs_fw_info *info, size_t total_len,
+			  uint8_t boot_mode, bool ext_flag,
+			  size_t *off_out, size_t *len_out)
+{
+	size_t rel_off = 0U;
+	size_t sec_len = 0U;
+
+	if (!info || !off_out || !len_out)
+		return DXS_ERR_INVAL;
+	/* Stock 0x8041c490..0x8041c510: mode 1 -> sec1, mode 2 -> sec2/sec3. */
+	if (!dxs_fw_sec_pick(info, (uint8_t)(boot_mode & 0x7fU), ext_flag,
+			     &rel_off, &sec_len))
+		return DXS_ERR_BADFMT;
+	if (sec_len == 0U || rel_off > total_len ||
+	    info->payload_offset > total_len - rel_off ||
+	    sec_len > total_len - (info->payload_offset + rel_off))
+		return DXS_ERR_BADFMT;
+
+	*off_out = info->payload_offset + rel_off;
+	*len_out = sec_len;
 	return DXS_OK;
 }
 
@@ -196,7 +245,7 @@ int dxs_identify(struct dxs_dev *dev)
 	if (ret != DXS_OK)
 		return ret;
 
-	if (id.prod_id == 0U || id.prod_id == 0xffffU)
+	if (id.prod_id == 0U || dxs_word_is_wedged(id.prod_id))
 		return DXS_ERR_IO;
 
 	dev->id = id;
@@ -429,6 +478,11 @@ int dxs_tick(struct dxs_dev *dev, enum dxs_event_type *ev_out,
 
 /* ---- Wire-level mailbox framing helpers ---- */
 
+bool dxs_word_is_wedged(uint16_t val)
+{
+	return val == DXS_REG_WEDGED_F1 || val == DXS_REG_WEDGED_FF;
+}
+
 uint16_t dxs_mbx_inbox_free_bytes(uint16_t reg18_val)
 {
 	/* Stock 0x80413d10: low byte is free 16-bit halfwords -> << 1 bytes. */
@@ -510,7 +564,8 @@ int dxs_mbx_decode_caps(const uint8_t *cap0_be4, const uint8_t *cap1_be4,
 
 	c0 = dxs_be32(cap0_be4);
 	c1 = dxs_be32(cap1_be4);
-	if ((c0 == 0U && c1 == 0U) || (c0 == 0xffffffffU && c1 == 0xffffffffU))
+	if ((c0 == 0U && c1 == 0U) || (c0 == 0xffffffffU && c1 == 0xffffffffU) ||
+	    c0 == 0xf1f1f1f1U || c1 == 0xf1f1f1f1U)
 		return DXS_ERR_IO;
 
 	out->cap0 = c0;
@@ -590,7 +645,6 @@ int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
 	h.ecmd = DXS_MBX_ECMD_PCM_CFG;
 	h.len = 4U;
 
-	/* [0]=coding|edges, [1]=tx_slot, [2]=rx_slot, [3]=dcl/0dB gain default. */
 	p[0] = (uint8_t)((uint8_t)cfg->coding |
 			 (cfg->tx_rising ? 0x10U : 0U) |
 			 (cfg->rx_falling ? 0x20U : 0U) | 0x80U);
@@ -598,6 +652,23 @@ int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
 	p[2] = cfg->rx_slot;
 	p[3] = (cfg->dcl_khz == 4096U) ? 0x01U : 0x00U;
 	return dxs_mbx_pack_frame(&h, p, out, 8U, &n);
+}
+
+int dxs_build_pcm_loop_frame(uint8_t tx_slot, uint8_t rx_slot, bool enable,
+			     uint8_t out[8])
+{
+	/* Stock 0x8041e078..0x8041e0a8 / 0x8041e1d0: [tx&1f, rx&0f, 4, 4, 0, 0, 0, en]. */
+	if (!out || tx_slot > 31U || rx_slot > 15U)
+		return DXS_ERR_INVAL;
+	out[0] = (uint8_t)(tx_slot & 0x1fU);
+	out[1] = (uint8_t)(rx_slot & 0x0fU);
+	out[2] = 0x04U;
+	out[3] = 0x04U;
+	out[4] = 0x00U;
+	out[5] = 0x00U;
+	out[6] = 0x00U;
+	out[7] = enable ? 0x01U : 0x00U;
+	return DXS_OK;
 }
 
 int dxs_build_lf_frame(uint8_t ch, enum dxs_linefeed lf, bool allow_ring,

@@ -3,27 +3,21 @@
  * Realtek RTL9603CVD / RTL9601D-VD (chip id 0x96032000) dedicated VoIP HW SPI
  * master (0x18009000..0x1800901c) + DUSLIC XS (PEF32001) mailbox driver.
  *
- * Clean-room Phase 3 v31 driver for DIGISOL DG-GR6011:
+ * Clean-room Phase 3 v32 driver for DIGISOL DG-GR6011:
  *   - ZERO active writes at probe(): read-only ip_en_rst + IO_MODE_EN snapshot.
  *   - All 0x18009000 MMIO gated behind ip_en_rst & (BIT(26) | 0x00001805).
  *   - Never modifies IO_MODE_EN BIT(12), SDS_CFG, gpio0-2, gpio1-3, or gpio1-5.
- *   - Live-proven v30 SPI framing: CS0 per-byte polling, mode-3 10B read skip1.
- *   - Pure protocol/chunk/decode helpers live in dxs_proto.{h,c} (included here
- *     so kbuild compiles cleanly into rtl9603d_dxs.o without changing patch 835).
+ *   - Stock-verified SPI framing (0x80413778 / 0x804134a4): EVERY write/read to
+ *     DXS_REG_MBX_DATA (0x14) is strictly <= 4 payload bytes (tx_len <= 6 B).
+ *     Sending > 4 B in one [0x7e, 0x14, ...] frame wedged v31 to 0xf1f1.
+ *   - Stock PRAM download sequence (0x804261f0 / 0x80415ba0 / 0x80415ac0 /
+ *     0x804141c8 / 0x8041c490): send ch0+ch1 0x010x0704 -> 100 ms -> reg 0x20=0
+ *     -> query 0x8600e60c for section -> stream raw 4 B words to 0x14 ->
+ *     poll reg 0x24 >= 16 halfwords -> reg 0x20=3 -> poll reg 0x24 >= 16.
+ *   - Immediate abort on 0xf1f1 or 0xffff wedge words (zero 5 s spin).
  *   - Opt-in debugfs /sys/kernel/debug/rtl9603d-dxs/:
- *       status    (0444): gating, IO_MODE_EN, probe/echo/fw/cal/lf summary.
- *       regs      (0444): 0x18009000..0x1800901c (gated read-only).
- *       telemetry (0444): hook/linefeed/DC-DC/fault/cap/ver/inbox/event counts.
- *       identify  (0600): strictly read-only [0xbe, r] probe (framed + perbyte).
- *       echo_test (0600): stock 0x80413694 access echo (wr=0x0006 -> skip1=0x0006).
- *       fw_load   (0600): v30-compatible validate-only check (no line energize).
- *       fw_dl     (0600): download fw_dxs-2.1.3.bin + mailbox cap/ver readback
- *                         (stays POWER_DOWN; releases firmware immediately).
- *       bbd_cal   (0600): download IBB12_R600.BIN + DC/DC cal with strict 5 s
- *                         ktime_get_boottime_ns() timeout -> POWER_DOWN latch.
- *       pcm_cfg   (0600): ch0 timeslot 0, 16-bit linear (2048 or 4096 kHz).
- *       lf_state  (0600): power_down | standby | active | recover (NO ringing!).
- *       reset     (0200): optional DT reset-gpios pulse (forbidden-GPIO guard).
+ *       status, regs, telemetry, identify, echo_test, mbx_probe, fw_load,
+ *       fw_dl, bbd_cal, pcm_cfg, dxs_loop, lf_state (no ring), reset.
  *   - Zero proprietary firmware bytes embedded anywhere in source.
  */
 
@@ -74,7 +68,10 @@
 #define RTL9603D_DXS_PROBE_COUNT	6U
 #define RTL9603D_DXS_CAL_POLL_MS	10U
 #define RTL9603D_DXS_CAL_TIMEOUT_NS	((u64)DXS_CAL_TIMEOUT_MS * 1000000ULL)
+#define RTL9603D_DXS_MBX_PROBE_NS	(500ULL * 1000000ULL)
+#define RTL9603D_DXS_FW_INIT_DELAY_MS	100U
 #define RTL9603D_DXS_EV_DRAIN_MAX	8U
+#define RTL9603D_DXS_HEX_CAP		16U
 
 /* Forbidden SoC GPIOs (never request or toggle). */
 #define RTL9603D_GPIO0_OFF		0x3300U
@@ -121,6 +118,8 @@ static_assert(RTL9603D_SPI_TCR_CS0 == 0x80000000U,
 	      "HW CS0 must sit at SPITCR bit 31");
 static_assert(DXS_SPI_RX_MODE3_LEN == 10U,
 	      "Stock mode-3 DXS read must clock 10 bytes (skip rx[0])");
+static_assert(DXS_SPI_MAX_DATA_BYTES == 4U,
+	      "Stock 0x80413778 caps DXS_REG_MBX_DATA writes at 4 payload bytes");
 
 struct rtl9603d_dxs_probe_res {
 	bool valid;
@@ -130,6 +129,21 @@ struct rtl9603d_dxs_probe_res {
 	u16 raw_w1[RTL9603D_DXS_PROBE_COUNT];
 	u16 skip1_w0[RTL9603D_DXS_PROBE_COUNT];
 	u16 skip1_w1[RTL9603D_DXS_PROBE_COUNT];
+};
+
+struct rtl9603d_dxs_mbx_diag {
+	bool valid;
+	u16 reg18_before;
+	u16 reg24_before;
+	u16 reg18_after;
+	u16 reg24_after;
+	u8 drain_len;
+	u8 drain_buf[RTL9603D_DXS_HEX_CAP];
+	u8 cap0_len;
+	u8 cap0_buf[8];
+	u8 cap1_len;
+	u8 cap1_buf[8];
+	const char *result;
 };
 
 struct rtl9603d_dxs {
@@ -148,6 +162,7 @@ struct rtl9603d_dxs {
 	bool echo_pass;
 	bool power_down_safe;
 	bool pcm_configured;
+	bool dxs_loop_en;
 	u16 echo_readback;
 	u32 ip_en_boot;
 	u32 fw_size;
@@ -155,10 +170,18 @@ struct rtl9603d_dxs {
 	u32 bbd_size;
 	u32 fw_chunks_sent;
 	u32 bbd_chunks_sent;
+	u32 fw_sec_mode;
+	u32 fw_sec_len;
+	const char *fail_step;
+	u8 last_tx_len;
+	u8 last_tx[RTL9603D_DXS_HEX_CAP];
+	u8 last_rx_len;
+	u8 last_rx[DXS_SPI_RX_MODE3_LEN];
 	enum rtl9603d_dxs_fw_state fw_state;
 	enum dxs_linefeed linefeed;
 	struct dxs_mbx_caps caps;
 	struct dxs_telemetry telem;
+	struct rtl9603d_dxs_mbx_diag mbx_diag;
 	struct rtl9603d_dxs_probe_res framed;
 	struct rtl9603d_dxs_probe_res per_byte;
 };
@@ -172,6 +195,29 @@ static inline void rtl9603d_spi_write(const struct rtl9603d_dxs *d,
 				      u8 off, u32 val)
 {
 	writel(val, (u8 __iomem *)d->base + off);
+}
+
+static void rtl9603d_dxs_note_tx(struct rtl9603d_dxs *d, const u8 *tx, size_t n)
+{
+	size_t take = min_t(size_t, n, sizeof(d->last_tx));
+
+	d->last_tx_len = (u8)take;
+	if (take)
+		memcpy(d->last_tx, tx, take);
+}
+
+static void rtl9603d_dxs_note_rx(struct rtl9603d_dxs *d, const u8 *rx, size_t n)
+{
+	size_t take = min_t(size_t, n, sizeof(d->last_rx));
+
+	d->last_rx_len = (u8)take;
+	if (take)
+		memcpy(d->last_rx, rx, take);
+}
+
+static void rtl9603d_dxs_set_fail(struct rtl9603d_dxs *d, const char *step)
+{
+	d->fail_step = step;
 }
 
 static bool rtl9603d_dxs_powered(const struct rtl9603d_dxs *d, u32 *out)
@@ -303,32 +349,57 @@ static int rtl9603d_spi_rx_byte(const struct rtl9603d_dxs *d, u8 *out,
 	return ret;
 }
 
-static int rtl9603d_dxs_xfer(const struct rtl9603d_dxs *d,
+static int rtl9603d_dxs_xfer_tx(struct rtl9603d_dxs *d, const u8 *tx,
+				size_t tx_len, bool per_byte)
+{
+	size_t i;
+
+	if (!tx || !tx_len)
+		return 0;
+	rtl9603d_dxs_note_tx(d, tx, tx_len);
+	for (i = 0; i < tx_len; i++) {
+		int ret = rtl9603d_spi_tx_byte(d, tx[i], per_byte);
+
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static int rtl9603d_dxs_xfer_rx(struct rtl9603d_dxs *d, u8 *rx,
+				size_t rx_len, bool per_byte)
+{
+	size_t i;
+
+	if (!rx || !rx_len)
+		return 0;
+	for (i = 0; i < rx_len; i++) {
+		int ret = rtl9603d_spi_rx_byte(d, &rx[i], per_byte);
+
+		if (ret)
+			return ret;
+	}
+	rtl9603d_dxs_note_rx(d, rx, rx_len);
+	return 0;
+}
+
+static int rtl9603d_dxs_xfer(struct rtl9603d_dxs *d,
 			     const u8 *tx, size_t tx_len,
 			     u8 *rx, size_t rx_len, bool per_byte)
 {
-	size_t i;
-	int ret = 0;
+	int ret;
 
 	if (!per_byte)
 		rtl9603d_spi_cs_set(d, true);
-	for (i = 0; i < tx_len; i++) {
-		ret = rtl9603d_spi_tx_byte(d, tx[i], per_byte);
-		if (ret)
-			goto out;
-	}
-	for (i = 0; i < rx_len; i++) {
-		ret = rtl9603d_spi_rx_byte(d, &rx[i], per_byte);
-		if (ret)
-			goto out;
-	}
-out:
+	ret = rtl9603d_dxs_xfer_tx(d, tx, tx_len, per_byte);
+	if (!ret)
+		ret = rtl9603d_dxs_xfer_rx(d, rx, rx_len, per_byte);
 	if (!per_byte)
 		rtl9603d_spi_cs_set(d, false);
 	return ret;
 }
 
-static int rtl9603d_dxs_read_reg(const struct rtl9603d_dxs *d, u8 reg,
+static int rtl9603d_dxs_read_reg(struct rtl9603d_dxs *d, u8 reg,
 				 u8 rx[DXS_SPI_RX_MODE3_LEN], bool per_byte)
 {
 	u8 cmd[2] = { DXS_SPI_CMD_READ, reg };
@@ -337,8 +408,7 @@ static int rtl9603d_dxs_read_reg(const struct rtl9603d_dxs *d, u8 reg,
 				 DXS_SPI_RX_MODE3_LEN, per_byte);
 }
 
-static int rtl9603d_dxs_read_reg16(const struct rtl9603d_dxs *d, u8 reg,
-				   u16 *out)
+static int rtl9603d_dxs_read_reg16(struct rtl9603d_dxs *d, u8 reg, u16 *out)
 {
 	u8 rx[DXS_SPI_RX_MODE3_LEN] = { 0 };
 	int ret = rtl9603d_dxs_read_reg(d, reg, rx, true);
@@ -349,7 +419,7 @@ static int rtl9603d_dxs_read_reg16(const struct rtl9603d_dxs *d, u8 reg,
 	return 0;
 }
 
-static int rtl9603d_dxs_write_reg16_dup(const struct rtl9603d_dxs *d,
+static int rtl9603d_dxs_write_reg16_dup(struct rtl9603d_dxs *d,
 					u8 reg, u16 val, bool per_byte)
 {
 	u8 frame[6] = {
@@ -361,45 +431,62 @@ static int rtl9603d_dxs_write_reg16_dup(const struct rtl9603d_dxs *d,
 	return rtl9603d_dxs_xfer(d, frame, sizeof(frame), NULL, 0U, per_byte);
 }
 
-static int rtl9603d_dxs_mbx_write_bytes(const struct rtl9603d_dxs *d,
+/*
+ * Stock 0x80413778: split ALL DXS_REG_MBX_DATA (0x14) writes into <= 4 payload
+ * bytes per transaction ([0x7e, 0x14, b0, b1, b2, b3], tx_len <= 6).
+ */
+static int rtl9603d_dxs_mbx_write_bytes(struct rtl9603d_dxs *d,
 					const u8 *frame, size_t len)
 {
-	u8 tx[2U + DXS_MBX_MAX_FRAME];
+	size_t off = 0U;
 
 	if (!frame || len == 0U || len > DXS_MBX_MAX_FRAME)
 		return -EINVAL;
-	tx[0] = DXS_SPI_CMD_WRITE;
-	tx[1] = DXS_REG_MBX_DATA;
-	memcpy(tx + 2U, frame, len);
-	return rtl9603d_dxs_xfer(d, tx, 2U + len, NULL, 0U, true);
+	while (off < len) {
+		u8 tx[2U + DXS_SPI_MAX_DATA_BYTES];
+		size_t take = min_t(size_t, DXS_SPI_MAX_DATA_BYTES, len - off);
+		int ret;
+
+		tx[0] = DXS_SPI_CMD_WRITE;
+		tx[1] = DXS_REG_MBX_DATA;
+		memcpy(tx + 2U, frame + off, take);
+		ret = rtl9603d_dxs_xfer(d, tx, 2U + take, NULL, 0U, true);
+		if (ret)
+			return ret;
+		off += take;
+	}
+	return 0;
 }
 
-static int rtl9603d_dxs_mbx_read_words(const struct rtl9603d_dxs *d,
+static int rtl9603d_dxs_mbx_read_words(struct rtl9603d_dxs *d,
 				       u8 *out, size_t len)
 {
 	size_t off = 0U;
 
 	while (off < len) {
 		u8 rx[DXS_SPI_RX_MODE3_LEN] = { 0 };
-		size_t take = min_t(size_t, 4U, len - off);
+		size_t take = min_t(size_t, DXS_SPI_MAX_DATA_BYTES, len - off);
 		int ret = rtl9603d_dxs_read_reg(d, DXS_REG_MBX_DATA, rx, true);
 
 		if (ret)
 			return ret;
+		if (dxs_word_is_wedged(dxs_be16(rx + 1U))) {
+			rtl9603d_dxs_set_fail(d, "mbx_rd_wedged");
+			return -EIO;
+		}
 		memcpy(out + off, rx + 1U, take);
 		off += take;
 	}
 	return 0;
 }
 
-static bool rtl9603d_dxs_deadline_hit(u64 start_ns)
+static bool rtl9603d_dxs_deadline_hit(u64 start_ns, u64 limit_ns)
 {
-	return (u64)(ktime_get_boottime_ns() - start_ns) >=
-	       RTL9603D_DXS_CAL_TIMEOUT_NS;
+	return (u64)(ktime_get_boottime_ns() - start_ns) >= limit_ns;
 }
 
 static int rtl9603d_dxs_wait_mbx_space(struct rtl9603d_dxs *d, size_t need_b,
-				       u16 *stat_out)
+				       u64 limit_ns, u16 *stat_out)
 {
 	u64 start_ns = ktime_get_boottime_ns();
 
@@ -409,22 +496,28 @@ static int rtl9603d_dxs_wait_mbx_space(struct rtl9603d_dxs *d, size_t need_b,
 
 		if (ret)
 			return ret;
-		d->telem.inbox_free_bytes = dxs_mbx_inbox_free_bytes(st);
-		d->telem.outbox_bytes = dxs_mbx_outbox_bytes(st);
 		if (stat_out)
 			*stat_out = st;
-		if (st != 0xffffU && d->telem.inbox_free_bytes >= need_b)
+		if (dxs_word_is_wedged(st)) {
+			rtl9603d_dxs_set_fail(d, "reg18_wedged_tx");
+			return -EIO;
+		}
+		d->telem.inbox_free_bytes = dxs_mbx_inbox_free_bytes(st);
+		d->telem.outbox_bytes = dxs_mbx_outbox_bytes(st);
+		if (d->telem.inbox_free_bytes >= need_b)
 			return 0;
-		if (rtl9603d_dxs_deadline_hit(start_ns))
+		if (rtl9603d_dxs_deadline_hit(start_ns, limit_ns)) {
+			rtl9603d_dxs_set_fail(d, "wait_inbox_timeout");
 			return -ETIMEDOUT;
+		}
 		msleep(RTL9603D_DXS_CAL_POLL_MS);
 	}
 }
 
 static int rtl9603d_dxs_send_mbx(struct rtl9603d_dxs *d, const u8 *frame,
-				 size_t len)
+				 size_t len, u64 limit_ns)
 {
-	int ret = rtl9603d_dxs_wait_mbx_space(d, len, NULL);
+	int ret = rtl9603d_dxs_wait_mbx_space(d, len, limit_ns, NULL);
 
 	if (ret)
 		return ret;
@@ -432,14 +525,14 @@ static int rtl9603d_dxs_send_mbx(struct rtl9603d_dxs *d, const u8 *frame,
 }
 
 static int rtl9603d_dxs_read_mbx(struct rtl9603d_dxs *d, u32 hdr_word,
-				 u8 *resp, size_t resp_len)
+				 u8 *resp, size_t resp_len, u64 limit_ns)
 {
 	u8 hdr[DXS_MBX_HDR_LEN];
 	u64 start_ns = ktime_get_boottime_ns();
 	int ret;
 
 	dxs_put_be32(hdr, hdr_word);
-	ret = rtl9603d_dxs_send_mbx(d, hdr, sizeof(hdr));
+	ret = rtl9603d_dxs_send_mbx(d, hdr, sizeof(hdr), limit_ns);
 	if (ret)
 		return ret;
 
@@ -449,41 +542,106 @@ static int rtl9603d_dxs_read_mbx(struct rtl9603d_dxs *d, u32 hdr_word,
 		ret = rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &st);
 		if (ret)
 			return ret;
+		if (dxs_word_is_wedged(st)) {
+			rtl9603d_dxs_set_fail(d, "reg18_wedged_rx");
+			return -EIO;
+		}
 		d->telem.outbox_bytes = dxs_mbx_outbox_bytes(st);
-		if (st != 0xffffU && d->telem.outbox_bytes >= resp_len)
+		if (d->telem.outbox_bytes >= resp_len)
 			return rtl9603d_dxs_mbx_read_words(d, resp, resp_len);
-		if (rtl9603d_dxs_deadline_hit(start_ns))
+		if (rtl9603d_dxs_deadline_hit(start_ns, limit_ns)) {
+			rtl9603d_dxs_set_fail(d, "wait_outbox_timeout");
 			return -ETIMEDOUT;
+		}
 		msleep(RTL9603D_DXS_CAL_POLL_MS);
 	}
+}
+
+/* Stock 0x80415b30: poll reg 0x24 low byte >= 16 halfwords (2 ms step). */
+static int rtl9603d_dxs_wait_reg24_ready(struct rtl9603d_dxs *d,
+					 unsigned int max_polls)
+{
+	unsigned int i;
+
+	for (i = 0U; i < max_polls; i++) {
+		u16 st = 0U;
+		int ret = rtl9603d_dxs_read_reg16(d, DXS_REG_INBOX_FREE, &st);
+
+		if (ret)
+			return ret;
+		if (dxs_word_is_wedged(st)) {
+			rtl9603d_dxs_set_fail(d, "reg24_wedged");
+			return -EIO;
+		}
+		if ((st & 0x00ffU) >= 16U)
+			return 0;
+		msleep(2);
+	}
+	rtl9603d_dxs_set_fail(d, "wait_reg24_timeout");
+	return -ETIMEDOUT;
 }
 
 static void rtl9603d_dxs_power_down_safe(struct rtl9603d_dxs *d, u8 flt_code)
 {
 	u8 frame[8];
+	u16 st = 0U;
 
 	if (d->spi_inited &&
+	    rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &st) == 0 &&
+	    !dxs_word_is_wedged(st) &&
 	    dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, frame) == DXS_OK)
 		(void)rtl9603d_dxs_mbx_write_bytes(d, frame, sizeof(frame));
 
 	d->fw_state = DXS_FW_ST_FAULT_POWER_DOWN;
 	d->linefeed = DXS_LF_DISABLED;
+	d->dxs_loop_en = false;
 	d->power_down_safe = true;
 	d->telem.fault_latched = true;
 	d->telem.dcdc_ok = false;
 	d->telem.dcdc_fault = true;
 	d->telem.last_fault_code = flt_code;
 	d->telem.fault_events++;
-	dev_err(d->dev, "DXS fault (code=%u): forced POWER_DOWN and latched\n",
-		(unsigned int)flt_code);
+	dev_err(d->dev, "DXS fault (code=%u step=%s): forced POWER_DOWN and latched\n",
+		(unsigned int)flt_code, d->fail_step ? d->fail_step : "none");
+}
+
+/* Stream raw PRAM words (stock 0x804141c8: 4 B per 0x14 write, NO mbx header). */
+static int rtl9603d_dxs_stream_raw_pram(struct rtl9603d_dxs *d,
+					const u8 *data, size_t len)
+{
+	size_t off = 0U;
+
+	d->fw_chunks_sent = 0U;
+	while (off < len) {
+		size_t take = min_t(size_t, DXS_SPI_MAX_DATA_BYTES, len - off);
+		u16 st = 0U;
+		int ret;
+
+		if ((d->fw_chunks_sent & 0x3fU) == 0U) {
+			ret = rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &st);
+			if (ret || dxs_word_is_wedged(st)) {
+				rtl9603d_dxs_set_fail(d, "fw_pram_wedged");
+				return ret ? ret : -EIO;
+			}
+		}
+		ret = rtl9603d_dxs_mbx_write_bytes(d, data + off, take);
+		if (ret) {
+			rtl9603d_dxs_set_fail(d, "fw_pram_wr");
+			return ret;
+		}
+		off += take;
+		d->fw_chunks_sent++;
+	}
+	return 0;
 }
 
 static int rtl9603d_dxs_stream_chunks(struct rtl9603d_dxs *d, u8 ecmd,
-				      const u8 *data, size_t len, u32 *sent_out)
+				      const u8 *data, size_t len, u32 *live_cnt)
 {
 	size_t cursor = 0U;
-	u32 chunks = 0U;
 
+	if (live_cnt)
+		*live_cnt = 0U;
 	while (cursor < len) {
 		struct dxs_mbx_chunk ch;
 		struct dxs_mbx_hdr h;
@@ -505,33 +663,49 @@ static int rtl9603d_dxs_stream_chunks(struct rtl9603d_dxs *d, u8 ecmd,
 				       sizeof(frame), &flen) != DXS_OK)
 			return -EINVAL;
 
-		ret = rtl9603d_dxs_send_mbx(d, frame, flen);
-		if (ret)
+		ret = rtl9603d_dxs_send_mbx(d, frame, flen,
+					    RTL9603D_DXS_CAL_TIMEOUT_NS);
+		if (ret) {
+			rtl9603d_dxs_set_fail(d, "stream_chunk_tx");
 			return ret;
+		}
 		cursor += ch.len;
-		chunks++;
+		if (live_cnt)
+			(*live_cnt)++;
 	}
-	if (sent_out)
-		*sent_out = chunks;
 	return 0;
 }
 
-static int rtl9603d_dxs_read_caps(struct rtl9603d_dxs *d)
+static int rtl9603d_dxs_read_caps(struct rtl9603d_dxs *d, u64 limit_ns)
 {
 	u8 c0[8] = { 0 };
 	u8 c1[8] = { 0 };
 	struct dxs_mbx_caps caps;
 	int ret;
 
-	ret = rtl9603d_dxs_read_mbx(d, DXS_MBX_HDR_CAP0_RD, c0, sizeof(c0));
-	if (ret)
+	ret = rtl9603d_dxs_read_mbx(d, DXS_MBX_HDR_CAP0_RD, c0, sizeof(c0),
+				    limit_ns);
+	if (ret) {
+		rtl9603d_dxs_set_fail(d, "cap0_rd");
 		return ret;
-	ret = rtl9603d_dxs_read_mbx(d, DXS_MBX_HDR_CAP1_RD, c1, sizeof(c1));
-	if (ret)
+	}
+	memcpy(d->mbx_diag.cap0_buf, c0, sizeof(c0));
+	d->mbx_diag.cap0_len = (u8)sizeof(c0);
+
+	ret = rtl9603d_dxs_read_mbx(d, DXS_MBX_HDR_CAP1_RD, c1, sizeof(c1),
+				    limit_ns);
+	if (ret) {
+		rtl9603d_dxs_set_fail(d, "cap1_rd");
 		return ret;
+	}
+	memcpy(d->mbx_diag.cap1_buf, c1, sizeof(c1));
+	d->mbx_diag.cap1_len = (u8)sizeof(c1);
+
 	if (dxs_mbx_decode_caps(c0 + DXS_MBX_HDR_LEN,
-				c1 + DXS_MBX_HDR_LEN, &caps) != DXS_OK)
+				c1 + DXS_MBX_HDR_LEN, &caps) != DXS_OK) {
+		rtl9603d_dxs_set_fail(d, "cap_decode");
 		return -EIO;
+	}
 
 	d->caps = caps;
 	d->telem.mbx_cap0 = caps.cap0;
@@ -580,12 +754,13 @@ static void rtl9603d_dxs_drain_events(struct rtl9603d_dxs *d)
 		u8 code = 0U;
 		size_t avail;
 
-		if (rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &st))
+		if (rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &st) ||
+		    dxs_word_is_wedged(st))
 			return;
 		d->telem.inbox_free_bytes = dxs_mbx_inbox_free_bytes(st);
 		avail = dxs_mbx_outbox_bytes(st);
 		d->telem.outbox_bytes = (u16)avail;
-		if (st == 0xffffU || avail < DXS_MBX_HDR_LEN)
+		if (avail < DXS_MBX_HDR_LEN)
 			return;
 		if (avail > sizeof(buf))
 			avail = sizeof(buf);
@@ -622,7 +797,7 @@ static bool rtl9603d_dxs_all_blank(const struct rtl9603d_dxs_probe_res *res)
 	return true;
 }
 
-static int rtl9603d_dxs_probe_mode(const struct rtl9603d_dxs *d,
+static int rtl9603d_dxs_probe_mode(struct rtl9603d_dxs *d,
 				   struct rtl9603d_dxs_probe_res *res,
 				   bool per_byte)
 {
@@ -708,6 +883,64 @@ static int rtl9603d_dxs_run_echo_test(struct rtl9603d_dxs *d, bool per_byte)
 	return d->echo_pass ? 0 : -EIO;
 }
 
+static int rtl9603d_dxs_drain_diag(struct rtl9603d_dxs *d)
+{
+	struct rtl9603d_dxs_mbx_diag *m = &d->mbx_diag;
+	size_t avail = dxs_mbx_outbox_bytes(m->reg18_before);
+	size_t take = min_t(size_t, avail, sizeof(m->drain_buf));
+	int ret;
+
+	if (take < DXS_MBX_HDR_LEN)
+		return 0;
+	ret = rtl9603d_dxs_mbx_read_words(d, m->drain_buf, take);
+	if (ret)
+		return ret;
+	m->drain_len = (u8)take;
+	dev_info(d->dev, "DXS mbx_probe drain(%u B)=%*ph\n",
+		 (unsigned int)take, (int)take, m->drain_buf);
+	return 0;
+}
+
+/* Safe, low-voltage single-shot mailbox probe (no fw/bbd/linefeed changes). */
+static int rtl9603d_dxs_run_mbx_probe(struct rtl9603d_dxs *d, bool drain_only)
+{
+	struct rtl9603d_dxs_mbx_diag *m = &d->mbx_diag;
+	int ret = rtl9603d_dxs_ensure_ready(d);
+
+	if (ret)
+		return ret;
+
+	memset(m, 0, sizeof(*m));
+	m->result = "err";
+	ret = rtl9603d_dxs_probe_mode(d, &d->per_byte, true);
+	if (ret)
+		return ret;
+	m->reg18_before = d->per_byte.skip1_w0[3];
+	m->reg24_before = d->per_byte.skip1_w0[4];
+	m->valid = true;
+
+	if (dxs_word_is_wedged(m->reg18_before) ||
+	    dxs_word_is_wedged(m->reg24_before)) {
+		m->result = "wedged";
+		rtl9603d_dxs_set_fail(d, "mbx_probe_wedged");
+		return -EIO;
+	}
+
+	ret = rtl9603d_dxs_drain_diag(d);
+	if (!ret && !drain_only)
+		ret = rtl9603d_dxs_read_caps(d, RTL9603D_DXS_MBX_PROBE_NS);
+
+	(void)rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &m->reg18_after);
+	(void)rtl9603d_dxs_read_reg16(d, DXS_REG_INBOX_FREE, &m->reg24_after);
+	m->result = ret ? "fail" : (drain_only ? "drain-ok" : "cap-ok");
+	dev_info(d->dev, "DXS mbx_probe %s: r18=%04x->%04x r24=%04x->%04x cap0=%*ph cap1=%*ph\n",
+		 m->result, (unsigned int)m->reg18_before,
+		 (unsigned int)m->reg18_after, (unsigned int)m->reg24_before,
+		 (unsigned int)m->reg24_after, (int)m->cap0_len, m->cap0_buf,
+		 (int)m->cap1_len, m->cap1_buf);
+	return ret;
+}
+
 static int rtl9603d_dxs_run_fw_load(struct rtl9603d_dxs *d)
 {
 	const struct firmware *fw = NULL;
@@ -734,7 +967,8 @@ static int rtl9603d_dxs_run_fw_load(struct rtl9603d_dxs *d)
 		ret = -EBADMSG;
 		goto out_both;
 	}
-	ret = rtl9603d_dxs_wait_mbx_space(d, DXS_INBOX_MIN_BYTES, NULL);
+	ret = rtl9603d_dxs_wait_mbx_space(d, DXS_INBOX_MIN_BYTES,
+					  RTL9603D_DXS_CAL_TIMEOUT_NS, NULL);
 	if (ret) {
 		rtl9603d_dxs_power_down_safe(d, 2U);
 		goto out_both;
@@ -754,12 +988,110 @@ out_fw:
 	return ret;
 }
 
+/* Stock 0x80415ba0(2) + 0x80415ac0(2) + 0x80416110: prep PRAM download. */
+static int rtl9603d_dxs_fw_prep(struct rtl9603d_dxs *d, u8 *mode_out,
+				bool *ext_out)
+{
+	u8 init0[8] = { 0x01U, 0x00U, 0x07U, 0x04U, 0U, 0U, 0U, 0U };
+	u8 init1[8] = { 0x01U, 0x01U, 0x07U, 0x04U, 0U, 0U, 0U, 0U };
+	u8 mode_resp[16] = { 0 };
+	int ret;
+
+	ret = rtl9603d_dxs_send_mbx(d, init0, sizeof(init0),
+				    RTL9603D_DXS_MBX_PROBE_NS);
+	if (ret) {
+		rtl9603d_dxs_set_fail(d, "fw_init_ch0");
+		return ret;
+	}
+	ret = rtl9603d_dxs_send_mbx(d, init1, sizeof(init1),
+				    RTL9603D_DXS_MBX_PROBE_NS);
+	if (ret) {
+		rtl9603d_dxs_set_fail(d, "fw_init_ch1");
+		return ret;
+	}
+	msleep(RTL9603D_DXS_FW_INIT_DELAY_MS);
+	ret = rtl9603d_dxs_write_reg16_dup(d, DXS_REG_FW_CTRL,
+					   DXS_FW_CTRL_HALT, true);
+	if (ret) {
+		rtl9603d_dxs_set_fail(d, "fw_reg20_halt");
+		return ret;
+	}
+	ret = rtl9603d_dxs_read_mbx(d, DXS_MBX_HDR_FW_MODE_RD, mode_resp,
+				    sizeof(mode_resp),
+				    RTL9603D_DXS_MBX_PROBE_NS);
+	if (ret) {
+		rtl9603d_dxs_set_fail(d, "fw_mode_rd");
+		return ret;
+	}
+	*mode_out = (u8)(mode_resp[8] & 0x7fU);
+	*ext_out = (mode_resp[6] & 0x01U) != 0U;
+	d->fw_sec_mode = *mode_out;
+	return 0;
+}
+
+static int rtl9603d_dxs_fw_commit(struct rtl9603d_dxs *d, const u8 *sec_ptr,
+				  size_t sec_len)
+{
+	int ret;
+
+	d->fw_sec_len = (u32)sec_len;
+	ret = rtl9603d_dxs_stream_raw_pram(d, sec_ptr, sec_len);
+	if (ret)
+		return ret;
+	ret = rtl9603d_dxs_wait_reg24_ready(d, 10U);
+	if (ret)
+		return ret;
+	ret = rtl9603d_dxs_write_reg16_dup(d, DXS_REG_FW_CTRL,
+					   DXS_FW_CTRL_START, true);
+	if (ret)
+		return ret;
+	return rtl9603d_dxs_wait_reg24_ready(d, 500U);
+}
+
+static void rtl9603d_dxs_fw_finish(struct rtl9603d_dxs *d,
+				   const struct firmware *fw,
+				   const struct dxs_fw_info *fwi)
+{
+	d->fw_size = (u32)fw->size;
+	d->fw_ver = fwi->version;
+	d->telem.fw_downloaded = true;
+	d->fw_state = DXS_FW_ST_PRAM_LOADED;
+	d->linefeed = DXS_LF_DISABLED;
+	if (rtl9603d_dxs_read_caps(d, RTL9603D_DXS_MBX_PROBE_NS) != 0)
+		dev_warn(d->dev, "DXS fw_dl ok but cap readback failed (POWER_DOWN)\n");
+	else
+		dev_info(d->dev, "DXS fw_dl ok: mode=%u sec=%u B chunks=%u cap0=0x%08x cap1=0x%08x\n",
+			 (u32)d->fw_sec_mode, (u32)d->fw_sec_len,
+			 (u32)d->fw_chunks_sent, (u32)d->caps.cap0,
+			 (u32)d->caps.cap1);
+}
+
+static int rtl9603d_dxs_fw_exec(struct rtl9603d_dxs *d,
+				const struct firmware *fw,
+				const struct dxs_fw_info *fwi)
+{
+	size_t sec_off = 0U, sec_len = 0U;
+	u8 boot_mode = 0U;
+	bool ext_flag = false;
+	int ret;
+
+	d->fail_step = NULL;
+	d->fw_chunks_sent = 0U;
+	ret = rtl9603d_dxs_fw_prep(d, &boot_mode, &ext_flag);
+	if (ret)
+		return ret;
+	if (dxs_select_fw_section(fwi, fw->size, boot_mode, ext_flag,
+				  &sec_off, &sec_len) != DXS_OK) {
+		rtl9603d_dxs_set_fail(d, "fw_sec_select");
+		return -EBADMSG;
+	}
+	return rtl9603d_dxs_fw_commit(d, fw->data + sec_off, sec_len);
+}
+
 static int rtl9603d_dxs_run_fw_dl(struct rtl9603d_dxs *d)
 {
 	const struct firmware *fw = NULL;
 	struct dxs_fw_info fwi;
-	u8 init_frame[8] = { 0x01U, 0x00U, 0x07U, 0x04U, 0U, 0U, 0U, 0U };
-	u32 chunks = 0U;
 	int ret = rtl9603d_dxs_ensure_ready(d);
 
 	if (ret)
@@ -777,29 +1109,11 @@ static int rtl9603d_dxs_run_fw_dl(struct rtl9603d_dxs *d)
 		ret = -EBADMSG;
 		goto out_rel;
 	}
-
-	ret = rtl9603d_dxs_send_mbx(d, init_frame, sizeof(init_frame));
-	if (!ret)
-		ret = rtl9603d_dxs_stream_chunks(d, DXS_MBX_ECMD_FW_CHUNK,
-						 fw->data + fwi.payload_offset,
-						 fwi.payload_len, &chunks);
-	if (ret) {
+	ret = rtl9603d_dxs_fw_exec(d, fw, &fwi);
+	if (ret)
 		rtl9603d_dxs_power_down_safe(d, 3U);
-		goto out_rel;
-	}
-
-	d->fw_size = (u32)fw->size;
-	d->fw_ver = fwi.version;
-	d->fw_chunks_sent = chunks;
-	d->telem.fw_downloaded = true;
-	d->fw_state = DXS_FW_ST_PRAM_LOADED;
-	d->linefeed = DXS_LF_DISABLED;
-
-	if (rtl9603d_dxs_read_caps(d) != 0)
-		dev_warn(d->dev, "DXS fw_dl: mailbox cap readback failed (line stays POWER_DOWN)\n");
 	else
-		dev_info(d->dev, "DXS fw_dl ok: chunks=%u cap0=0x%08x cap1=0x%08x (line POWER_DOWN)\n",
-			 (u32)chunks, (u32)d->caps.cap0, (u32)d->caps.cap1);
+		rtl9603d_dxs_fw_finish(d, fw, &fwi);
 
 out_rel:
 	release_firmware(fw);
@@ -813,23 +1127,23 @@ static int rtl9603d_dxs_poll_cal_hw(struct rtl9603d_dxs *d)
 	for (;;) {
 		u8 resp[24] = { 0 };
 		int ret = rtl9603d_dxs_read_mbx(d, DXS_MBX_HDR_CH_STATUS_RD,
-						resp, sizeof(resp));
+						resp, sizeof(resp),
+						RTL9603D_DXS_CAL_TIMEOUT_NS);
 
 		if (ret)
 			return ret;
-		/* Provisional status word check: bit0=done, bit1=dcdc/thermal fault. */
 		if (resp[4] & 0x02U)
 			return -EIO;
 		if (resp[4] & 0x01U)
 			return 0;
-		if (rtl9603d_dxs_deadline_hit(start_ns))
+		if (rtl9603d_dxs_deadline_hit(start_ns,
+					      RTL9603D_DXS_CAL_TIMEOUT_NS))
 			return -ETIMEDOUT;
 		msleep(RTL9603D_DXS_CAL_POLL_MS);
 	}
 }
 
-static int rtl9603d_dxs_trigger_cal(struct rtl9603d_dxs *d, bool stay_off,
-				  u32 chunks)
+static int rtl9603d_dxs_trigger_cal(struct rtl9603d_dxs *d, bool stay_off)
 {
 	u8 cal_frame[8];
 	u8 lf_frame[8];
@@ -839,7 +1153,8 @@ static int rtl9603d_dxs_trigger_cal(struct rtl9603d_dxs *d, bool stay_off,
 		rtl9603d_dxs_power_down_safe(d, 5U);
 		return -EINVAL;
 	}
-	ret = rtl9603d_dxs_send_mbx(d, cal_frame, sizeof(cal_frame));
+	ret = rtl9603d_dxs_send_mbx(d, cal_frame, sizeof(cal_frame),
+				    RTL9603D_DXS_CAL_TIMEOUT_NS);
 	if (!ret)
 		ret = rtl9603d_dxs_poll_cal_hw(d);
 	if (ret) {
@@ -853,9 +1168,10 @@ static int rtl9603d_dxs_trigger_cal(struct rtl9603d_dxs *d, bool stay_off,
 	d->fw_state = DXS_FW_ST_CAL_DONE;
 	d->linefeed = stay_off ? DXS_LF_DISABLED : DXS_LF_STANDBY;
 	if (dxs_build_lf_frame(0U, d->linefeed, false, lf_frame) == DXS_OK)
-		(void)rtl9603d_dxs_send_mbx(d, lf_frame, sizeof(lf_frame));
-	dev_warn(d->dev, "DXS bbd_cal done (chunks=%u, line=%s — RJ11 energized if standby!)\n",
-		 (u32)chunks, rtl9603d_dxs_lf_name(d->linefeed));
+		(void)rtl9603d_dxs_send_mbx(d, lf_frame, sizeof(lf_frame),
+					    RTL9603D_DXS_CAL_TIMEOUT_NS);
+	dev_warn(d->dev, "DXS bbd_cal done (chunks=%u, line=%s)\n",
+		 (u32)d->bbd_chunks_sent, rtl9603d_dxs_lf_name(d->linefeed));
 	return 0;
 }
 
@@ -863,7 +1179,6 @@ static int rtl9603d_dxs_run_bbd_cal(struct rtl9603d_dxs *d, bool stay_off)
 {
 	const struct firmware *bbd = NULL;
 	struct dxs_bbd_info bbdi;
-	u32 chunks = 0U;
 	int ret = rtl9603d_dxs_ensure_ready(d);
 
 	if (ret)
@@ -884,15 +1199,14 @@ static int rtl9603d_dxs_run_bbd_cal(struct rtl9603d_dxs *d, bool stay_off)
 
 	ret = rtl9603d_dxs_stream_chunks(d, DXS_MBX_ECMD_BBD_CHUNK,
 					 bbd->data + bbdi.body_offset,
-					 bbdi.body_len, &chunks);
+					 bbdi.body_len, &d->bbd_chunks_sent);
 	if (ret) {
 		rtl9603d_dxs_power_down_safe(d, 4U);
 		goto out_rel;
 	}
 	d->bbd_size = (u32)bbd->size;
-	d->bbd_chunks_sent = chunks;
 	release_firmware(bbd);
-	return rtl9603d_dxs_trigger_cal(d, stay_off, chunks);
+	return rtl9603d_dxs_trigger_cal(d, stay_off);
 
 out_rel:
 	release_firmware(bbd);
@@ -919,12 +1233,35 @@ static int rtl9603d_dxs_run_pcm_cfg(struct rtl9603d_dxs *d, u32 dcl_khz)
 	if (dxs_build_pcm_frame(0U, &cfg, frame) != DXS_OK)
 		return -EINVAL;
 
-	ret = rtl9603d_dxs_send_mbx(d, frame, sizeof(frame));
+	ret = rtl9603d_dxs_send_mbx(d, frame, sizeof(frame),
+				    RTL9603D_DXS_MBX_PROBE_NS);
 	if (ret)
 		return ret;
 	d->pcm_configured = true;
 	dev_info(d->dev, "DXS pcm_cfg sent (ch0 ts=0 linear16 dcl=%u kHz)\n",
 		 (u32)dcl_khz);
+	return 0;
+}
+
+static int rtl9603d_dxs_run_dxs_loop(struct rtl9603d_dxs *d, bool enable)
+{
+	u8 frame[8];
+	int ret = rtl9603d_dxs_ensure_ready(d);
+
+	if (ret)
+		return ret;
+	if (d->telem.fault_latched)
+		return -EPERM;
+	if (dxs_build_pcm_loop_frame(0U, 0U, enable, frame) != DXS_OK)
+		return -EINVAL;
+
+	ret = rtl9603d_dxs_send_mbx(d, frame, sizeof(frame),
+				    RTL9603D_DXS_MBX_PROBE_NS);
+	if (ret)
+		return ret;
+	d->dxs_loop_en = enable;
+	dev_info(d->dev, "DXS digital PCM loop %s (line stays %s)\n",
+		 enable ? "ON" : "OFF", rtl9603d_dxs_lf_name(d->linefeed));
 	return 0;
 }
 
@@ -944,7 +1281,8 @@ static int rtl9603d_dxs_run_lf_state(struct rtl9603d_dxs *d,
 	if (dxs_build_lf_frame(0U, lf, false, frame) != DXS_OK)
 		return -EPERM;
 
-	ret = rtl9603d_dxs_send_mbx(d, frame, sizeof(frame));
+	ret = rtl9603d_dxs_send_mbx(d, frame, sizeof(frame),
+				    RTL9603D_DXS_MBX_PROBE_NS);
 	if (ret) {
 		rtl9603d_dxs_power_down_safe(d, 8U);
 		return ret;
@@ -958,15 +1296,20 @@ static int rtl9603d_dxs_run_lf_state(struct rtl9603d_dxs *d,
 static int rtl9603d_dxs_run_recover(struct rtl9603d_dxs *d)
 {
 	u8 frame[8];
+	u16 st = 0U;
 
 	d->telem.fault_latched = false;
 	d->telem.dcdc_fault = false;
 	d->telem.cal_done = false;
 	d->telem.dcdc_ok = false;
 	d->linefeed = DXS_LF_DISABLED;
+	d->dxs_loop_en = false;
 	d->fw_state = DXS_FW_ST_IDLE;
+	d->fail_step = NULL;
 	d->power_down_safe = true;
 	if (d->spi_inited &&
+	    rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &st) == 0 &&
+	    !dxs_word_is_wedged(st) &&
 	    dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, frame) == DXS_OK)
 		(void)rtl9603d_dxs_mbx_write_bytes(d, frame, sizeof(frame));
 	dev_info(d->dev, "DXS fault cleared; line stays POWER_DOWN\n");
@@ -1054,6 +1397,26 @@ static void rtl9603d_dxs_show_probe_res(struct seq_file *s, const char *label,
 	}
 }
 
+static void rtl9603d_dxs_show_diag(struct seq_file *s,
+				   const struct rtl9603d_dxs *d)
+{
+	const struct rtl9603d_dxs_mbx_diag *m = &d->mbx_diag;
+
+	seq_printf(s, "fail_step=%s last_tx=%*ph last_rx=%*ph\n",
+		   d->fail_step ? d->fail_step : "none",
+		   (int)d->last_tx_len, d->last_tx,
+		   (int)d->last_rx_len, d->last_rx);
+	if (!m->valid)
+		return;
+	seq_printf(s, "mbx_probe=%s r18=%04x->%04x r24=%04x->%04x drain=%*ph cap0=%*ph cap1=%*ph\n",
+		   m->result ? m->result : "none",
+		   (unsigned int)m->reg18_before, (unsigned int)m->reg18_after,
+		   (unsigned int)m->reg24_before, (unsigned int)m->reg24_after,
+		   (int)m->drain_len, m->drain_buf,
+		   (int)m->cap0_len, m->cap0_buf,
+		   (int)m->cap1_len, m->cap1_buf);
+}
+
 static int rtl9603d_dxs_status_show(struct seq_file *s, void *unused)
 {
 	struct rtl9603d_dxs *d = s->private;
@@ -1073,13 +1436,17 @@ static int rtl9603d_dxs_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "spi_inited=%u reset_pulsed=%u echo_valid=%u echo_rd=0x%04x echo_pass=%u\n",
 		   d->spi_inited, d->reset_pulsed, d->echo_valid,
 		   (unsigned int)d->echo_readback, d->echo_pass);
-	seq_printf(s, "fw_state=%s fw_size=%u fw_ver=0x%08x bbd_size=%u fw_chunks=%u bbd_chunks=%u\n",
+	seq_printf(s, "fw_state=%s fw_size=%u fw_ver=0x%08x fw_mode=%u fw_sec=%u bbd_size=%u fw_chunks=%u bbd_chunks=%u\n",
 		   rtl9603d_dxs_fw_state_name(d->fw_state),
-		   (u32)d->fw_size, (u32)d->fw_ver, (u32)d->bbd_size,
-		   (u32)d->fw_chunks_sent, (u32)d->bbd_chunks_sent);
-	seq_printf(s, "linefeed=%s pcm_cfg=%u cal_done=%u fault_latched=%u power_down_safe=%u\n",
+		   (u32)d->fw_size, (u32)d->fw_ver,
+		   (u32)d->fw_sec_mode, (u32)d->fw_sec_len,
+		   (u32)d->bbd_size, (u32)d->fw_chunks_sent,
+		   (u32)d->bbd_chunks_sent);
+	seq_printf(s, "linefeed=%s pcm_cfg=%u dxs_loop=%u cal_done=%u fault_latched=%u power_down_safe=%u\n",
 		   rtl9603d_dxs_lf_name(d->linefeed), d->pcm_configured,
-		   d->telem.cal_done, d->telem.fault_latched, d->power_down_safe);
+		   d->dxs_loop_en, d->telem.cal_done, d->telem.fault_latched,
+		   d->power_down_safe);
+	rtl9603d_dxs_show_diag(s, d);
 	rtl9603d_dxs_show_probe_res(s, "framed", &d->framed);
 	rtl9603d_dxs_show_probe_res(s, "per_byte", &d->per_byte);
 	mutex_unlock(&d->lock);
@@ -1185,6 +1552,15 @@ static int rtl9603d_dxs_echo_cmd(struct rtl9603d_dxs *d, const char *b)
 	return -EINVAL;
 }
 
+static int rtl9603d_dxs_mbx_probe_cmd(struct rtl9603d_dxs *d, const char *b)
+{
+	if (sysfs_streq(b, "1") || sysfs_streq(b, "cap0"))
+		return rtl9603d_dxs_run_mbx_probe(d, false);
+	if (sysfs_streq(b, "drain"))
+		return rtl9603d_dxs_run_mbx_probe(d, true);
+	return -EINVAL;
+}
+
 static int rtl9603d_dxs_fw_cmd(struct rtl9603d_dxs *d, const char *b)
 {
 	return (sysfs_streq(b, "1") || sysfs_streq(b, "load")) ?
@@ -1213,6 +1589,15 @@ static int rtl9603d_dxs_pcm_cfg_cmd(struct rtl9603d_dxs *d, const char *b)
 		return rtl9603d_dxs_run_pcm_cfg(d, 2048U);
 	if (sysfs_streq(b, "4096"))
 		return rtl9603d_dxs_run_pcm_cfg(d, 4096U);
+	return -EINVAL;
+}
+
+static int rtl9603d_dxs_loop_cmd(struct rtl9603d_dxs *d, const char *b)
+{
+	if (sysfs_streq(b, "1") || sysfs_streq(b, "on"))
+		return rtl9603d_dxs_run_dxs_loop(d, true);
+	if (sysfs_streq(b, "0") || sysfs_streq(b, "off"))
+		return rtl9603d_dxs_run_dxs_loop(d, false);
 	return -EINVAL;
 }
 
@@ -1249,10 +1634,12 @@ static const struct file_operations rtl9603d_dxs_##name##_fops = {	\
 
 DXS_RW_FOPS(identify, rtl9603d_dxs_identify_cmd);
 DXS_RW_FOPS(echo, rtl9603d_dxs_echo_cmd);
+DXS_RW_FOPS(mbx_probe, rtl9603d_dxs_mbx_probe_cmd);
 DXS_RW_FOPS(fw, rtl9603d_dxs_fw_cmd);
 DXS_RW_FOPS(fw_dl, rtl9603d_dxs_fw_dl_cmd);
 DXS_RW_FOPS(bbd_cal, rtl9603d_dxs_bbd_cal_cmd);
 DXS_RW_FOPS(pcm_cfg, rtl9603d_dxs_pcm_cfg_cmd);
+DXS_RW_FOPS(dxs_loop, rtl9603d_dxs_loop_cmd);
 DXS_RW_FOPS(lf, rtl9603d_dxs_lf_cmd);
 
 static ssize_t rtl9603d_dxs_reset_write(struct file *file,
@@ -1300,10 +1687,14 @@ static void rtl9603d_dxs_debugfs_init(struct rtl9603d_dxs *d)
 			    &rtl9603d_dxs_identify_fops);
 	debugfs_create_file("echo_test", 0600, dir, d,
 			    &rtl9603d_dxs_echo_fops);
+	debugfs_create_file("mbx_probe", 0600, dir, d,
+			    &rtl9603d_dxs_mbx_probe_fops);
 	debugfs_create_file("fw_load", 0600, dir, d, &rtl9603d_dxs_fw_fops);
 	debugfs_create_file("fw_dl", 0600, dir, d, &rtl9603d_dxs_fw_dl_fops);
 	debugfs_create_file("bbd_cal", 0600, dir, d, &rtl9603d_dxs_bbd_cal_fops);
 	debugfs_create_file("pcm_cfg", 0600, dir, d, &rtl9603d_dxs_pcm_cfg_fops);
+	debugfs_create_file("dxs_loop", 0600, dir, d,
+			    &rtl9603d_dxs_dxs_loop_fops);
 	debugfs_create_file("lf_state", 0600, dir, d, &rtl9603d_dxs_lf_fops);
 	debugfs_create_file("reset", 0200, dir, d, &rtl9603d_dxs_reset_fops);
 }
@@ -1358,8 +1749,11 @@ static void rtl9603d_dxs_remove(struct platform_device *pdev)
 	if (d->spi_inited && rtl9603d_dxs_powered(d, NULL) &&
 	    d->linefeed != DXS_LF_DISABLED) {
 		u8 frame[8];
+		u16 st = 0U;
 
-		if (dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, frame) ==
+		if (rtl9603d_dxs_read_reg16(d, DXS_REG_MBX_STAT, &st) == 0 &&
+		    !dxs_word_is_wedged(st) &&
+		    dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, frame) ==
 		    DXS_OK)
 			(void)rtl9603d_dxs_mbx_write_bytes(d, frame,
 							   sizeof(frame));
@@ -1388,5 +1782,5 @@ static struct platform_driver rtl9603d_dxs_driver = {
 module_platform_driver(rtl9603d_dxs_driver);
 
 MODULE_AUTHOR("DIGISOL DG-GR6011 OpenWrt contributors");
-MODULE_DESCRIPTION("Realtek RTL9603CVD VoIP HW SPI (0x18009000) + DUSLIC XS mailbox driver (v31)");
+MODULE_DESCRIPTION("Realtek RTL9603CVD VoIP HW SPI (0x18009000) + DUSLIC XS mailbox driver (v32)");
 MODULE_LICENSE("GPL");
