@@ -2,11 +2,21 @@
 
 > **API workers do NOT compile OpenWrt.** All compilation happens on the separate build server (`docs/BUILD-SERVER.md` + `scripts/build-local.sh`).
 
+## Round 2 (ACTIVE)
+
 | Worker | Model | Prompt | Isolated Folder | Branch |
 |---|---|---|---|---|
-| **w1-audit** | **Neon** | [w1-audit/PROMPT.md](w1-audit/PROMPT.md) | `~/gr6011-workers/w1-audit/` | `chore/v23-audit` (static audit, NO compile) |
-| **w2-epon** | **Helium** | [w2-epon/PROMPT.md](w2-epon/PROMPT.md) | `~/gr6011-workers/w2-epon/` | `feat/v24-epon-oamd-dsa` (code + docs, NO compile) |
-| **w3-fxs** | **Helium** | [w3-fxs/PROMPT.md](w3-fxs/PROMPT.md) | `~/gr6011-workers/w3-fxs/` | `feat/phase3-fxs-pcm` (docs + skeleton driver, NO compile) |
+| **w1-txdis** | **Helium** | [round2/w1-txdis/PROMPT.md](round2/w1-txdis/PROMPT.md) | `~/gr6011-workers/w1-txdis/` | `fix/v24-tx-disable` (root cause `gpio0-2` / `A2h[0x6e]=0x82`, NO compile) |
+| **w2-epon-check** | **Neon / Helium** | [round2/w2-epon-check/PROMPT.md](round2/w2-epon-check/PROMPT.md) | `~/gr6011-workers/w2-epon-check/` | `feat/v24-epon-oamd-dsa-fixes` (static audit of `v24`, NO compile) |
+| **w3-fxs-dxs** | **Helium** | [round2/w3-fxs-dxs/PROMPT.md](round2/w3-fxs-dxs/PROMPT.md) | `~/gr6011-workers/w3-fxs-dxs/` | `feat/phase3-fxs-pcm` (resolve 3 FXS blockers, NO compile) |
+
+## Round 1 (DONE)
+
+| Worker | Model | Prompt | Isolated Folder | Branch |
+|---|---|---|---|---|
+| **w1-audit** | **Neon** | [w1-audit/PROMPT.md](w1-audit/PROMPT.md) | `~/gr6011-workers/w1-audit/` | `chore/v23-audit` (superseded by friend's server `v23` build) |
+| **w2-epon** | **Helium** | [w2-epon/PROMPT.md](w2-epon/PROMPT.md) | `~/gr6011-workers/w2-epon/` | `feat/v24-epon-oamd-dsa` @ `b2c498f` (DONE) |
+| **w3-fxs** | **Helium** | [w3-fxs/PROMPT.md](w3-fxs/PROMPT.md) | `~/gr6011-workers/w3-fxs/` | `feat/phase3-fxs-pcm` @ `f517e9c` (DONE) |
 
 ## Separate Friend's Build Server
 Use [`docs/BUILD-SERVER.md`](../docs/BUILD-SERVER.md) (`./scripts/build-local.sh gr6011-squashfs.config`).
