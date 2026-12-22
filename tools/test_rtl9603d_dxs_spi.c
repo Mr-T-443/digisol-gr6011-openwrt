@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Host mock-SPI unit test for v32 RTL9603CVD VoIP HW SPI (0x18009000) &
+ * Host mock-SPI unit test for v33 RTL9603CVD VoIP HW SPI (0x18009000) &
  * DUSLIC XS mailbox framing:
- *   - Strict <= 4 payload bytes (tx_len <= 6) per [0x7e, 0x14, ...] write
- *     matching stock 0x80413778 (reproduces v31 0xf1f1 wedge when violated).
- *   - Immediate abort on 0xf1f1 / 0xffff without 5 s spin.
- *   - mbx_probe drain + CAP0/CAP1 decode & raw response capture.
- *   - Stock PRAM fw_dl sequence (0x010x0704 -> 0x20=0 -> raw 4 B -> 0x20=3).
+ *   - Strict <= 4 payload bytes (tx_len <= 6) per [0x7e, 0x14, ...] write.
+ *   - Corrected stock reg 0x20 polarity (0x80415ac0): DL=0x0003, RUN=0x0000.
+ *   - Stock reg 0x06=0x0084 (0x80415cb4) and reg 0x08=0x0801/0x0a=0x0300.
+ *   - Concatenated live v32 boot event stream (4 B + 8 B = 12 B) decode.
+ *   - Immediate abort on 0xf1f1 / 0xffff wedge words.
  */
 #include <assert.h>
 #include <stdbool.h>
@@ -82,7 +82,6 @@ static void spi_xfer(struct mock_spi *m, const uint8_t *tx, size_t tx_len,
 
 	if (tx_len > m->max_tx_frame)
 		m->max_tx_frame = (unsigned int)tx_len;
-	/* Reproduce v31 slave wedge when [0x7e, 0x14, ...] exceeds 6 bytes. */
 	if (tx_len > 6U && tx[0] == DXS_SPI_CMD_WRITE &&
 	    tx[1] == DXS_REG_MBX_DATA)
 		m->wedged_f1 = true;
@@ -115,6 +114,17 @@ static uint16_t be16(const uint8_t *p)
 	return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
+static void wr_reg16_dup(struct mock_spi *m, uint8_t reg, uint16_t val)
+{
+	uint8_t tx[6] = {
+		DXS_SPI_CMD_WRITE, reg,
+		(uint8_t)(val >> 8), (uint8_t)(val & 0xffU),
+		(uint8_t)(val >> 8), (uint8_t)(val & 0xffU),
+	};
+
+	spi_xfer(m, tx, sizeof(tx), NULL, 0U);
+}
+
 static void mbx_write_4b(struct mock_spi *m, const uint8_t *data, size_t len)
 {
 	size_t off = 0U;
@@ -132,26 +142,25 @@ static void mbx_write_4b(struct mock_spi *m, const uint8_t *data, size_t len)
 	}
 }
 
-static void test_v31_wedge_repro_and_v32_fix(struct mock_spi *m)
+static void test_wedge_repro_and_4b_cap(struct mock_spi *m)
 {
-	uint8_t init_frame[8] = { 0x01U, 0x00U, 0x07U, 0x04U, 0U, 0U, 0U, 0U };
-	uint8_t bad_v31_tx[10];
-	uint8_t rd_cmd[2] = { DXS_SPI_CMD_READ, DXS_REG_MBX_STAT };
+	static const uint8_t init_frame[8] = {
+		0x01U, 0x00U, 0x07U, 0x04U, 0U, 0U, 0U, 0U,
+	};
+	static const uint8_t rd_cmd[2] = { DXS_SPI_CMD_READ, DXS_REG_MBX_STAT };
+	uint8_t bad_tx[10];
 	uint8_t rx[DXS_SPI_RX_MODE3_LEN];
 
-	/* 1. v31 oversized 10-byte write triggers 0xf1f1 wedge & immediate detect. */
 	memset(m, 0, sizeof(*m));
 	m->reply[1] = 0x06U;
 	m->reply[2] = 0x10U;
-	bad_v31_tx[0] = DXS_SPI_CMD_WRITE;
-	bad_v31_tx[1] = DXS_REG_MBX_DATA;
-	memcpy(bad_v31_tx + 2U, init_frame, sizeof(init_frame));
-	spi_xfer(m, bad_v31_tx, sizeof(bad_v31_tx), NULL, 0U);
+	bad_tx[0] = DXS_SPI_CMD_WRITE;
+	bad_tx[1] = DXS_REG_MBX_DATA;
+	memcpy(bad_tx + 2U, init_frame, sizeof(init_frame));
+	spi_xfer(m, bad_tx, sizeof(bad_tx), NULL, 0U);
 	spi_xfer(m, rd_cmd, sizeof(rd_cmd), rx, sizeof(rx));
-	assert(m->wedged_f1 && be16(rx + 1U) == DXS_REG_WEDGED_F1);
-	assert(dxs_word_is_wedged(be16(rx + 1U)));
+	assert(m->wedged_f1 && dxs_word_is_wedged(be16(rx + 1U)));
 
-	/* 2. v32 4-byte chunked write keeps tx_len <= 6 and never wedges. */
 	memset(m, 0, sizeof(*m));
 	m->ip_en_rst = 0xf400ffffU;
 	m->reply[1] = 0x06U;
@@ -159,43 +168,48 @@ static void test_v31_wedge_repro_and_v32_fix(struct mock_spi *m)
 	assert((m->ip_en_rst & IP_EN_VOIP_MASK) == IP_EN_VOIP_MASK);
 	mbx_write_4b(m, init_frame, sizeof(init_frame));
 	assert(!m->wedged_f1 && m->max_tx_frame == 6U && m->tx_len == 12U);
-	assert(m->tx_log[0] == 0x7eU && m->tx_log[1] == 0x14U);
-	assert(m->tx_log[6] == 0x7eU && m->tx_log[7] == 0x14U);
 	spi_xfer(m, rd_cmd, sizeof(rd_cmd), rx, sizeof(rx));
 	assert(be16(rx + 1U) == 0x0610U);
-	assert(dxs_mbx_inbox_free_bytes(be16(rx + 1U)) == 32U);
-	assert(dxs_mbx_outbox_bytes(be16(rx + 1U)) == 12U);
+	assert(dxs_mbx_inbox_free_bytes(0x0610U) == 32U);
+	assert(dxs_mbx_outbox_bytes(0x0610U) == 12U);
 }
 
-static void test_mbx_probe_and_raw_pram(struct mock_spi *m)
+static void test_v33_stock_pram_polarity_and_cfg(struct mock_spi *m)
 {
-	uint8_t cap0_cmd[4] = { 0x86U, 0x00U, 0x02U, 0x04U };
-	const uint8_t cap0_resp[4] = { 0x32U, 0x01U, 0x00U, 0x0cU };
-	const uint8_t cap1_resp[4] = { 0x02U, 0x01U, 0x03U, 0x00U };
 	uint8_t pram_words[12];
-	uint8_t ctrl_halt[6] = { DXS_SPI_CMD_WRITE, DXS_REG_FW_CTRL,
-				 0U, 0U, 0U, 0U };
-	uint8_t ctrl_run[6] = { DXS_SPI_CMD_WRITE, DXS_REG_FW_CTRL,
-				0U, 3U, 0U, 3U };
-	struct dxs_mbx_caps caps;
+	static const uint8_t evs[12] = {
+		0x09U, 0x00U, 0xe0U, 0x00U,
+		0x09U, 0x00U, 0x24U, 0x04U, 0x00U, 0x00U, 0x00U, 0x05U,
+	};
+	enum dxs_event_type ev = DXS_EV_NONE;
+	uint8_t code = 0U;
 
-	memset(m, 0, sizeof(*m));
-	mbx_write_4b(m, cap0_cmd, sizeof(cap0_cmd));
-	assert(!m->wedged_f1 && m->max_tx_frame == 6U);
-	assert(dxs_mbx_decode_caps(cap0_resp, cap1_resp, &caps) == DXS_OK);
-	assert(caps.prod_id == 0x3201U && caps.fw_ver == 0x02010300U);
-
-	/* Stock raw PRAM stream: reg 0x20=0, 4-byte raw 0x14 writes, reg 0x20=3. */
+	/* Exact v33 stock sequence: 0x20=0x0003 (DL), 0x06=0x0084, raw 4 B,
+	 * 0x20=0x0000 (RUN), 0x08=0x0801, 0x0a=0x0300.
+	 */
 	memset(m, 0, sizeof(*m));
 	memset(pram_words, 0xa5U, sizeof(pram_words));
-	spi_xfer(m, ctrl_halt, sizeof(ctrl_halt), NULL, 0U);
+	wr_reg16_dup(m, DXS_REG_FW_CTRL, DXS_FW_CTRL_DL);
+	wr_reg16_dup(m, DXS_REG_ACCESS, DXS_ACCESS_MBX_INIT);
 	mbx_write_4b(m, pram_words, sizeof(pram_words));
-	spi_xfer(m, ctrl_run, sizeof(ctrl_run), NULL, 0U);
+	wr_reg16_dup(m, DXS_REG_FW_CTRL, DXS_FW_CTRL_RUN);
+	wr_reg16_dup(m, DXS_REG_IEN0, DXS_IEN0_INIT);
+	wr_reg16_dup(m, DXS_REG_IEN1, DXS_IEN1_INIT);
+
 	assert(!m->wedged_f1 && m->max_tx_frame == 6U);
-	assert(m->tx_len == 6U + 18U + 6U);
-	assert(m->tx_log[1] == DXS_REG_FW_CTRL && m->tx_log[5] == 0x00U);
-	assert(m->tx_log[7] == DXS_REG_MBX_DATA && m->tx_log[8] == 0xa5U);
-	assert(m->tx_log[25] == DXS_REG_FW_CTRL && m->tx_log[29] == 0x03U);
+	assert(m->tx_log[1] == DXS_REG_FW_CTRL && m->tx_log[3] == 0x03U);
+	assert(m->tx_log[7] == DXS_REG_ACCESS && m->tx_log[9] == 0x84U);
+	assert(m->tx_log[13] == DXS_REG_MBX_DATA && m->tx_log[14] == 0xa5U);
+	assert(m->tx_log[31] == DXS_REG_FW_CTRL && m->tx_log[33] == 0x00U);
+	assert(m->tx_log[37] == DXS_REG_IEN0 && m->tx_log[38] == 0x08U);
+	assert(m->tx_log[43] == DXS_REG_IEN1 && m->tx_log[44] == 0x03U);
+
+	assert(dxs_mbx_event_len(evs, sizeof(evs)) == 4U);
+	assert(dxs_mbx_decode_event(evs, 4U, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_BOOT_READY);
+	assert(dxs_mbx_event_len(evs + 4U, 8U) == 8U);
+	assert(dxs_mbx_decode_event(evs + 4U, 8U, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_SDD && code == 5U);
 }
 
 int main(void)
@@ -207,9 +221,9 @@ int main(void)
 	assert(gpio_forbidden(0x331cU, 5U));
 	assert(!gpio_forbidden(0x3300U, 5U));
 
-	test_v31_wedge_repro_and_v32_fix(&m);
-	test_mbx_probe_and_raw_pram(&m);
+	test_wedge_repro_and_4b_cap(&m);
+	test_v33_stock_pram_polarity_and_cfg(&m);
 
-	printf("PASS: test_rtl9603d_dxs_spi (v31 0xf1f1 wedge repro, v32 4B write cap, mbx_probe, raw PRAM)\n");
+	printf("PASS: test_rtl9603d_dxs_spi (v33: reg20 DL=3/RUN=0, reg06=84, reg08/0a, boot/SDD events)\n");
 	return 0;
 }

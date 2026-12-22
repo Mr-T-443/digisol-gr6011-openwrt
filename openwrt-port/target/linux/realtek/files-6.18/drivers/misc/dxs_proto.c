@@ -576,6 +576,18 @@ int dxs_mbx_decode_caps(const uint8_t *cap0_be4, const uint8_t *cap1_be4,
 	return DXS_OK;
 }
 
+size_t dxs_mbx_event_len(const uint8_t *frame, size_t avail)
+{
+	size_t total;
+
+	if (!frame || avail < DXS_MBX_HDR_LEN)
+		return 0U;
+	total = DXS_MBX_HDR_LEN + (size_t)frame[3];
+	if (total > DXS_MBX_MAX_FRAME || total > avail)
+		return 0U;
+	return total;
+}
+
 static enum dxs_event_type dxs_map_sig_event(uint8_t sig)
 {
 	switch (sig) {
@@ -594,6 +606,35 @@ static enum dxs_event_type dxs_map_sig_event(uint8_t sig)
 	}
 }
 
+static uint8_t dxs_ev_tail_byte(const uint8_t *frame, size_t len, uint8_t dflt)
+{
+	return (len >= 8U) ? frame[7] : dflt;
+}
+
+static bool dxs_decode_sys_event(const uint8_t *frame, size_t len,
+				 enum dxs_event_type *ev_out, uint8_t *code_out)
+{
+	uint8_t raw2 = frame[2];
+	uint8_t cls = (uint8_t)(raw2 & DXS_MBX_ECMD_MASK);
+
+	if ((raw2 & DXS_EV_CLS_MASK_HI) == DXS_EV_CLS_BOOT_READY && cls == 0U) {
+		*ev_out = DXS_EV_BOOT_READY;
+		*code_out = dxs_ev_tail_byte(frame, len, 0U);
+		return true;
+	}
+	if (raw2 == DXS_EV_CLS_SDD) {
+		*ev_out = DXS_EV_SDD;
+		*code_out = dxs_ev_tail_byte(frame, len, 0U);
+		return true;
+	}
+	if (raw2 == DXS_EV_CLS_SYS) {
+		*ev_out = DXS_EV_FAULT;
+		*code_out = dxs_ev_tail_byte(frame, len, 1U);
+		return true;
+	}
+	return false;
+}
+
 int dxs_mbx_decode_event(const uint8_t *frame, size_t len,
 			 enum dxs_event_type *ev_out, uint8_t *code_out)
 {
@@ -604,17 +645,12 @@ int dxs_mbx_decode_event(const uint8_t *frame, size_t len,
 
 	*ev_out = DXS_EV_NONE;
 	*code_out = 0U;
-	cls = (uint8_t)(frame[2] & DXS_MBX_ECMD_MASK);
-
-	if (cls == DXS_EV_CLS_SYS) {
-		*ev_out = DXS_EV_FAULT;
-		*code_out = (len >= 8U) ? frame[7] : 1U;
+	if (dxs_decode_sys_event(frame, len, ev_out, code_out))
 		return DXS_OK;
-	}
+	cls = (uint8_t)(frame[2] & DXS_MBX_ECMD_MASK);
 	if (cls == DXS_EV_CLS_SIG && len >= 8U) {
 		*ev_out = dxs_map_sig_event((uint8_t)(frame[7] & 0x1fU));
 		*code_out = frame[6];
-		return DXS_OK;
 	}
 	return DXS_OK;
 }

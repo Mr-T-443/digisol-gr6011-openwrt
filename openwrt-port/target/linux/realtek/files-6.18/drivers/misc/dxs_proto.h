@@ -51,16 +51,22 @@
 #define DXS_SPI_MAX_DATA_BYTES		4U	/* stock 0x80413804 / 0x80413518 */
 
 #define DXS_REG_ACCESS			0x06U
+#define DXS_REG_IEN0			0x08U	/* stock 0x80415d80: 0x0801 */
+#define DXS_REG_IEN1			0x0aU	/* stock 0x80415dc0: 0x0300 */
 #define DXS_REG_STAT0			0x10U
 #define DXS_REG_STAT1			0x12U
 #define DXS_REG_MBX_DATA		0x14U
 #define DXS_REG_MBX_STAT		0x18U
-#define DXS_REG_FW_CTRL			0x20U	/* stock 0x80415adc: 0=halt, 3=run */
+#define DXS_REG_FW_CTRL			0x20U	/* stock 0x80415ac0: mode 2->3, 0->0 */
 #define DXS_REG_INBOX_FREE		0x24U
 #define DXS_REG_SCRATCH			0x48U
 
-#define DXS_FW_CTRL_HALT		0x0000U
-#define DXS_FW_CTRL_START		0x0003U
+/* Stock 0x80415ac0 (movn): mode 2 (PRAM download) -> 0x0003; mode 0 (run) -> 0x0000. */
+#define DXS_FW_CTRL_RUN			0x0000U
+#define DXS_FW_CTRL_DL			0x0003U
+#define DXS_ACCESS_MBX_INIT		0x0084U	/* stock 0x80415cb4 */
+#define DXS_IEN0_INIT			0x0801U	/* stock 0x80415d80 */
+#define DXS_IEN1_INIT			0x0300U	/* stock 0x80415dc0 */
 #define DXS_REG_WEDGED_F1		0xf1f1U
 #define DXS_REG_WEDGED_FF		0xffffU
 
@@ -92,7 +98,7 @@
 #define DXS_MBX_HDR_PCM_LOOP		0x00000404U
 
 /*
- * Provisional v31/v32 sub-opcodes [O: confirm against live response before
+ * Provisional v31-v33 sub-opcodes [O: confirm against live response before
  * relying on energizing linefeed].
  */
 #define DXS_MBX_ECMD_FW_CHUNK		0x05U
@@ -103,7 +109,10 @@
 #define DXS_MBX_MOD_ALM			0x00U
 #define DXS_MBX_MOD_PCM			0x01U
 
-/* Event outbox header bytes (0x804143c4..0x804144bc). */
+/* Event outbox header bytes (stock 0x804143c4..0x80414658 + live v32). */
+#define DXS_EV_CLS_MASK_HI		0xe0U
+#define DXS_EV_CLS_BOOT_READY		0xe0U	/* live: 09 00 e0 00 (4 B) */
+#define DXS_EV_CLS_SDD			0x24U	/* live: 09 00 24 04 00 00 00 05 */
 #define DXS_EV_CLS_SYS			0x00U
 #define DXS_EV_CLS_ACK			0x02U
 #define DXS_EV_CLS_SIG			0x0bU
@@ -155,6 +164,8 @@ enum dxs_event_type {
 	DXS_EV_HOOK_FLASH = 3,
 	DXS_EV_DTMF = 4,
 	DXS_EV_FAULT = 5,
+	DXS_EV_BOOT_READY = 6,
+	DXS_EV_SDD = 7,
 };
 
 enum dxs_phase {
@@ -232,13 +243,16 @@ struct dxs_telemetry {
 	bool dcdc_ok;
 	bool dcdc_fault;
 	bool off_hook;
+	bool boot_ready;
 	uint8_t last_dtmf;
 	uint8_t last_fault_code;
+	uint8_t last_sdd_code;
 	uint16_t inbox_free_bytes;
 	uint16_t outbox_bytes;
 	uint32_t hook_events;
 	uint32_t dtmf_events;
 	uint32_t fault_events;
+	uint32_t sdd_events;
 	uint32_t mbx_cap0;
 	uint32_t mbx_cap1;
 	uint32_t mbx_fw_ver;
@@ -301,6 +315,7 @@ int dxs_mbx_chunk_next(size_t total_len, size_t cursor, size_t max_payload,
 		       struct dxs_mbx_chunk *out);
 int dxs_mbx_decode_caps(const uint8_t *cap0_be4, const uint8_t *cap1_be4,
 			struct dxs_mbx_caps *out);
+size_t dxs_mbx_event_len(const uint8_t *frame, size_t avail);
 int dxs_mbx_decode_event(const uint8_t *frame, size_t len,
 			 enum dxs_event_type *ev_out, uint8_t *code_out);
 int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
