@@ -1,0 +1,106 @@
+From: DIGISOL DG-GR6011 OpenWrt Port <openwrt@local>
+Subject: [PATCH] mips: realtek: enable 128 KiB L2 cache on RTL9603D / DG-GR6011
+
+Stock U-Boot 2011.12.NA leaves CP0 Config2 bit 12 (L2_BYPASS) set
+(Config2=0x80001307). Follow the exact stock Linux 4.4 sequence
+(0x800114e0..0x80011554): writeback-invalidate the 32 KiB L1 D-cache,
+jump to KSEG1 (uncached), clear L2_BYPASS, zero STagLo/TagLo, issue
+Index_Store_Tag_{I,SD} over 128 KiB in 32-byte steps, sync, and return
+via jr.hb so Linux 6.18 sc-mips.c detects and enables the 128 KiB L2 cache.
+
+--- a/arch/mips/generic/board-realtek.c
++++ b/arch/mips/generic/board-realtek.c
+@@ -10,6 +10,7 @@
+ 
+ #include <asm/fw/fw.h>
+ #include <asm/machine.h>
++#include <asm/mipsregs.h>
+ 
+ #include <mach-rtl-otto.h>
+ 
+@@ -73,6 +74,76 @@ static void __init rtl931x_apply_early_q
+ 	sw_w32_mask(0x0, BIT(8), RTL931X_MAC_L2_GLOBAL_CTRL2);
+ }
+ 
++static void __init rtl9603d_enable_l2_cache(void)
++{
++	unsigned long tmp0, tmp1, tmp2;
++	u32 before, after;
++
++	before = read_c0_config2();
++	if (!(before & BIT(12)))
++		return;
++
++	__asm__ __volatile__(
++		".set push\n\t"
++		".set noreorder\n\t"
++		".set mips32r2\n\t"
++		/* 1. Writeback-invalidate 32 KiB L1 D-cache (32 B lines) */
++		"lui	%0, 0x8000\n\t"
++		"addiu	%1, %0, 0x7fe0\n\t"
++		"1:\n\t"
++		"cache	0x01, 0(%0)\n\t"
++		"bne	%0, %1, 1b\n\t"
++		"addiu	%0, %0, 0x20\n\t"
++		"sync\n\t"
++		/* 2. Jump to KSEG1 uncached alias */
++		"la	%0, 2f\n\t"
++		"lui	%1, 0x2000\n\t"
++		"or	%0, %0, %1\n\t"
++		"jr	%0\n\t"
++		"nop\n\t"
++		/* 3. Clear CP0 Config2 bit 12 (L2_BYPASS) uncached */
++		"2:\n\t"
++		"mfc0	%0, $16, 2\n\t"
++		"lui	%1, 0xffff\n\t"
++		"ori	%1, %1, 0xefff\n\t"
++		"and	%0, %0, %1\n\t"
++		"mtc0	%0, $16, 2\n\t"
++		"ehb\n\t"
++		/* 4. Zero STagLo/TagLo and init I + SD tags over 128 KiB */
++		"mtc0	$zero, $28, 4\n\t"
++		"mtc0	$zero, $28, 0\n\t"
++		"ehb\n\t"
++		"lui	%0, 0x8000\n\t"
++		"lui	%1, 0x8002\n\t"
++		"addiu	%1, %1, -0x20\n\t"
++		"3:\n\t"
++		"cache	0x08, 0(%0)\n\t"
++		"cache	0x0b, 0(%0)\n\t"
++		"bne	%0, %1, 3b\n\t"
++		"addiu	%0, %0, 0x20\n\t"
++		"sync\n\t"
++		/* 5. Return to cached KSEG0 with hazard barrier */
++		"la	%2, 4f\n\t"
++		"jr.hb	%2\n\t"
++		"nop\n\t"
++		"4:\n\t"
++		".set pop\n\t"
++		: "=&r"(tmp0), "=&r"(tmp1), "=&r"(tmp2)
++		:
++		: "memory"
++	);
++
++	after = read_c0_config2();
++	pr_info("rtl9603d: L2 cache enabled (Config2 %08x -> %08x)\n",
++		before, after);
++}
++
++static void __init rtl960x_apply_early_quirks(const void *fdt)
++{
++	if (fdt_node_offset_by_compatible(fdt, -1, "digisol,dg-gr6011") >= 0)
++		rtl9603d_enable_l2_cache();
++}
++
+ static void __init rtl838x_apply_early_quirks(const void *fdt)
+ {
+ 	/*
+@@ -416,7 +487,8 @@ static const struct realtek_soc_data rtl
+ 	.model_info_reg = RTL96XX_MODEL_NAME_INFO,
+ 	.family = RTL9607_FAMILY_ID,
+ 	.cpu_port = RTL9607_CPU_PORT,
+ 	.read_details = rtl96xx_read_details,
++	.apply_quirks = rtl960x_apply_early_quirks,
+ 	.get_memory = realtek_get_system_memory,
+ 	.prepare_highmem = rtl930x_prepare_highmem,
+ };

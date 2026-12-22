@@ -24,7 +24,7 @@
 	model = "DIGISOL DG-GR6011";
 
 	chosen {
-		bootargs = "earlycon nosmp";
+		bootargs = "earlycon";
 		stdout-path = "serial0:115200n8";
 	};
 
