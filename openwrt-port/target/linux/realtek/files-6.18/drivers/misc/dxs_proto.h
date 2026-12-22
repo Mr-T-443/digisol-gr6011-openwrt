@@ -100,7 +100,11 @@
 
 /* Stock dxs_bbd_BlockHandler (0x805e23cc) TLV block tags. */
 #define DXS_BBD_TAG_END_MARKER		0x5555U
+#define DXS_BBD_HDR_FMT_LEN		4U	/* 4 B header between !bbdDXS! and TLV[0] */
+#define DXS_BBD_TLV_HDR_LEN		8U	/* be16 tag, be16 w1, be32 payload_len */
 #define DXS_BBD_TAG_END_MARKER2		0x3333U
+#define DXS_BBD_TAG_COEFF		0x1001U
+#define DXS_BBD_TAG_COEFF_EXT		0x1020U
 #define DXS_BBD_TAG_VER			0x1002U
 #define DXS_BBD_TAG_MAGIC		0x1003U
 #define DXS_BBD_TAG_BASIC_CFG		0x1005U
@@ -207,7 +211,8 @@ struct dxs_fw_info {
 
 struct dxs_bbd_tlv {
 	uint16_t tag;
-	uint16_t len;		/* payload bytes */
+	uint16_t w1;
+	uint32_t len;		/* payload bytes */
 	size_t val_offset;	/* offset from start of BBD buffer */
 };
 
@@ -309,6 +314,13 @@ int dxs_parse_fw_header(const uint8_t *buf, size_t len,
 int dxs_select_fw_section(const struct dxs_fw_info *info, size_t total_len,
 			  uint8_t boot_mode, bool ext_flag,
 			  size_t *off_out, size_t *len_out);
+int dxs_bbd_coeff_next(const uint8_t *payload, size_t plen, bool is_ext,
+		       uint16_t *hw_cursor, uint8_t out[DXS_MBX_MAX_FRAME],
+		       size_t *out_len);
+int dxs_bbd_build_1003(const uint8_t *p, size_t plen, uint8_t out[24]);
+int dxs_bbd_build_1005(const uint8_t *p, size_t plen, uint8_t out[24]);
+int dxs_bbd_build_1008(const uint8_t *p, size_t plen, uint8_t out[12]);
+int dxs_bbd_build_1009(const uint8_t *p, size_t plen, uint8_t out[12]);
 int dxs_bbd_iter_next(const uint8_t *buf, size_t len, size_t cursor,
 		      struct dxs_bbd_tlv *out, size_t *next_cursor);
 int dxs_build_pcm_ch_frame(uint8_t ch, bool enable, uint8_t out[8]);

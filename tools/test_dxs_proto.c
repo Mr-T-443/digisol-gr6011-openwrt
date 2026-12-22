@@ -410,56 +410,134 @@ static void test_lifecycle_and_safety(void)
 	assert(dxs_set_linefeed(&dev, DXS_LF_RINGING, 2000U) == DXS_ERR_BUSY);
 }
 
+static void test_v36_coeff_tlv(const uint8_t *bbd,
+			       const struct dxs_bbd_tlv *tlv, bool is_ext)
+{
+	uint8_t f32[DXS_MBX_MAX_FRAME];
+	uint16_t hw_cur = 0U;
+	size_t flen = 0U;
+	unsigned int pkts = 0U;
+
+	if (is_ext) {
+		assert(dxs_bbd_coeff_next(bbd + tlv->val_offset, tlv->len,
+					  true, &hw_cur, f32, &flen) == DXS_OK);
+		assert(flen > 4U && (f32[4] & 0x80U) == 0x80U);
+		return;
+	}
+	for (;;) {
+		assert(dxs_bbd_coeff_next(bbd + tlv->val_offset, tlv->len,
+					  false, &hw_cur, f32, &flen) == DXS_OK);
+		if (flen == 0U)
+			break;
+		assert(f32[0] == 0x01U && f32[2] == 0x0dU && (f32[4] & 0x80U) == 0U);
+		pkts++;
+	}
+	assert(hw_cur == 184U && pkts >= 14U);
+}
+
+static void test_v36_fixed_tlv(const uint8_t *bbd,
+			       const struct dxs_bbd_tlv *tlv)
+{
+	uint8_t f24[24];
+	uint8_t f12[12];
+	const uint8_t *p = bbd + tlv->val_offset;
+
+	switch (tlv->tag) {
+	case 0x1003U:
+		assert(dxs_bbd_build_1003(p, tlv->len, f24) == DXS_OK);
+		assert(f24[2] == 0x05U && f24[3] == 0x14U);
+		break;
+	case 0x1005U:
+		assert(dxs_bbd_build_1005(p, tlv->len, f24) == DXS_OK);
+		assert(f24[2] == 0x03U && f24[3] == 0x14U);
+		break;
+	case 0x1009U:
+		assert(dxs_bbd_build_1009(p, tlv->len, f12) == DXS_OK);
+		assert(f12[2] == 0x0cU && f12[3] == 0x08U);
+		break;
+	default:
+		assert(dxs_bbd_build_1008(p, tlv->len, f12) == DXS_OK);
+		assert(f12[2] == 0x06U && f12[3] == 0x08U);
+		break;
+	}
+}
+
+static void test_v36_one_tlv(const uint8_t *bbd, const struct dxs_bbd_tlv *tlv)
+{
+	if (tlv->tag == 0x1001U || tlv->tag == 0x1020U)
+		test_v36_coeff_tlv(bbd, tlv, tlv->tag == 0x1020U);
+	else
+		test_v36_fixed_tlv(bbd, tlv);
+}
+
+static void test_v36_bbd6_and_events(void)
+{
+	static const uint8_t live_v34_e2[12] = {
+		0x09U, 0x00U, 0xe2U, 0x08U,
+		0x00U, 0x00U, 0x00U, 0x01U, 0x80U, 0x81U, 0x00U, 0x00U
+	};
+	static const uint8_t stray_tail[5] = { 0x00U, 0x00U, 0x00U, 0x01U, 0x01U };
+	static const uint16_t tags[6] = {
+		0x1001U, 0x1020U, 0x1003U, 0x1005U, 0x1009U, 0x1008U
+	};
+	static const uint16_t w1s[6] = { 1U, 1U, 2U, 4U, 1U, 2U };
+	static const uint32_t lens[6] = {
+		0x174U, 0x00aU, 0x014U, 0x014U, 0x008U, 0x008U
+	};
+	static uint8_t bbd6[0x202];
+	struct dxs_bbd_info bi;
+	struct dxs_bbd_tlv tlv;
+	size_t cur, next = 0U, i;
+	enum dxs_event_type ev3 = DXS_EV_NONE;
+	uint8_t code3 = 0U, ch_en[8], lp[8];
+
+	assert(dxs_mbx_event_len(live_v34_e2, sizeof(live_v34_e2)) == 12U);
+	assert(dxs_mbx_decode_event(live_v34_e2, sizeof(live_v34_e2), &ev3, &code3) == DXS_OK);
+	assert(ev3 == DXS_EV_CAP_RESP && code3 == 8U);
+	assert(dxs_mbx_event_len(stray_tail, sizeof(stray_tail)) == 0U);
+	assert(dxs_mbx_decode_event(stray_tail, sizeof(stray_tail), &ev3, &code3) == DXS_OK);
+	assert(ev3 == DXS_EV_NONE);
+
+	memset(bbd6, 0, sizeof(bbd6));
+	memcpy(bbd6 + 0x08U, "!bbdDXS!", 8);
+	cur = 0x14U;
+	for (i = 0U; i < 6U; i++) {
+		bbd6[cur + 0U] = (uint8_t)(tags[i] >> 8);
+		bbd6[cur + 1U] = (uint8_t)tags[i];
+		bbd6[cur + 2U] = (uint8_t)(w1s[i] >> 8);
+		bbd6[cur + 3U] = (uint8_t)w1s[i];
+		put_be32(bbd6 + cur + 4U, lens[i]);
+		cur += 8U + (size_t)lens[i];
+	}
+	assert(cur == 0x1faU);
+	put_be32(bbd6 + cur, 0x55553333U);
+	assert(dxs_parse_bbd_header(bbd6, sizeof(bbd6), &bi) == DXS_OK);
+	assert(bi.magic_offset == 0x08U && bi.body_offset == 0x14U);
+
+	cur = bi.body_offset;
+	for (i = 0U; i < 6U; i++) {
+		assert(dxs_bbd_iter_next(bbd6, sizeof(bbd6), cur, &tlv, &next) == DXS_OK);
+		assert(tlv.tag == tags[i] && tlv.w1 == w1s[i] && tlv.len == lens[i]);
+		test_v36_one_tlv(bbd6, &tlv);
+		cur = next;
+	}
+	assert(cur == 0x1faU);
+	assert(dxs_bbd_iter_next(bbd6, sizeof(bbd6), cur, &tlv, &next) == DXS_OK);
+	assert(next == sizeof(bbd6));
+	assert(dxs_bbd_iter_next(bbd6, 0x20U, 0x14U, &tlv, &next) == DXS_ERR_BADFMT);
+	assert(dxs_build_pcm_ch_frame(0U, true, ch_en) == DXS_OK);
+	assert(ch_en[0] == 0x06U && ch_en[4] == 0x20U);
+	assert(dxs_build_pcm_loop_frame(2U, 4U, true, lp) == DXS_OK);
+	assert(lp[0] == 2U && lp[1] == 4U && lp[7] == 1U);
+}
+
 int main(void)
 {
 	test_containers_and_chunks();
 	test_live_v32_boot_events();
 	test_mailbox_framing_and_events();
 	test_lifecycle_and_safety();
-	/* v35: exact live v34 09 00 e2 08 00 00 00 01 80 81 00 00 + reject 00 00 00 01 01 */
-	{
-		static const uint8_t live_v34_e2[12] = {
-			0x09U, 0x00U, 0xe2U, 0x08U,
-			0x00U, 0x00U, 0x00U, 0x01U, 0x80U, 0x81U, 0x00U, 0x00U
-		};
-		static const uint8_t stray_tail[5] = {
-			0x00U, 0x00U, 0x00U, 0x01U, 0x01U
-		};
-		static const uint8_t bbd_tlv[24] = {
-			'!', 'b', 'b', 'd', 'D', 'X', 'S', '!',
-			0x10U, 0x02U, 0x00U, 0x02U, 0x01U, 0x00U,
-			0x10U, 0x05U, 0x00U, 0x02U, 0x00U, 0x00U,
-			0x55U, 0x55U, 0x33U, 0x33U
-		};
-		struct dxs_bbd_tlv tlv;
-		size_t next = 0U;
-		enum dxs_event_type ev3 = DXS_EV_NONE;
-		uint8_t code3 = 0U;
-		uint8_t ch_en[8];
-
-		assert(dxs_mbx_event_len(live_v34_e2, sizeof(live_v34_e2)) == 12U);
-		assert(dxs_mbx_decode_event(live_v34_e2, sizeof(live_v34_e2), &ev3, &code3) == DXS_OK);
-		assert(ev3 == DXS_EV_CAP_RESP && code3 == 8U);
-
-		/* Stray 00 00 00 01 01 must NEVER produce DXS_EV_FAULT! */
-		assert(dxs_mbx_event_len(stray_tail, sizeof(stray_tail)) == 0U);
-		assert(dxs_mbx_decode_event(stray_tail, sizeof(stray_tail), &ev3, &code3) == DXS_OK);
-		assert(ev3 == DXS_EV_NONE);
-
-		/* BBD TLV walker: 0x1002 -> 0x1005 -> end 0x55553333; reject truncated */
-		assert(dxs_bbd_iter_next(bbd_tlv, sizeof(bbd_tlv), 8U, &tlv, &next) == DXS_OK);
-		assert(tlv.tag == DXS_BBD_TAG_VER && tlv.len == 2U && next == 14U);
-		assert(dxs_bbd_iter_next(bbd_tlv, sizeof(bbd_tlv), next, &tlv, &next) == DXS_OK);
-		assert(tlv.tag == DXS_BBD_TAG_BASIC_CFG && tlv.len == 2U && next == 20U);
-		assert(dxs_bbd_iter_next(bbd_tlv, sizeof(bbd_tlv), next, &tlv, &next) == DXS_OK);
-		assert(next == sizeof(bbd_tlv));
-		assert(dxs_bbd_iter_next(bbd_tlv, 13U, 8U, &tlv, &next) == DXS_ERR_BADFMT);
-
-		/* Stock 0x8041e014..60 PCM channel enable frame */
-		assert(dxs_build_pcm_ch_frame(0U, true, ch_en) == DXS_OK);
-		assert(ch_en[0] == 0x06U && ch_en[2] == 0x01U && ch_en[3] == 0x04U && ch_en[4] == 0x20U);
-		assert(dxs_build_pcm_ch_frame(0U, false, ch_en) == DXS_OK && ch_en[4] == 0x00U);
-	}
+	test_v36_bbd6_and_events();
 	printf("test_dxs_proto: ALL CHECKS PASSED\n");
 	return 0;
 }

@@ -256,6 +256,12 @@ int main(void)
 		assert(dxs_build_pcm_ch_frame(0U, true, ch_en) == DXS_OK);
 		assert(dxs_build_pcm_loop_frame(0U, 0U, true, lp) == DXS_OK);
 		assert(ch_en[0] == 0x06U && ch_en[4] == 0x20U && lp[2] == 0x04U && lp[7] == 0x01U);
+		{
+			static const uint8_t z8[8] = { 0 };
+			uint8_t b8[12];
+			assert(dxs_bbd_build_1008(z8, 8U, b8) == DXS_OK && b8[2] == 0x06U);
+			assert(dxs_bbd_build_1009(z8, 8U, b8) == DXS_OK && b8[2] == 0x0cU);
+		}
 	}
 	printf("PASS: test_rtl9603d_dxs_spi (v33: reg20 DL=3/RUN=0, reg06=84, reg08/0a, boot/SDD events)\n");
 	return 0;
