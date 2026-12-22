@@ -1,6 +1,6 @@
 # Phase 3 FXS / VoIP Hardware Map (`RTL9603CVD` PCM + MaxLinear `DUSLIC XS`)
 
-Clean-room analysis on branch `feat/phase3-fxs-pcm` (Round 1 `f517e9c`, updated in Round 2 with all three hardware blockers resolved) for the **DIGISOL DG-GR6011** ONU (`RTL9601D` / `RTL9603CVD`, chip id `0x96032000`, `MIPS32 BE mips_24kc_musl`, OpenWrt `Linux 6.18.68`, `64 MiB` DDR2 SiP).
+Clean-room analysis on branch `feat/phase3-fxs-pcm` (Round 1 `f517e9c`, Round 2 `1bd41a6` blockers resolved, Round 3 Kconfig/DTS draft + runbook) for the **DIGISOL DG-GR6011** ONU (`RTL9601D` / `RTL9603CVD`, chip id `0x96032000`, `MIPS32 BE mips_24kc_musl`, OpenWrt `Linux 6.18.68`, `64 MiB` DDR2 SiP).
 
 > **Safety & Legal Boundary:** No vendor binary is committed to this repository. `fw_dxs-2.1.3.bin` (`20,168 B`, SHA-256 `779afa0255e079319ccb264acba714816505c7bcda60c73b967b0c2259dae824`) and `IBB12_R600.BIN` (`514 B`, SHA-256 `4069017d3ae0c516fc593598d73b98ee7ce71822535223be2d4a4cb5d066b63b`) must be extracted by the end user from their own stock firmware backup into `/lib/firmware/dxs/` and loaded at runtime via `request_firmware()`.
 >
@@ -82,7 +82,7 @@ The controller is organized as **four 4-channel banks** (16 PCM channels total: 
 | Bank / Pin | Global GPIO | DG-GR6011 / Template Usage | Conflict with `gpio0-5`? |
 |---|---|---|---|
 | `gpio0-0, 1` | `0, 1` | `i2c_mst1` (`GN25L95` BOSA) candidate | No |
-| `gpio0-2, 4` | `2, 4` | `insert_europa.sh` (`TXDIS_PIN=2`, `INTR_PIN`/`TXPWR_PIN=4`) | No |
+| `gpio0-2, 4` | `2, 4` | **`gpio0-2` live-owned by `&pon` (`tx-disable-gpios`, HIGH = laser OFF, `v24`/`84f36cc`)**; `gpio0-4` unused Europa candidate | No (never repurpose `gpio0-2`) |
 | **`gpio0-5`** | **`5`** | **Stock `aipc_module_voip_slic_reset` (`SLIC_init_dxs`)** — free in stock `dtb.dts` & active OpenWrt DTS | **Free (target reset pin)** |
 | `gpio0-10, 12, 21` | `10, 12, 21` | `pled4` (PON cand.), `pled5` (`LAN` `LED_TYPE_UTP3`), `pled14` (LOS cand.) | No |
 | `gpio1-2, 3, 5, 7, 8` | `34, 35, 37, 39, 40` | `btn,wifi`, `green:power` (`35`!), `btn,reset` (`37`, distinct bank), `green:internet`/`pcie1_rst`, `pcie0_rst` | No |
@@ -174,34 +174,32 @@ Skeleton driver location (strictly **read-only at probe and remove** — zero MM
   - `regs`: boot snapshot + live readback of all 57 registers (`0x00..0xe0`).
   - `status`: read-only `IO_MODE_EN` (`0x23014`, showing `BIT(12)`, `BIT(14)`, `BIT(13)`, `BIT(16)`, `BIT(17)`) and read-only `SDS_CFG` (`0x000200`, decoding `CFG_SDS_MODE` `0x1f`/`0x04`/`0x08`/`0x0c` so any future conflict with PON is immediately visible without touching the register).
 
-### Future `drivers/misc/Kconfig` & `Makefile` Stub (do NOT enable until Phase 3 bench test)
-```kconfig
-config REALTEK_RTL9603D_PCM
-	tristate "Realtek RTL9603CVD PCM controller (Phase 3 FXS)"
-	depends on (MACH_REALTEK_RTL || COMPILE_TEST) && OF && HAS_IOMEM
-	select MFD_SYSCON
-	help
-	  Clean-room skeleton driver for the Realtek RTL9603CVD/RTL9601D-VD
-	  PCM controller (0x18008000..0x180080e0, GISR 17). Read-only at probe
-	  until live-board IO_MODE_EN and DUSLIC XS wiring are verified.
-```
-```makefile
-obj-$(CONFIG_REALTEK_RTL9603D_PCM)	+= rtl9603d_pcm.o
-```
+### Standalone Build Hook Patch (`openwrt-port/phase3-fxs.patch`)
+- Provided as standalone patch **`openwrt-port/phase3-fxs.patch`** (do NOT edit `openwrt-port/phase1.patch`).
+- Adds `CONFIG_REALTEK_RTL9603D_PCM` (`tristate`, **`default n`**, `depends on (MACH_REALTEK_RTL || COMPILE_TEST) && OF && HAS_IOMEM`, `select MFD_SYSCON`) to `drivers/misc/Kconfig` and `obj-$(CONFIG_REALTEK_RTL9603D_PCM) += rtl9603d_pcm.o` to `drivers/misc/Makefile`.
+- Drop into `target/linux/realtek/patches-6.18/834-misc-add-rtl9603d-pcm.patch` when activating Phase 3, and add `# CONFIG_REALTEK_RTL9603D_PCM is not set` to `target/linux/realtek/rtl960x/config-6.18` (kernel symbols belong in `config-6.18`, NOT `gr6011-squashfs.config`; default builds remain untouched).
+- Note on `IO_GPIO_EN` (`v24`/`84f36cc`): `RTL9603CVD` places `IO_GPIO_EN` at switch offset **`0x1b00003c`** (not `0x38`), so `realtek,rtl9603d-pinctrl` is required before using `gpio0-5` as a Linux GPIO.
 
 ### Future DTS Stub Snippet (do NOT edit active `rtl9607_digisol_dg-gr6011.dts` yet)
 ```dts
-/* Phase 3 stub — keep status = "disabled" until live read-only audit passes. */
+/*
+ * Phase 3 stub (place at root level next to pon@1b700000).
+ * Keep status = "disabled" until Stage 0 read-only audit passes, and leave
+ * reset-gpios commented out until PCB continuity confirms IC3 RST# -> gpio0-5.
+ * Never use gpio1-3 (global 35 = green:power) or gpio0-2 (TX_DISABLE).
+ */
 pcm0: pcm@18008000 {
 	compatible = "realtek,rtl9603d-pcm";
 	reg = <0x18008000 0x100>;
 	interrupt-parent = <&intc>;
 	interrupts = <17>;
 	realtek,switch = <&switch0>;
+	/* reset-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>; */
 	status = "disabled";
 };
 ```
-*(Do not add `reset-gpios` until live `/sys/kernel/debug/gpio` + PCB continuity confirms `gpio0-5`; never use `gpio1-3` / global `35`!)*
+
+> **Copy-paste bring-up runbook:** See [`09-phase3-dxs-bringup-plan.md`](09-phase3-dxs-bringup-plan.md) for Stage 0 -> Stage 7 commands, local firmware extraction, safety limits, and `baresip` SIP call verification.
 
 ---
 
