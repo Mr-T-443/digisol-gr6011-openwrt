@@ -16,9 +16,13 @@
 #ifndef _RTL9603D_DXS_PROTO_H
 #define _RTL9603D_DXS_PROTO_H
 
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#endif
 
 /* Realtek RTL9603CVD dedicated VoIP SPI master register offsets (0x18009000). */
 #define RTL9603D_VOIP_SPI_BASE		0x18009000U
@@ -38,6 +42,63 @@
 #define RTL9603D_VOIP_SPITCR_INIT	0x00201823U
 #define RTL9603D_VOIP_SPITCALR_INIT	0x04040000U
 
+/* Direct DUSLIC XS SPI opcodes & verified register map (skip rx[0] mode 3). */
+#define DXS_SPI_CMD_READ		0xbeU
+#define DXS_SPI_CMD_WRITE		0x7eU
+#define DXS_SPI_RX_MODE3_LEN		10U
+
+#define DXS_REG_ACCESS			0x06U
+#define DXS_REG_STAT0			0x10U
+#define DXS_REG_STAT1			0x12U
+#define DXS_REG_MBX_DATA		0x14U
+#define DXS_REG_MBX_STAT		0x18U
+#define DXS_REG_INBOX_FREE		0x24U
+#define DXS_REG_SCRATCH			0x48U
+
+/* Mailbox framing (stock 0x80413cc0 / 0x80413df8 / 0x80413f34 / 0x804141d0). */
+#define DXS_MBX_HDR_LEN			4U
+#define DXS_MBX_MAX_PAYLOAD		28U
+#define DXS_MBX_MAX_FRAME		32U
+#define DXS_MBX_CHUNK_ALIGN		4U
+#define DXS_MBX_RW_READ			0x80U
+#define DXS_MBX_CMD_MASK		0x1fU
+#define DXS_MBX_CH_MASK			0x0fU
+#define DXS_MBX_MOD_MASK		0x07U
+#define DXS_MBX_ECMD_MASK		0x1fU
+
+#define DXS_MBX_CMD_EV			0x00U
+#define DXS_MBX_CMD_CH			0x01U
+#define DXS_MBX_CMD_SYS			0x06U
+
+/* Verified stock mailbox command headers (BE u32: cmd|ch|mod:ecmd|len_bytes). */
+#define DXS_MBX_HDR_CAP0_RD		0x86000204U	/* 0x80415f84: cap/ver 0 */
+#define DXS_MBX_HDR_CAP1_RD		0x86000304U	/* 0x80415f94: cap/rev 1 */
+#define DXS_MBX_HDR_CH_STATUS_RD	0x81000414U	/* 0x80417820: 20 B */
+#define DXS_MBX_HDR_INIT_WR		0x01000704U	/* 0x80415bd0: 4 B */
+#define DXS_MBX_HDR_TELEM_RD		0x8000091cU	/* 0x8041afe0: 28 B */
+
+/*
+ * Provisional v31 sub-opcodes [O: confirm exact sub-codes against live v31
+ * response or drv_tapi_dxs headers before relying on energizing linefeed].
+ */
+#define DXS_MBX_ECMD_FW_CHUNK		0x05U
+#define DXS_MBX_ECMD_BBD_CHUNK		0x06U
+#define DXS_MBX_ECMD_CAL_CTRL		0x08U
+#define DXS_MBX_ECMD_PCM_CFG		0x0aU
+#define DXS_MBX_ECMD_LF_CTRL		0x04U	/* 0x8041a7bc: cmd=0x06, len=4 */
+#define DXS_MBX_MOD_ALM			0x00U
+#define DXS_MBX_MOD_PCM			0x01U
+
+/* Event outbox header bytes (0x804143c4..0x804144bc). */
+#define DXS_EV_CLS_SYS			0x00U
+#define DXS_EV_CLS_ACK			0x02U
+#define DXS_EV_CLS_SIG			0x0bU
+#define DXS_EV_SIG_ON_HOOK		0x02U
+#define DXS_EV_SIG_OFF_HOOK		0x03U
+#define DXS_EV_SIG_FLASH		0x04U
+#define DXS_EV_SIG_DTMF			0x05U
+#define DXS_EV_SIG_FAULT		0x06U
+
 /* Firmware paths (never committed; loaded from user-extracted copy). */
 #define DXS_FW_PATCH_PATH		"dxs/fw_dxs-2.1.3.bin"
 #define DXS_FW_BBD_PATH			"dxs/IBB12_R600.BIN"
@@ -48,6 +109,7 @@
 #define DXS_CAL_TIMEOUT_MS		5000U
 #define DXS_MAX_RING_BURST_MS		10000U
 #define DXS_POLL_NO_IRQ			(-1)
+#define DXS_INBOX_MIN_BYTES		16U
 
 /* Abstract return codes (avoid errno header coupling in bare C). */
 #define DXS_OK				0
@@ -57,6 +119,7 @@
 #define DXS_ERR_BADFMT			(-74)
 #define DXS_ERR_BUSY			(-16)
 #define DXS_ERR_STATE			(-1)
+#define DXS_ERR_PERM			(-1)
 
 enum dxs_linefeed {
 	DXS_LF_DISABLED = 0,
@@ -122,10 +185,51 @@ struct dxs_pcm_cfg {
 	bool rx_falling;
 };
 
+struct dxs_mbx_hdr {
+	bool read;
+	uint8_t cmd;
+	uint8_t ch;
+	uint8_t mod;
+	uint8_t ecmd;
+	uint8_t len;		/* payload bytes, 0..DXS_MBX_MAX_PAYLOAD */
+};
+
+struct dxs_mbx_chunk {
+	size_t offset;
+	size_t len;		/* multiple of 4 (except final short tail) */
+	bool is_last;
+};
+
+struct dxs_mbx_caps {
+	uint32_t cap0;
+	uint32_t cap1;
+	uint16_t prod_id;
+	uint16_t hw_rev;
+	uint32_t fw_ver;
+};
+
+struct dxs_telemetry {
+	bool fw_downloaded;
+	bool cal_done;
+	bool fault_latched;
+	bool dcdc_ok;
+	bool dcdc_fault;
+	bool off_hook;
+	uint8_t last_dtmf;
+	uint8_t last_fault_code;
+	uint16_t inbox_free_bytes;
+	uint16_t outbox_bytes;
+	uint32_t hook_events;
+	uint32_t dtmf_events;
+	uint32_t fault_events;
+	uint32_t mbx_cap0;
+	uint32_t mbx_cap1;
+	uint32_t mbx_fw_ver;
+};
+
 /*
  * Abstract SPI & platform ops.
- * In kernel bring-up, bind transfer() to the 0x18009000 HW SPI master and
- * drv_tapi_dxs-1.0.0.0 mailbox opcodes (do not guess wire opcodes here).
+ * In kernel bring-up, bind transfer() to the 0x18009000 HW SPI master.
  */
 struct dxs_ops {
 	void *ctx;
@@ -152,6 +256,7 @@ struct dxs_dev {
 	uint32_t ring_limit_ms;
 };
 
+/* Container & lifecycle helpers. */
 int dxs_parse_fw_header(const uint8_t *buf, size_t len,
 			struct dxs_fw_info *out);
 int dxs_parse_bbd_header(const uint8_t *buf, size_t len,
@@ -165,7 +270,26 @@ int dxs_poll_cal(struct dxs_dev *dev);
 int dxs_configure_pcm(struct dxs_dev *dev, const struct dxs_pcm_cfg *cfg);
 int dxs_set_linefeed(struct dxs_dev *dev, enum dxs_linefeed lf,
 		     uint32_t ring_duration_ms);
+int dxs_recover(struct dxs_dev *dev);
 int dxs_tick(struct dxs_dev *dev, enum dxs_event_type *ev_out,
 	     uint8_t *code_out);
+
+/* Wire-level mailbox framing helpers (endian-safe BE on any host/target). */
+uint16_t dxs_mbx_inbox_free_bytes(uint16_t reg18_val);
+uint16_t dxs_mbx_outbox_bytes(uint16_t reg18_val);
+uint32_t dxs_mbx_build_hdr(const struct dxs_mbx_hdr *h);
+int dxs_mbx_pack_frame(const struct dxs_mbx_hdr *h, const uint8_t *payload,
+		       uint8_t *out, size_t out_cap, size_t *out_len);
+int dxs_mbx_chunk_next(size_t total_len, size_t cursor, size_t max_payload,
+		       struct dxs_mbx_chunk *out);
+int dxs_mbx_decode_caps(const uint8_t *cap0_be4, const uint8_t *cap1_be4,
+			struct dxs_mbx_caps *out);
+int dxs_mbx_decode_event(const uint8_t *frame, size_t len,
+			 enum dxs_event_type *ev_out, uint8_t *code_out);
+int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
+			uint8_t out[8]);
+int dxs_build_lf_frame(uint8_t ch, enum dxs_linefeed lf, bool allow_ring,
+		       uint8_t out[8]);
+int dxs_build_cal_frame(uint8_t ch, bool start, uint8_t out[8]);
 
 #endif /* _RTL9603D_DXS_PROTO_H */
