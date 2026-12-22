@@ -882,15 +882,14 @@ index 60972ae..1bb2226 100644
  		return NULL;
  
  	/* Remove tag and recalculate checksum */
-@@ -195,6 +208,13 @@ static struct sk_buff *rtl8_4ap_tag_rcv(struct sk_buff *skb,
+@@ -195,6 +208,12 @@ static struct sk_buff *rtl8_4ap_tag_rcv(struct sk_buff *skb,
  
  	dsa_strip_etype_header(skb, RTL8_4_TAG_LEN);
  
 +#if IS_ENABLED(CONFIG_PON_RTL9603D)
-+	if (port == 4 && rtl960x_pon_rx_dispatch(skb, port, stream_id, reason)) {
-+		consume_skb(skb);
++	/* dsa_switch_rcv() frees skb whenever tag_ops->rcv() returns NULL. */
++	if (port == 4 && rtl960x_pon_rx_dispatch(skb, port, stream_id, reason))
 +		return NULL;
-+	}
 +#endif
 +
  	return skb;
