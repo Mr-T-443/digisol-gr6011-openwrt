@@ -14,9 +14,11 @@
  *   recommendation that its transmission convergence layer follows.
  * @PON_TYPE_GPON: G-PON, ITU-T G.984: 2.48832 Gbit/s downstream, 1.24416 or
  *   2.48832 Gbit/s upstream.
+ * @PON_TYPE_EPON: IEEE 802.3ah 1G-EPON.
  */
 enum pon_type {
 	PON_TYPE_GPON = 1,
+	PON_TYPE_EPON = 2,
 };
 
 /**
