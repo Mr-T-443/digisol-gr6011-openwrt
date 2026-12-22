@@ -7,11 +7,17 @@
  *   rtkfxs_selftest [-d /dev/rtkfxs0] --loopback
  *   rtkfxs_selftest [-d /dev/rtkfxs0] --watch
  *   rtkfxs_selftest [-d /dev/rtkfxs0] --ring-test
+ *   rtkfxs_selftest [-d /dev/rtkfxs0] --tone <dial|busy|ringback|congestion|1khz> [--ms <100..5000>]
  *
  * Safety:
- *   - --ring-test refuses to start unless state == RTKFXS_ST_IDLE, runs at most
- *     one 1 s ON / 2 s OFF cycle (hard-capped <= 3000 ms), stops immediately on
- *     OFF_HOOK, FAULT, RING_DONE, or SIGINT/SIGTERM, and always sends enable=0.
+ *   - --ring-test refuses to start unless state == RTKFXS_ST_IDLE, prints a
+ *     high-voltage RJ11 warning banner, defaults to India/BSNL 25 Hz cadence
+ *     (400/200/400/2000 ms cycle, hard-capped <= 3000 ms single burst), stops
+ *     immediately on OFF_HOOK, FAULT, RING_DONE, or SIGINT/SIGTERM, and always
+ *     sends enable=0.
+ *   - --tone caps duration strictly to 100..5000 ms, uses exact libm-free Q14
+ *     fixed-point PCM (8 kHz S16 mono, 160 B / 10 ms frames), and exits cleanly
+ *     on SIGINT/SIGTERM with a trailing silence frame.
  *   - Zero SIP credentials, zero firmware blobs, zero device-specific IDs.
  */
 
@@ -26,6 +32,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <time.h>
@@ -38,8 +45,17 @@
 #define RTKFXS_LOOPBACK_PEAK_AMP	8192U
 #define RTKFXS_LOOPBACK_PASS_PM		995U
 #define RTKFXS_RING_TEST_MAX_MS		3000U
+#define RTKFXS_RING_IN_ON1_MS		400U
+#define RTKFXS_RING_IN_OFF1_MS		200U
+#define RTKFXS_RING_IN_ON2_MS		400U
+#define RTKFXS_RING_IN_OFF2_MS		2000U
+#define RTKFXS_TONE_MIN_MS		100U
+#define RTKFXS_TONE_DEFAULT_MS		2000U
+#define RTKFXS_TONE_MAX_MS		5000U
 #define RTKFXS_WATCH_POLL_MS		250
 #define RTKFXS_RING_POLL_SLICE_MS	100
+#define RTKFXS_SAMPLES_PER_MS		(RTKFXS_SAMPLE_RATE_HZ / 1000U)
+#define RTKFXS_Q14_SCALE		16384
 
 enum rtkfxs_cli_mode {
 	CLI_MODE_NONE = 0,
@@ -47,6 +63,42 @@ enum rtkfxs_cli_mode {
 	CLI_MODE_LOOPBACK,
 	CLI_MODE_WATCH,
 	CLI_MODE_RING_TEST,
+	CLI_MODE_TONE,
+};
+
+struct rtkfxs_tone_spec {
+	const char *name;
+	uint32_t freq_hz;
+	uint32_t on1_ms;	/* 0 = continuous */
+	uint32_t off1_ms;
+	uint32_t on2_ms;
+	uint32_t off2_ms;
+	uint16_t peak_amp;
+};
+
+static const struct rtkfxs_tone_spec g_tone_specs[] = {
+	{ "dial",       RTKFXS_IN_DIAL_TONE_HZ, 0U,   0U,   0U,   0U,    4096U },
+	{ "busy",       RTKFXS_IN_BUSY_HZ,      750U, 750U, 0U,   0U,    4096U },
+	{ "ringback",   RTKFXS_IN_RINGBACK_HZ,  400U, 200U, 400U, 2000U, 4096U },
+	{ "congestion", 400U,                   250U, 250U, 0U,   0U,    4096U },
+	{ "1khz",       1000U,                  0U,   0U,   0U,   0U,    8192U },
+};
+
+/* Exact Q14 LUTs at 8 kHz matching drivers/misc/fxs_fsm.c bit-for-bit. */
+static const int16_t g_q14_sin_400hz[20] = {
+	0, 5063, 9630, 13255, 15582, 16384, 15582, 13255, 9630, 5063,
+	0, -5063, -9630, -13255, -15582, -16384, -15582, -13255, -9630, -5063,
+};
+
+static const int16_t g_q14_sin_1000hz[8] = {
+	0, 11585, 16384, 11585, 0, -11585, -16384, -11585,
+};
+
+struct rtkfxs_cli_opts {
+	const char *dev_path;
+	enum rtkfxs_cli_mode mode;
+	const struct rtkfxs_tone_spec *tone;
+	uint32_t tone_ms;
 };
 
 struct rtkfxs_io_ops {
@@ -54,6 +106,7 @@ struct rtkfxs_io_ops {
 	int (*open_dev)(void *ctx, const char *path, int flags);
 	int (*close_dev)(void *ctx, int fd);
 	int (*ioctl_dev)(void *ctx, int fd, unsigned long req, void *arg);
+	ssize_t (*write_dev)(void *ctx, int fd, const void *buf, size_t len);
 	int (*poll_dev)(void *ctx, struct pollfd *pfd, int timeout_ms);
 	uint32_t (*now_ms)(void *ctx);
 	int (*should_stop)(void *ctx);
@@ -62,6 +115,8 @@ struct rtkfxs_io_ops {
 struct rtkfxs_ctx {
 	const struct rtkfxs_io_ops *ops;
 	const char *dev_path;
+	const struct rtkfxs_tone_spec *tone;
+	uint32_t tone_ms;
 	int fd;
 	FILE *out;
 	FILE *err;
@@ -78,12 +133,12 @@ static void fxs_on_signal(int sig)
 
 static int fxs_install_signals(void)
 {
-	struct sigaction sa;
+	static struct sigaction sa;
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fxs_on_signal;
 	sigemptyset(&sa.sa_mask);
-	sa.sa_flags = 0; /* interrupt poll() cleanly on SIGINT/SIGTERM */
+	sa.sa_flags = 0; /* interrupt poll()/write() cleanly on SIGINT/SIGTERM */
 	if (sigaction(SIGINT, &sa, NULL) != 0)
 		return -1;
 	if (sigaction(SIGTERM, &sa, NULL) != 0)
@@ -107,6 +162,12 @@ static int posix_ioctl_dev(void *ctx, int fd, unsigned long req, void *arg)
 {
 	(void)ctx;
 	return ioctl(fd, req, arg);
+}
+
+static ssize_t posix_write_dev(void *ctx, int fd, const void *buf, size_t len)
+{
+	(void)ctx;
+	return write(fd, buf, len);
 }
 
 static int posix_poll_dev(void *ctx, struct pollfd *pfd, int timeout_ms)
@@ -137,6 +198,7 @@ static const struct rtkfxs_io_ops g_posix_ops = {
 	.open_dev = posix_open_dev,
 	.close_dev = posix_close_dev,
 	.ioctl_dev = posix_ioctl_dev,
+	.write_dev = posix_write_dev,
 	.poll_dev = posix_poll_dev,
 	.now_ms = posix_now_ms,
 	.should_stop = posix_should_stop,
@@ -324,6 +386,111 @@ static int fxs_cmd_loopback(struct rtkfxs_ctx *c)
 	return pass ? 0 : 1;
 }
 
+static bool fxs_tone_active_ms(const struct rtkfxs_tone_spec *t,
+			       uint32_t elapsed_ms)
+{
+	uint32_t cycle;
+	uint32_t pos;
+
+	if (t->on1_ms == 0U)
+		return true;
+	cycle = t->on1_ms + t->off1_ms + t->on2_ms + t->off2_ms;
+	pos = elapsed_ms % cycle;
+	if (pos < t->on1_ms)
+		return true;
+	if (pos < t->on1_ms + t->off1_ms)
+		return false;
+	return t->on2_ms > 0U && pos < t->on1_ms + t->off1_ms + t->on2_ms;
+}
+
+static void fxs_selftest_gen_tone(int16_t out[RTKFXS_FRAME_SAMPLES],
+				  uint32_t start_sample,
+				  const struct rtkfxs_tone_spec *t)
+{
+	uint32_t cycle_ms = t->on1_ms + t->off1_ms + t->on2_ms + t->off2_ms;
+	uint32_t cycle_samples = cycle_ms * RTKFXS_SAMPLES_PER_MS;
+	uint32_t i;
+
+	for (i = 0U; i < RTKFXS_FRAME_SAMPLES; i++) {
+		uint32_t idx = start_sample + i;
+		bool on = (cycle_samples == 0U) ||
+			  fxs_tone_active_ms(t, (idx % cycle_samples) /
+						RTKFXS_SAMPLES_PER_MS);
+		int32_t q14;
+
+		if (!on) {
+			out[i] = 0;
+			continue;
+		}
+		q14 = (t->freq_hz == 400U) ?
+		      g_q14_sin_400hz[idx % 20U] : g_q14_sin_1000hz[idx % 8U];
+		out[i] = (int16_t)((q14 * (int32_t)t->peak_amp) /
+				   RTKFXS_Q14_SCALE);
+	}
+}
+
+static int fxs_write_frame(struct rtkfxs_ctx *c, const void *frame)
+{
+	ssize_t n = c->ops->write_dev(c->ops->ctx, c->fd, frame,
+				      RTKFXS_FRAME_BYTES);
+
+	if (n == (ssize_t)RTKFXS_FRAME_BYTES)
+		return 0;
+	if (n < 0 && errno == EINTR)
+		return 1;
+	if (n < 0)
+		fxs_report_errno(c->err, "write", c->dev_path, errno);
+	else
+		(void)fprintf(c->err,
+			      "rtkfxs_selftest: short write (%ld/%u B)\n",
+			      (long)n, RTKFXS_FRAME_BYTES);
+	return -1;
+}
+
+static bool fxs_tone_req_valid(const struct rtkfxs_ctx *c)
+{
+	return c->tone && c->tone_ms >= RTKFXS_TONE_MIN_MS &&
+	       c->tone_ms <= RTKFXS_TONE_MAX_MS;
+}
+
+static int fxs_cmd_tone(struct rtkfxs_ctx *c)
+{
+	static int16_t frame[RTKFXS_FRAME_SAMPLES];
+	uint32_t total_frames;
+	uint32_t sent = 0U;
+	uint32_t sample_pos = 0U;
+	bool aborted = false;
+
+	if (!fxs_tone_req_valid(c))
+		return 2;
+
+	total_frames = (c->tone_ms + (RTKFXS_FRAME_MS - 1U)) / RTKFXS_FRAME_MS;
+	while (sent < total_frames && !c->ops->should_stop(c->ops->ctx)) {
+		int wrc;
+
+		fxs_selftest_gen_tone(frame, sample_pos, c->tone);
+		wrc = fxs_write_frame(c, frame);
+		if (wrc > 0)
+			continue;
+		if (wrc < 0) {
+			aborted = true;
+			break;
+		}
+		sample_pos += RTKFXS_FRAME_SAMPLES;
+		sent++;
+	}
+
+	memset(frame, 0, sizeof(frame));
+	(void)c->ops->write_dev(c->ops->ctx, c->fd, frame, RTKFXS_FRAME_BYTES);
+	(void)fprintf(c->out,
+		      "tone=%s freq_hz=%u ms=%u frames=%u peak_amp=%u status=%s\n",
+		      c->tone->name, (unsigned int)c->tone->freq_hz,
+		      (unsigned int)c->tone_ms, (unsigned int)sent,
+		      (unsigned int)c->tone->peak_amp,
+		      (aborted || sent < total_frames) ? "ABORTED" : "DONE");
+	return aborted ? 1 : 0;
+}
+
 static void fxs_print_event(FILE *outf, const struct rtkfxs_event *ev)
 {
 	char dtmf_ch = (ev->code >= 0x20U && ev->code <= 0x7eU) ?
@@ -464,12 +631,20 @@ static int fxs_cmd_ring_test(struct rtkfxs_ctx *c)
 		return 1;
 	}
 
+	(void)fprintf(c->err,
+		      "WARNING: energizing RJ11 with high-voltage %u Hz AC ring "
+		      "(India cadence %u/%u/%u/%u ms, single burst capped <= %u ms, REN <= 1)\n",
+		      RTKFXS_IN_RING_FREQ_HZ, RTKFXS_RING_IN_ON1_MS,
+		      RTKFXS_RING_IN_OFF1_MS, RTKFXS_RING_IN_ON2_MS,
+		      RTKFXS_RING_IN_OFF2_MS, RTKFXS_RING_TEST_MAX_MS);
+	(void)fflush(c->err);
+
 	memset(&req, 0, sizeof(req));
 	req.enable = 1U;
 	req.duration_ms = RTKFXS_RING_TEST_MAX_MS;
 	req.freq_hz = RTKFXS_IN_RING_FREQ_HZ;
-	req.cadence_on_ms = RTKFXS_IN_RING_ON_MS;
-	req.cadence_off_ms = RTKFXS_IN_RING_OFF_MS;
+	req.cadence_on_ms = RTKFXS_RING_IN_ON1_MS;
+	req.cadence_off_ms = RTKFXS_RING_IN_OFF1_MS;
 	if (fxs_ioctl(c, "RTKFXS_IOC_SET_RING",
 		      (unsigned long)RTKFXS_IOC_SET_RING, &req) != 0)
 		return 1;
@@ -477,9 +652,12 @@ static int fxs_cmd_ring_test(struct rtkfxs_ctx *c)
 	start_ms = c->ops->now_ms(c->ops->ctx);
 	rc = fxs_ring_wait_loop(c, start_ms, &faulted);
 	fxs_ring_stop(c);
-	(void)fprintf(c->out, "ring_test=%s max_ms=%u\n",
+	(void)fprintf(c->out,
+		      "ring_test=%s freq_hz=%u cadence=%u/%u/%u/%u max_ms=%u\n",
 		      (rc == 0 && !faulted) ? "DONE" : "ABORTED",
-		      RTKFXS_RING_TEST_MAX_MS);
+		      RTKFXS_IN_RING_FREQ_HZ, RTKFXS_RING_IN_ON1_MS,
+		      RTKFXS_RING_IN_OFF1_MS, RTKFXS_RING_IN_ON2_MS,
+		      RTKFXS_RING_IN_OFF2_MS, RTKFXS_RING_TEST_MAX_MS);
 	return rc;
 }
 
@@ -488,52 +666,105 @@ static void fxs_usage(FILE *fp)
 {
 	(void)fprintf(fp,
 		      "usage: rtkfxs_selftest [-d /dev/rtkfxs0] "
-		      "<--status|--loopback|--watch|--ring-test>\n");
+		      "<--status|--loopback|--watch|--ring-test|"
+		      "--tone <dial|busy|ringback|congestion|1khz> [--ms <100..5000>]>\n");
 }
 #endif
 
-static int fxs_parse_mode_flag(const char *arg, enum rtkfxs_cli_mode *mode)
+static const struct rtkfxs_tone_spec *fxs_find_tone(const char *name)
 {
-	enum rtkfxs_cli_mode next = CLI_MODE_NONE;
+	size_t i;
 
-	if (strcmp(arg, "--status") == 0)
-		next = CLI_MODE_STATUS;
-	else if (strcmp(arg, "--loopback") == 0)
-		next = CLI_MODE_LOOPBACK;
-	else if (strcmp(arg, "--watch") == 0)
-		next = CLI_MODE_WATCH;
-	else if (strcmp(arg, "--ring-test") == 0)
-		next = CLI_MODE_RING_TEST;
-	else
-		return -1;
+	for (i = 0U; i < sizeof(g_tone_specs) / sizeof(g_tone_specs[0]); i++) {
+		if (strcmp(name, g_tone_specs[i].name) == 0)
+			return &g_tone_specs[i];
+	}
+	return NULL;
+}
 
-	if (*mode != CLI_MODE_NONE)
+static int fxs_parse_ms(const char *s, uint32_t *out)
+{
+	char *end = NULL;
+	unsigned long v;
+
+	if (!s || s[0] == '\0' || s[0] == '-')
 		return -1;
-	*mode = next;
+	errno = 0;
+	v = strtoul(s, &end, 10);
+	if (errno != 0 || !end || *end != '\0' ||
+	    v < RTKFXS_TONE_MIN_MS || v > RTKFXS_TONE_MAX_MS)
+		return -1;
+	*out = (uint32_t)v;
 	return 0;
 }
 
-static int fxs_parse_args(int argc, char **argv, const char **dev_path,
-			  enum rtkfxs_cli_mode *mode)
+static int fxs_set_mode(enum rtkfxs_cli_mode *cur, enum rtkfxs_cli_mode next)
+{
+	if (*cur != CLI_MODE_NONE)
+		return -1;
+	*cur = next;
+	return 0;
+}
+
+static int fxs_parse_mode_arg(int argc, char **argv, int *idx,
+			      struct rtkfxs_cli_opts *opts)
+{
+	const char *arg = argv[*idx];
+
+	if (strcmp(arg, "--status") == 0)
+		return fxs_set_mode(&opts->mode, CLI_MODE_STATUS);
+	if (strcmp(arg, "--loopback") == 0)
+		return fxs_set_mode(&opts->mode, CLI_MODE_LOOPBACK);
+	if (strcmp(arg, "--watch") == 0)
+		return fxs_set_mode(&opts->mode, CLI_MODE_WATCH);
+	if (strcmp(arg, "--ring-test") == 0)
+		return fxs_set_mode(&opts->mode, CLI_MODE_RING_TEST);
+	if (strcmp(arg, "--tone") == 0 && *idx + 1 < argc) {
+		opts->tone = fxs_find_tone(argv[++(*idx)]);
+		return opts->tone ?
+		       fxs_set_mode(&opts->mode, CLI_MODE_TONE) : -1;
+	}
+	return -1;
+}
+
+static int fxs_parse_opt(int argc, char **argv, int *idx,
+			 struct rtkfxs_cli_opts *opts, bool *saw_ms)
+{
+	const char *arg = argv[*idx];
+
+	if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0)
+		return 1;
+	if ((strcmp(arg, "-d") == 0 || strcmp(arg, "--device") == 0) &&
+	    *idx + 1 < argc) {
+		opts->dev_path = argv[++(*idx)];
+		return 0;
+	}
+	if (strcmp(arg, "--ms") == 0 && *idx + 1 < argc) {
+		*saw_ms = true;
+		return fxs_parse_ms(argv[++(*idx)], &opts->tone_ms);
+	}
+	return fxs_parse_mode_arg(argc, argv, idx, opts);
+}
+
+static int fxs_parse_args(int argc, char **argv, struct rtkfxs_cli_opts *opts)
 {
 	int i;
+	bool saw_ms = false;
 
-	*dev_path = RTKFXS_DEFAULT_DEV;
-	*mode = CLI_MODE_NONE;
+	opts->dev_path = RTKFXS_DEFAULT_DEV;
+	opts->mode = CLI_MODE_NONE;
+	opts->tone = NULL;
+	opts->tone_ms = RTKFXS_TONE_DEFAULT_MS;
+
 	for (i = 1; i < argc; i++) {
-		if (strcmp(argv[i], "-h") == 0 ||
-		    strcmp(argv[i], "--help") == 0)
-			return 1;
-		if ((strcmp(argv[i], "-d") == 0 ||
-		     strcmp(argv[i], "--device") == 0) &&
-		    i + 1 < argc) {
-			*dev_path = argv[++i];
-			continue;
-		}
-		if (fxs_parse_mode_flag(argv[i], mode) != 0)
-			return -1;
+		int rc = fxs_parse_opt(argc, argv, &i, opts, &saw_ms);
+
+		if (rc != 0)
+			return rc;
 	}
-	return (*mode == CLI_MODE_NONE) ? -1 : 0;
+	if (opts->mode == CLI_MODE_NONE)
+		return -1;
+	return (saw_ms && opts->mode != CLI_MODE_TONE) ? -1 : 0;
 }
 
 static int fxs_dispatch(struct rtkfxs_ctx *c, enum rtkfxs_cli_mode mode)
@@ -547,6 +778,8 @@ static int fxs_dispatch(struct rtkfxs_ctx *c, enum rtkfxs_cli_mode mode)
 		return fxs_cmd_watch(c);
 	case CLI_MODE_RING_TEST:
 		return fxs_cmd_ring_test(c);
+	case CLI_MODE_TONE:
+		return fxs_cmd_tone(c);
 	default:
 		return 2;
 	}
@@ -555,13 +788,12 @@ static int fxs_dispatch(struct rtkfxs_ctx *c, enum rtkfxs_cli_mode mode)
 #ifndef RTKFXS_SELFTEST_UNIT
 int main(int argc, char **argv)
 {
-	const char *dev_path = RTKFXS_DEFAULT_DEV;
-	enum rtkfxs_cli_mode mode = CLI_MODE_NONE;
-	struct rtkfxs_ctx ctx;
+	static struct rtkfxs_cli_opts opts;
+	static struct rtkfxs_ctx ctx;
 	int prc;
 	int rc;
 
-	prc = fxs_parse_args(argc, argv, &dev_path, &mode);
+	prc = fxs_parse_args(argc, argv, &opts);
 	if (prc > 0) {
 		fxs_usage(stdout);
 		return 0;
@@ -572,8 +804,8 @@ int main(int argc, char **argv)
 	}
 
 	g_fxs_stop = 0;
-	if ((mode == CLI_MODE_WATCH || mode == CLI_MODE_RING_TEST) &&
-	    fxs_install_signals() != 0) {
+	if ((opts.mode == CLI_MODE_WATCH || opts.mode == CLI_MODE_RING_TEST ||
+	     opts.mode == CLI_MODE_TONE) && fxs_install_signals() != 0) {
 		(void)fprintf(stderr, "rtkfxs_selftest: sigaction failed: %s\n",
 			      strerror(errno));
 		return 1;
@@ -581,14 +813,16 @@ int main(int argc, char **argv)
 
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.ops = &g_posix_ops;
-	ctx.dev_path = dev_path;
+	ctx.dev_path = opts.dev_path;
+	ctx.tone = opts.tone;
+	ctx.tone_ms = opts.tone_ms;
 	ctx.fd = -1;
 	ctx.out = stdout;
 	ctx.err = stderr;
 
 	if (fxs_open(&ctx) != 0)
 		return 1;
-	rc = fxs_dispatch(&ctx, mode);
+	rc = fxs_dispatch(&ctx, opts.mode);
 	fxs_close(&ctx);
 	return rc;
 }
