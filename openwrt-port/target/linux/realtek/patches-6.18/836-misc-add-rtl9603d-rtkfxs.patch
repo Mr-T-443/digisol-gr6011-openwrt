@@ -1,0 +1,35 @@
+From: DIGISOL DG-GR6011 OpenWrt port <openwrt@local>
+Subject: [PATCH] misc: wire up /dev/rtkfxs0 glue driver rtkfxs.o (Phase 3 v31)
+
+Hooks drivers/misc/rtl9603d_rtkfxs.c + fxs_fsm.c as composite module
+rtkfxs.o under CONFIG_REALTEK_RTL9603D_RTKFXS (default n, depends on
+REALTEK_RTL9603D_PCM && REALTEK_RTL9603D_DXS). Applies cleanly right
+after 834-misc-add-rtl9603d-pcm.patch and 835-misc-add-rtl9603d-dxs.patch.
+
+Note: dxs_proto.c stays standalone/userspace (includes <string.h>); add
+an #ifdef __KERNEL__ guard if linking dxs_proto.o in-kernel later.
+
+--- a/drivers/misc/Kconfig	2026-12-23 01:02:28.567463496 +0530
++++ b/drivers/misc/Kconfig	2026-12-23 01:02:28.606625170 +0530
+@@ -682,4 +682,13 @@
+ 	  HW SPI master (0x18009000..0x1800901c) and read-only DUSLIC XS
+ 	  (PEF32001) register identification. Zero writes at probe.
+ 
++config REALTEK_RTL9603D_RTKFXS
++	tristate "Realtek RTL9603CVD /dev/rtkfxs0 char device glue (Phase 3 v31)"
++	depends on REALTEK_RTL9603D_PCM && REALTEK_RTL9603D_DXS
++	default n
++	help
++	  Single-open /dev/rtkfxs0 misc char device binding rtl9603d_pcm,
++	  rtl9603d_dxs, and fxs_fsm with fixed-size ioctls, strict 6-level
++	  locking, 5000 ms calibration timeout, and 10000 ms ring burst cap.
++
+ endmenu
+--- a/drivers/misc/Makefile	2026-12-23 01:02:28.567637778 +0530
++++ b/drivers/misc/Makefile	2026-12-23 01:02:28.606983183 +0530
+@@ -77,3 +77,5 @@
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_REALTEK_RTL9603D_PCM)	+= rtl9603d_pcm.o
+ obj-$(CONFIG_REALTEK_RTL9603D_DXS)	+= rtl9603d_dxs.o
++rtkfxs-y				:= rtl9603d_rtkfxs.o fxs_fsm.o
++obj-$(CONFIG_REALTEK_RTL9603D_RTKFXS)	+= rtkfxs.o

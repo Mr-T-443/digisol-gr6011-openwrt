@@ -165,7 +165,7 @@ static void init_ctx(struct rtkfxs_ctx *c, struct rtkfxs_io_ops *ops,
 static void test_open_errors(FILE *sink)
 {
 	static const int errs[4] = { ENOENT, ENODEV, EBUSY, EPERM };
-	struct mock_fxs m;
+	static struct mock_fxs m;
 	struct rtkfxs_io_ops ops;
 	struct rtkfxs_ctx c;
 	size_t i;
@@ -182,7 +182,7 @@ static void test_open_errors(FILE *sink)
 
 static void test_status_and_loopback(FILE *sink)
 {
-	struct mock_fxs m;
+	static struct mock_fxs m;
 	struct rtkfxs_io_ops ops;
 	struct rtkfxs_ctx c;
 
@@ -213,7 +213,7 @@ static void test_status_and_loopback(FILE *sink)
 
 static void test_watch(FILE *sink)
 {
-	struct mock_fxs m;
+	static struct mock_fxs m;
 	struct rtkfxs_io_ops ops;
 	struct rtkfxs_ctx c;
 
@@ -238,7 +238,7 @@ static void test_watch(FILE *sink)
 
 static void test_ring_safety(FILE *sink)
 {
-	struct mock_fxs m;
+	static struct mock_fxs m;
 	struct rtkfxs_io_ops ops;
 	struct rtkfxs_ctx c;
 

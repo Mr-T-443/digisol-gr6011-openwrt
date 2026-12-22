@@ -33,6 +33,7 @@ typedef int32_t  __s32;
 	 ((unsigned int)(nr) << 0) | ((unsigned int)(size) << 16))
 #define _IOR(type, nr, sz)  _IOC(2U, (type), (nr), sizeof(sz))
 #define _IOW(type, nr, sz)  _IOC(1U, (type), (nr), sizeof(sz))
+#define _IOWR(type, nr, sz) _IOC(3U, (type), (nr), sizeof(sz))
 #endif
 #endif
 
@@ -175,6 +176,16 @@ _Static_assert(sizeof(struct rtkfxs_pcm_fmt) == 16U,
 	       "rtkfxs_pcm_fmt ABI size mismatch");
 _Static_assert(sizeof(struct rtkfxs_selftest) == 16U,
 	       "rtkfxs_selftest ABI size mismatch");
+_Static_assert(__builtin_offsetof(struct rtkfxs_status, fw_ver) == 36U,
+	       "rtkfxs_status.fw_ver offset mismatch");
+_Static_assert(__builtin_offsetof(struct rtkfxs_ring_req, reserved) == 20U,
+	       "rtkfxs_ring_req.reserved offset mismatch");
+_Static_assert(__builtin_offsetof(struct rtkfxs_event, off_hook) == 9U,
+	       "rtkfxs_event.off_hook offset mismatch");
+_Static_assert(__builtin_offsetof(struct rtkfxs_pcm_fmt, rx_byteswap) == 14U,
+	       "rtkfxs_pcm_fmt.rx_byteswap offset mismatch");
+_Static_assert(__builtin_offsetof(struct rtkfxs_selftest, energy_share_pm) == 12U,
+	       "rtkfxs_selftest.energy_share_pm offset mismatch");
 #endif
 
 #define RTKFXS_IOC_GET_STATUS	_IOR(RTKFXS_IOC_MAGIC, 0x01, struct rtkfxs_status)
@@ -182,6 +193,6 @@ _Static_assert(sizeof(struct rtkfxs_selftest) == 16U,
 #define RTKFXS_IOC_SET_RING	_IOW(RTKFXS_IOC_MAGIC, 0x03, struct rtkfxs_ring_req)
 #define RTKFXS_IOC_GET_EVENT	_IOR(RTKFXS_IOC_MAGIC, 0x04, struct rtkfxs_event)
 #define RTKFXS_IOC_SET_PCM_FMT	_IOW(RTKFXS_IOC_MAGIC, 0x05, struct rtkfxs_pcm_fmt)
-#define RTKFXS_IOC_SELF_TEST	_IOW(RTKFXS_IOC_MAGIC, 0x06, struct rtkfxs_selftest)
+#define RTKFXS_IOC_SELF_TEST	_IOWR(RTKFXS_IOC_MAGIC, 0x06, struct rtkfxs_selftest)
 
 #endif /* _UAPI_LINUX_RTKFXS_H */

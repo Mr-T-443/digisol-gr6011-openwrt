@@ -78,3 +78,30 @@ Verify:
 2. `sds_cfg_live` remains `0x0000000c` (`epon`) or `0x00000008` (`gpon`) — never `0x04`.
 3. `gpio0-2` belongs to `&pon`, `gpio1-3` to `green:power`, `gpio1-5` to `btn,reset`.
 4. `/lib/firmware/dxs/{fw_dxs-2.1.3.bin,IBB12_R600.BIN}` show `OK` SHA-256 (stored locally, never committed).
+
+---
+
+## 5. Minimal `baresip` OpenWrt Package Snippet & `rtkfxs_selftest` (`v31`)
+
+`RTKFXS_IOC_SELF_TEST` now uses `_IOWR` (`sizeof == 16` unchanged, updated in `include/uapi/linux/rtkfxs.h`). Keep `baresip` stripped to audio/SIP essentials for the `64 MiB` DDR2 RAM budget (`~1.5–2.5 MiB` RSS; no video, ALSA, TLS, or SRTP):
+
+```sh
+# In pinned OpenWrt build tree:
+./scripts/feeds update packages
+./scripts/feeds install baresip
+
+# Add to openwrt-port/config/gr6011-squashfs.config:
+#   CONFIG_PACKAGE_rtkfxs-selftest=y
+#   CONFIG_PACKAGE_baresip=y
+#   CONFIG_PACKAGE_baresip-mod-g711=y
+#   CONFIG_PACKAGE_baresip-mod-account=y
+#   CONFIG_PACKAGE_baresip-mod-menu=y
+#   CONFIG_PACKAGE_baresip-mod-stdio=y
+```
+
+Run bench verification before starting `baresip` (zero credentials stored in git):
+```sh
+gr6011-fxs-check
+rtkfxs_selftest --status
+rtkfxs_selftest --loopback
+```
