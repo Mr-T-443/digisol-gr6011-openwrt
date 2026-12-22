@@ -2,13 +2,15 @@
 
 > **API workers do NOT compile OpenWrt.** All compilation happens on the separate build server (`docs/BUILD-SERVER.md` + `scripts/build-local.sh`).
 
-## Round 6 — PHASE 3 `v29` (`DUSLIC XS` ID + PCM IRQ Fix) (ACTIVE)
+## Round 7 — Public Repo Privacy/Docs Overhaul + Phase 3 `v29` (ACTIVE)
 
 | Worker | Model | Prompt | Isolated Folder | Branch |
 |---|---|---|---|---|
-| **w1-pcm-fix** | **Helium** | [round6/w1-pcm-fix/PROMPT.md](round6/w1-pcm-fix/PROMPT.md) | `~/gr6011-workers/w1-pcm-fix/` | `feat/phase3-v29-pcm-fix` (fix `rx_ok=8683`/`tx_ok=0` PCM IRQ storm, NO compile) |
-| **w2-dxs-hwspi** | **Helium** | [round6/w2-dxs-hwspi/PROMPT.md](round6/w2-dxs-hwspi/PROMPT.md) | `~/gr6011-workers/w2-dxs-hwspi/` | `feat/phase3-v29-dxs-hwspi` (`0x18009000` VoIP SPI + read-only `DUSLIC XS` ID, NO compile) |
-| **w3-rtkfxs-plan** | **Helium / Neon** | [round6/w3-rtkfxs-plan/PROMPT.md](round6/w3-rtkfxs-plan/PROMPT.md) | `~/gr6011-workers/w3-rtkfxs-plan/` | `feat/phase3-v29-rtkfxs-plan` (`rtkfxs_selftest.c` + integration contract, NO compile) |
+| **w1-pcm-fix** | **Gemini-Helium** | [round6/w1-pcm-fix/PROMPT.md](round6/w1-pcm-fix/PROMPT.md) | `~/gr6011-workers/w1-pcm-fix/` | `feat/phase3-v29-pcm-fix` (fix `rx_ok=8683`/`tx_ok=0` PCM IRQ storm) |
+| **w2-dxs-hwspi** | **Gemini-Helium** | [round6/w2-dxs-hwspi/PROMPT.md](round6/w2-dxs-hwspi/PROMPT.md) | `~/gr6011-workers/w2-dxs-hwspi/` | `feat/phase3-v29-dxs-hwspi` (`0x18009000` VoIP SPI + read-only `DUSLIC XS` ID) |
+| **w3-audit-docs** | **Gemini-Helium** | [round7/w3-audit-docs/PROMPT.md](round7/w3-audit-docs/PROMPT.md) | `~/gr6011-workers/w3-audit-docs/` | `chore/public-repo-scrub-and-docs` (full privacy/history audit, generic docs, optimization backlog) |
+
+## Round 6 — PHASE 3 `v29` (`DUSLIC XS` ID + PCM IRQ Fix) (SUPERSEDED BY ROUND 7 TABLE ABOVE — `w1`/`w2` unchanged!)
 
 ## Round 5 — PHASE 3 FXS / `DUSLIC XS` (DONE & MERGED ON `feat/phase3-fxs-pcm`)
 
