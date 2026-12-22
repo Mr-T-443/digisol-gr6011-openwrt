@@ -2,7 +2,15 @@
 
 > **API workers do NOT compile OpenWrt.** All compilation happens on the separate build server (`docs/BUILD-SERVER.md` + `scripts/build-local.sh`).
 
-## Round 4 (ACTIVE)
+## Round 5 — PHASE 3 FXS / `DUSLIC XS` (ACTIVE)
+
+| Worker | Model | Prompt | Isolated Folder | Branch |
+|---|---|---|---|---|
+| **w1-pcm-dma** | **Helium** | [round5/w1-pcm-dma/PROMPT.md](round5/w1-pcm-dma/PROMPT.md) | `~/gr6011-workers/w1-pcm-dma/` | `feat/phase3-pcm-dma` (opt-in PCM DMA + `IO_MODE_EN` + `gpio0-5`, NO compile) |
+| **w2-dxs-spi** | **Helium** | [round5/w2-dxs-spi/PROMPT.md](round5/w2-dxs-spi/PROMPT.md) | `~/gr6011-workers/w2-dxs-spi/` | `feat/phase3-dxs-spi` (stock `DUSLIC XS` SPI/FW/IBB12 protocol + mock test, NO compile) |
+| **w3-voip-pkg** | **Helium / Neon** | [round5/w3-voip-pkg/PROMPT.md](round5/w3-voip-pkg/PROMPT.md) | `~/gr6011-workers/w3-voip-pkg/` | `feat/phase3-fxs-uapi` (`/dev/rtkfxs0` UAPI, safety FSM fuzz, `baresip` guide, NO compile) |
+
+## Round 4 (DONE & MERGED)
 
 | Worker | Model | Prompt | Isolated Folder | Branch |
 |---|---|---|---|---|
