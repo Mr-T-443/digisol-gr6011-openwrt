@@ -1,0 +1,48 @@
+#!/bin/sh
+# Read-only Phase 3 FXS / DUSLIC XS / VoIP health & safety summary for DG-GR6011.
+
+echo "=== PCM DEBUGFS ==="
+if [ -d /sys/kernel/debug/rtl9603d-pcm ]; then
+	cat /sys/kernel/debug/rtl9603d-pcm/status 2>/dev/null || echo "status unreadable"
+else
+	echo "rtl9603d-pcm debugfs not mounted/loaded"
+fi
+
+echo "=== NON-CLOBBER GUARDS (IO_MODE_EN BIT(12), SDS_CFG, I2C-0) ==="
+if [ -r /sys/kernel/debug/rtl9603d-pcm/status ]; then
+	awk -F= '/^(io_mode_en_live|i2c_mst1_bit12|slic_9603d_bit14|sds_cfg_live)=/ {print}' \
+		/sys/kernel/debug/rtl9603d-pcm/status
+fi
+if command -v i2cdetect >/dev/null 2>&1; then
+	i2cdetect -y -r 0 2>/dev/null | grep -E "50:|UU" || echo "i2c-0 scan empty"
+fi
+
+echo "=== GPIO CHECK (expect gpio0-2=pon, gpio1-3=power, gpio1-5=reset) ==="
+if [ -r /sys/kernel/debug/gpio ]; then
+	grep -iE "gpio-(2|5|35|37|514|517|547|549)|pon|power|reset|slic|fxs" /sys/kernel/debug/gpio || true
+fi
+
+echo "=== RUNTIME FIRMWARE (/lib/firmware/dxs/) ==="
+FW_DIR="/lib/firmware/dxs"
+EXP_FW="779afa0255e079319ccb264acba714816505c7bcda60c73b967b0c2259dae824"
+EXP_BBD="4069017d3ae0c516fc593598d73b98ee7ce71822535223be2d4a4cb5d066b63b"
+if [ -d "$FW_DIR" ]; then
+	for pair in "fw_dxs-2.1.3.bin:$EXP_FW" "IBB12_R600.BIN:$EXP_BBD"; do
+		fn="${pair%%:*}"
+		exp="${pair##*:}"
+		if [ -r "$FW_DIR/$fn" ]; then
+			got="$(sha256sum "$FW_DIR/$fn" | awk '{print $1}')"
+			[ "$got" = "$exp" ] && st="OK" || st="SHA_MISMATCH"
+			echo "$fn: $st ($got)"
+		else
+			echo "$fn: MISSING"
+		fi
+	done
+else
+	echo "$FW_DIR: missing (user must extract locally from stock mtd5/mtd6)"
+fi
+
+echo "=== CHAR DEV & BARESIP STATUS ==="
+ls -l /dev/rtkfxs0 2>/dev/null || echo "/dev/rtkfxs0: absent"
+pidof baresip >/dev/null 2>&1 && echo "baresip: running (pid $(pidof baresip))" || echo "baresip: stopped"
+free -m 2>/dev/null | head -n 3 || true
