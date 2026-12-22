@@ -77,6 +77,16 @@
 		status = "okay";
 	};
 
+	/* Phase 3 v29 opt-in VoIP HW SPI master + read-only DUSLIC XS probe.
+	 * Zero writes at probe; reset-gpios stays commented out until continuity check. */
+	dxs0: dxs@18009000 {
+		compatible = "realtek,rtl9603d-dxs";
+		reg = <0x18009000 0x20>;
+		realtek,switch = <&switch0>;
+		/* reset-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>; */
+		status = "okay";
+	};
+
 	aliases {
 		led-boot = &led_power;
 		led-failsafe = &led_power;

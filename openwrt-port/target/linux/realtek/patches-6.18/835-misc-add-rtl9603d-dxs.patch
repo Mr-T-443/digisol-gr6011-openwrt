@@ -1,0 +1,32 @@
+From: DIGISOL DG-GR6011 OpenWrt port <openwrt@local>
+Subject: [PATCH] misc: wire up rtl9603d_dxs read-only VoIP SPI probe (Phase 3 v29)
+
+Hooks drivers/misc/rtl9603d_dxs.c into drivers/misc/{Kconfig,Makefile} as
+a tristate option defaulting to n. Applies cleanly right after
+834-misc-add-rtl9603d-pcm.patch.
+
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -671,5 +671,15 @@
+ 	  Clean-room opt-in driver for the Realtek RTL9603CVD /
+ 	  RTL9601D-VD PCM controller (0x18008000..0x180080e0, GISR IRQ 17).
+ 	  Performs zero MMIO, regmap, GPIO, DMA, or IRQ writes at probe.
++
++config REALTEK_RTL9603D_DXS
++	tristate "Realtek RTL9603CVD VoIP HW SPI + read-only DUSLIC XS probe"
++	depends on (MACH_REALTEK_RTL || COMPILE_TEST) && OF && HAS_IOMEM
++	select MFD_SYSCON
++	default n
++	help
++	  Clean-room opt-in probe for the dedicated Realtek RTL9603CVD VoIP
++	  HW SPI master (0x18009000..0x1800901c) and read-only DUSLIC XS
++	  (PEF32001) register identification. Zero writes at probe.
+ 
+ endmenu
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -76,3 +76,4 @@
+ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_REALTEK_RTL9603D_PCM)	+= rtl9603d_pcm.o
++obj-$(CONFIG_REALTEK_RTL9603D_DXS)	+= rtl9603d_dxs.o
