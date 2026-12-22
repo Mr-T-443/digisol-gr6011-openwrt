@@ -1,0 +1,53 @@
+From: DIGISOL DG-GR6011 OpenWrt port <openwrt@local>
+Subject: [PATCH] misc: wire up rtl9603d_pcm Phase 3 driver (default n, off at probe)
+
+Hooks drivers/misc/rtl9603d_pcm.c into drivers/misc/{Kconfig,Makefile} as
+a tristate option defaulting to n so default builds remain unchanged.
+
+Phase 3 activation notes (keep disabled until Phase 2 EPON is complete):
+  - Copy this patch to:
+      target/linux/realtek/patches-6.18/834-misc-add-rtl9603d-pcm.patch
+    (Do NOT modify openwrt-port/phase1.patch.)
+  - In target/linux/realtek/rtl960x/config-6.18 (kernel config, NOT
+    gr6011-squashfs.config):
+      # CONFIG_REALTEK_RTL9603D_PCM is not set
+    Switch to CONFIG_REALTEK_RTL9603D_PCM=m for Stage 0 read-only audit.
+  - Draft DTS node (keep status = "disabled" and reset-gpios commented out
+    until live /sys/kernel/debug/gpio + PCB continuity confirms gpio0-5;
+    never use gpio1-3 / global 35 (green:power) or gpio0-2 (TX_DISABLE)):
+
+      pcm0: pcm@18008000 {
+          compatible = "realtek,rtl9603d-pcm";
+          reg = <0x18008000 0x100>;
+          interrupt-parent = <&intc>;
+          interrupts = <17>;
+          realtek,switch = <&switch0>;
+          /* reset-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>; */
+          status = "disabled";
+      };
+
+--- a/drivers/misc/Kconfig	2026-12-22 19:57:26.428538753 +0530
++++ b/drivers/misc/Kconfig	2026-12-22 19:57:26.556113785 +0530
+@@ -661,4 +661,15 @@
+ source "drivers/misc/keba/Kconfig"
+ source "drivers/misc/amd-sbi/Kconfig"
+ source "drivers/misc/rp1/Kconfig"
++
++config REALTEK_RTL9603D_PCM
++	tristate "Realtek RTL9603CVD PCM controller (Phase 3 FXS, opt-in DMA)"
++	depends on (MACH_REALTEK_RTL || COMPILE_TEST) && OF && HAS_IOMEM
++	select MFD_SYSCON
++	default n
++	help
++	  Clean-room opt-in driver for the Realtek RTL9603CVD /
++	  RTL9601D-VD PCM controller (0x18008000..0x180080e0, GISR IRQ 17).
++	  Performs zero MMIO, regmap, GPIO, DMA, or IRQ writes at probe.
++
+ endmenu
+--- a/drivers/misc/Makefile	2026-12-22 19:57:26.437663162 +0530
++++ b/drivers/misc/Makefile	2026-12-22 19:57:26.556604964 +0530
+@@ -75,3 +75,4 @@
+ obj-y				+= keba/
+ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
++obj-$(CONFIG_REALTEK_RTL9603D_PCM)	+= rtl9603d_pcm.o

@@ -65,6 +65,18 @@
 		tx-disable-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;
 	};
 
+	/* Phase 3 opt-in FXS/PCM controller (zero writes at probe; reset-gpios
+	 * stays commented out until Stage 0 confirms gpio0-5 continuity). */
+	pcm0: pcm@18008000 {
+		compatible = "realtek,rtl9603d-pcm";
+		reg = <0x18008000 0x100>;
+		interrupt-parent = <&intc>;
+		interrupts = <17>;
+		realtek,switch = <&switch0>;
+		/* reset-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>; */
+		status = "okay";
+	};
+
 	aliases {
 		led-boot = &led_power;
 		led-failsafe = &led_power;
