@@ -46,6 +46,7 @@
 #include <linux/mutex.h>
 #include <linux/pon.h>
 #include <linux/seq_file.h>
+#include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/swab.h>
 #include <linux/uaccess.h>
@@ -1200,6 +1201,132 @@ static const struct file_operations gn25l95_t2write_fops = {
  * outlive every power cycle, among them the rogue ONU controls, and exists
  * only with CONFIG_PON_GN25L95_STORE.
  */
+/*
+ * The "init_from_bin" entry initializes the GN25L95 RAM tables from a 1024-byte
+ * rtkbosa_k.bin calibration image (read-only from stock mtd3:config on cold
+ * boot).  Follows Realtek's Semtech_GN25L95_GN28L95_Initialization_From_MCU()
+ * order with two extra safety guards:
+ *   1. Refuses images where Table 2[0xc7] lacks PERSIST_OFF (0x03).
+ *   2. Writes Table 2[0xc7] FIRST before any other Table 2 byte so writes stay
+ *      in volatile RAM and never hit EEPROM, and skips the soft TX_DISABLE
+ *      toggle so the laser stays strictly OFF.
+ */
+#define GN25L95_CAL_SIZE	0x400
+#define GN25L95_BIN_A2_LO	0x100
+#define GN25L95_BIN_TBL0	0x180
+#define GN25L95_BIN_TBL2	0x200
+#define GN25L95_BIN_LUT4	0x280
+#define GN25L95_BIN_LUT5	0x300
+#define GN25L95_BIN_LUT6	0x380
+
+static ssize_t gn25l95_init_from_bin_write(struct file *file,
+					   const char __user *ubuf,
+					   size_t len, loff_t *ppos)
+{
+	struct gn25l95 *gn = file->private_data;
+	u8 *buf, val, b1, b7, c7;
+	unsigned int i;
+	int err = 0;
+
+	if (len != GN25L95_CAL_SIZE)
+		return -EINVAL;
+
+	buf = memdup_user(ubuf, len);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+
+	/* Require PERSIST_OFF (0x03) at Table 2 byte 0xc7 (offset 0x247). */
+	if ((buf[GN25L95_BIN_TBL2 + (GN25L95_TBL2_PERSIST - 0x80)] &
+	     GN25L95_TBL2_PERSIST_OFF) != GN25L95_TBL2_PERSIST_OFF) {
+		kfree(buf);
+		return -EINVAL;
+	}
+
+	guard(gn25l95)(gn);
+
+	/* Steps 1-3: LUTs 4, 5, 6 (A2h 0x80..0xff) */
+	err = gn25l95_write_changed(gn, GN25L95_A2 + GN25L95_A2_PAGE, 0x04);
+	for (i = 0; i < 0x80 && !err; i++)
+		err = gn25l95_write(gn, GN25L95_A2 + 0x80 + i,
+				    buf[GN25L95_BIN_LUT4 + i]);
+
+	if (!err)
+		err = gn25l95_write_changed(gn, GN25L95_A2 + GN25L95_A2_PAGE, 0x05);
+	for (i = 0; i < 0x80 && !err; i++)
+		err = gn25l95_write(gn, GN25L95_A2 + 0x80 + i,
+				    buf[GN25L95_BIN_LUT5 + i]);
+
+	if (!err)
+		err = gn25l95_write_changed(gn, GN25L95_A2 + GN25L95_A2_PAGE, 0x06);
+	for (i = 0; i < 0x80 && !err; i++)
+		err = gn25l95_write(gn, GN25L95_A2 + 0x80 + i,
+				    buf[GN25L95_BIN_LUT6 + i]);
+
+	/* Step 4: Table 2 — write PERSIST_OFF (0xc7) FIRST, then 0x80..0xff. */
+	if (!err)
+		err = gn25l95_write_changed(gn, GN25L95_A2 + GN25L95_A2_PAGE, 0x02);
+	if (!err)
+		err = gn25l95_write(gn, GN25L95_A2 + GN25L95_TBL2_PERSIST,
+				    buf[GN25L95_BIN_TBL2 + (GN25L95_TBL2_PERSIST - 0x80)]);
+	for (i = 0; i < 0x80 && !err; i++) {
+		if (0x80 + i == GN25L95_TBL2_PERSIST)
+			continue;
+		err = gn25l95_write(gn, GN25L95_A2 + 0x80 + i,
+				    buf[GN25L95_BIN_TBL2 + i]);
+	}
+
+	/* Step 6-7: A2-Lower alarms/warnings (0x00..0x4f) + PON_CONTROL regs. */
+	for (i = 0; i <= 0x4f && !err; i++)
+		err = gn25l95_write(gn, GN25L95_A2 + i,
+				    buf[GN25L95_BIN_A2_LO + i]);
+	if (!err)
+		err = gn25l95_write(gn, GN25L95_A2 + 0x6f, buf[GN25L95_BIN_A2_LO + 0x6f]) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0x72, buf[GN25L95_BIN_A2_LO + 0x72]) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0x78, buf[GN25L95_BIN_A2_LO + 0x78]) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0x79, buf[GN25L95_BIN_A2_LO + 0x79]);
+
+	/* Step 8: Enable alarms/warnings in Table 1 (0xf8/f9/fc/fd). */
+	if (!err)
+		err = gn25l95_write_changed(gn, GN25L95_A2 + GN25L95_A2_PAGE, 0x01) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0xf8, buf[GN25L95_BIN_TBL0 + 0x78]) ?:
+		      gn25l95_read(gn, GN25L95_A2 + 0xf9, &val) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0xf9, val | 0xc0) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0xfc, buf[GN25L95_BIN_TBL0 + 0x7c]) ?:
+		      gn25l95_read(gn, GN25L95_A2 + 0xfd, &val) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0xfd, val | 0xc0);
+
+	/* Steps 10-11 (Step 9 soft TX disable toggle intentionally skipped):
+	 * safe mode startup (0xa0=0x6a), unlock password, RTL9603C 0xbb|=1. */
+	if (!err)
+		err = gn25l95_write_changed(gn, GN25L95_A2 + GN25L95_A2_PAGE, 0x02) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0xa0, 0x6a);
+	for (i = 0; i < 4 && !err; i++)
+		err = gn25l95_write(gn, GN25L95_A2 + GN25L95_A2_PASSWORD + i, 0xff);
+	if (!err)
+		err = gn25l95_read(gn, GN25L95_A2 + 0xbb, &val) ?:
+		      gn25l95_write(gn, GN25L95_A2 + 0xbb, val | BIT(0)) ?:
+		      gn25l95_read(gn, GN25L95_A2 + 0xb1, &b1) ?:
+		      gn25l95_read(gn, GN25L95_A2 + 0xb7, &b7) ?:
+		      gn25l95_read(gn, GN25L95_A2 + GN25L95_TBL2_PERSIST, &c7);
+
+	kfree(buf);
+	if (err) {
+		dev_warn(&gn->client->dev, "init_from_bin failed: %d\n", err);
+		return err;
+	}
+	dev_info(&gn->client->dev,
+		 "initialized from 1024B calibration (T2 b1=%02x b7=%02x c7=%02x, laser untouched)\n",
+		 b1, b7, c7);
+	return len;
+}
+
+static const struct file_operations gn25l95_init_from_bin_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = gn25l95_init_from_bin_write,
+	.llseek = noop_llseek,
+};
+
 static void gn25l95_debugfs_init(struct gn25l95 *gn)
 {
 	struct dentry *dir = gn->client->debugfs;
@@ -1207,6 +1334,7 @@ static void gn25l95_debugfs_init(struct gn25l95 *gn)
 	debugfs_create_file("a2", 0400, dir, gn, &gn25l95_a2_fops);
 	debugfs_create_file("eeblocks", 0400, dir, gn, &gn25l95_eeblocks_fops);
 	debugfs_create_file("tables", 0400, dir, gn, &gn25l95_tables_fops);
+	debugfs_create_file("init_from_bin", 0200, dir, gn, &gn25l95_init_from_bin_fops);
 	if (IS_ENABLED(CONFIG_PON_GN25L95_STORE))
 		debugfs_create_file("t2write", 0200, dir, gn, &gn25l95_t2write_fops);
 }

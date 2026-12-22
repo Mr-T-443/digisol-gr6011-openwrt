@@ -1,0 +1,26 @@
+#!/bin/sh /etc/rc.common
+# Persistent DG-GR6011 tuning: pin eth0 IRQ to CPU1 and apply PON mode/MAC.
+
+START=99
+
+start() {
+	local irq pon_mode epon_mac dbg="/sys/kernel/debug/rtl9603d-pon"
+
+	# Pin eth0 GMAC IRQ to CPU1 (matches stock Linux 4.4 affinity, ~645 Mbps RX).
+	irq=$(awk -F: '/eth0$/ {gsub(/ /,"",$1); print $1; exit}' /proc/interrupts)
+	if [ -n "$irq" ] && [ -w "/proc/irq/${irq}/smp_affinity" ]; then
+		echo 2 > "/proc/irq/${irq}/smp_affinity" 2>/dev/null && \
+			logger -t gr6011-tune "pinned eth0 IRQ ${irq} to CPU1"
+	fi
+
+	# Apply saved PON mode and EPON LLID0 MAC (no MAC_KEY lock).
+	if [ -d "$dbg" ] && [ -f /etc/config/gr6011 ]; then
+		pon_mode=$(uci -q get gr6011.pon.mode || echo epon)
+		epon_mac=$(uci -q get gr6011.pon.epon_mac)
+		[ -w "$dbg/mode" ] && echo "$pon_mode" > "$dbg/mode" 2>/dev/null
+		if [ -n "$epon_mac" ] && [ -w "$dbg/epon_mac" ]; then
+			echo "$epon_mac" > "$dbg/epon_mac" 2>/dev/null && \
+				logger -t gr6011-tune "EPON LLID0 MAC set to ${epon_mac}"
+		fi
+	fi
+}

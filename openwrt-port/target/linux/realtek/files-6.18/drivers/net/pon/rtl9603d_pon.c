@@ -1,35 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Realtek RTL9603CVD / RTL9601D-VD (chip id 0x96032000) PON bring-up probe.
+ * Realtek RTL9603CVD / RTL9601D-VD (chip id 0x96032000) PON bring-up driver.
  *
- * Step 2a of the DIGISOL DG-GR6011 Phase 2 port:
- *   - Keeps the optical transmitter strictly OFF (TX_DISABLE_OPTIC asserted,
- *     BURST_OE=0, BEN_OE=0, FORCE_BEN=1/value=0).
- *   - Verifies SYSCTL_BLOCK_EN_PKTBUF before touching 0x1bf0xxxx.
- *   - Switches the PON SerDes mode to GPON (SDS_CFG 0x000200 = 0x08), triggers
- *     GPON_RESET_CTRL (0x70000c), and verifies GTC registers exit the
- *     0xca0eca0f no-response sentinel cleanly.
- *   - Reads PBO US/DS, SerDes, GPON, and EPON state into read-only debugfs.
+ * Phase 2b/2d support for DIGISOL DG-GR6011:
+ *   - Keeps the optical transmitter strictly OFF by default (TX_DISABLE_OPTIC
+ *     asserted, BURST_OE=0, FORCE_BEN=1/value=0).
+ *   - Supports switching PON SerDes mode between EPON (SDS_CFG=0x0c, default)
+ *     and GPON (SDS_CFG=0x08).
+ *   - Allows setting any unicast EPON LLID[0] MAC address directly (no stock
+ *     MAC_KEY lock) via debugfs.
+ *   - Exposes live status, EPON register dump, EPON counters, CDR reset,
+ *     and opt-in laser/reg_req controls in /sys/kernel/debug/rtl9603d-pon/.
  */
 
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/etherdevice.h>
+#include <linux/if_ether.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/mfd/syscon.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pon.h>
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
+#include <linux/uaccess.h>
 
 #include "rtl9603d-pon-regs.h"
 
+static char *pon_mode = "epon";
+module_param(pon_mode, charp, 0444);
+MODULE_PARM_DESC(pon_mode, "Initial PON mode: epon (default) or gpon");
+
 struct rtl9603d_pon {
 	struct device *dev;
+	struct mutex lock;
 	struct regmap *switch_regmap;
 	void __iomem *serdes;
 	void __iomem *gpon;
@@ -37,9 +48,12 @@ struct rtl9603d_pon {
 	void __iomem *sysctl;
 	phys_addr_t pbo_us_phys;
 	phys_addr_t pbo_ds_phys;
+	bool epon_mode;
+	bool laser_on;
 	bool pktbuf_on;
 	bool gpon_awake;
 	bool pbo_ready;
+	u8 epon_mac[ETH_ALEN];
 	u32 pre_onu_ctrl;
 	u32 pre_ds_los;
 	u32 post_onu_ctrl;
@@ -50,6 +64,147 @@ struct rtl9603d_pon {
 	struct pon_device *pondev;
 	struct dentry *dbg_dir;
 };
+
+static inline void sds_keep_laser_off(struct rtl9603d_pon *p)
+{
+	u32 v;
+
+	v = readl(p->serdes + RTL9603D_WSDS_ANA_00);
+	v |= RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC;
+	writel(v, p->serdes + RTL9603D_WSDS_ANA_00);
+
+	v = readl(p->serdes + RTL9603D_WSDS_DIG_18);
+	v &= ~(RTL9603D_WSDS_DIG_18_BURST_OE |
+	       RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE);
+	writel(v, p->serdes + RTL9603D_WSDS_DIG_18);
+
+	writel(RTL9603D_WSDS_FORCE_BEN_MODE, p->serdes + RTL9603D_WSDS_FORCE_BEN);
+	p->laser_on = false;
+}
+
+static inline void sds_enable_laser(struct rtl9603d_pon *p)
+{
+	u32 v;
+
+	writel(0, p->serdes + RTL9603D_WSDS_FORCE_BEN);
+
+	v = readl(p->serdes + RTL9603D_WSDS_DIG_18);
+	v |= RTL9603D_WSDS_DIG_18_BURST_OE |
+	     RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
+	writel(v, p->serdes + RTL9603D_WSDS_DIG_18);
+
+	v = readl(p->serdes + RTL9603D_WSDS_ANA_00);
+	v &= ~RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC;
+	writel(v, p->serdes + RTL9603D_WSDS_ANA_00);
+	p->laser_on = true;
+}
+
+static void rtl9603d_epon_llid_mac_get(struct rtl9603d_pon *p, unsigned int idx,
+				       u8 mac[ETH_ALEN], u16 *llid, bool *valid)
+{
+	u32 base = RTL9603D_EPON_LLID_ENTRY(idx);
+	u32 w0 = 0, w1 = 0, w2 = 0;
+
+	regmap_read(p->switch_regmap, base, &w0);
+	regmap_read(p->switch_regmap, base + 4, &w1);
+	regmap_read(p->switch_regmap, base + 8, &w2);
+
+	if (mac) {
+		mac[0] = (w0 >> 8) & 0xff;
+		mac[1] = w0 & 0xff;
+		mac[2] = (w1 >> 24) & 0xff;
+		mac[3] = (w1 >> 16) & 0xff;
+		mac[4] = (w1 >> 8) & 0xff;
+		mac[5] = w1 & 0xff;
+	}
+	if (llid)
+		*llid = w2 & RTL9603D_EPON_LLID_W2_LLID;
+	if (valid)
+		*valid = !!(w2 & RTL9603D_EPON_LLID_W2_VALID);
+}
+
+static int rtl9603d_epon_llid_mac_set(struct rtl9603d_pon *p, unsigned int idx,
+				      const u8 mac[ETH_ALEN])
+{
+	u32 base = RTL9603D_EPON_LLID_ENTRY(idx);
+	u32 w0 = 0, w1;
+
+	if (idx >= RTL9603D_EPON_LLIDS || !is_valid_ether_addr(mac))
+		return -EINVAL;
+
+	regmap_read(p->switch_regmap, base, &w0);
+	w0 = (w0 & ~RTL9603D_EPON_LLID_W0_MAC_HI) |
+	     ((u32)mac[0] << 8) | mac[1];
+	w1 = ((u32)mac[2] << 24) | ((u32)mac[3] << 16) |
+	     ((u32)mac[4] << 8) | mac[5];
+
+	regmap_write(p->switch_regmap, base, w0);
+	regmap_write(p->switch_regmap, base + 4, w1);
+	ether_addr_copy(p->epon_mac, mac);
+	return 0;
+}
+
+static void rtl9603d_cdr_reset(struct rtl9603d_pon *p)
+{
+	u32 v;
+
+	v = readl(p->serdes + RTL9603D_WSDS_DIG_1D);
+	writel(v & ~RTL9603D_WSDS_DIG_1D_CDR_HOLD,
+	       p->serdes + RTL9603D_WSDS_DIG_1D);
+	usleep_range(1000, 1500);
+
+	v = readl(p->serdes + RTL9603D_SDS_REG0);
+	writel(v & ~RTL9603D_SDS_REG0_EN_RX, p->serdes + RTL9603D_SDS_REG0);
+	usleep_range(10000, 12000);
+	writel(v | RTL9603D_SDS_REG0_EN_RX, p->serdes + RTL9603D_SDS_REG0);
+	usleep_range(1000, 1500);
+
+	v = readl(p->serdes + RTL9603D_WSDS_DIG_1D);
+	writel(v | RTL9603D_WSDS_DIG_1D_CDR_HOLD,
+	       p->serdes + RTL9603D_WSDS_DIG_1D);
+}
+
+static int rtl9603d_apply_mode(struct rtl9603d_pon *p, bool epon)
+{
+	u32 v;
+	int err;
+
+	/* Always drop the laser before changing SerDes mode. */
+	sds_keep_laser_off(p);
+
+	regmap_update_bits(p->switch_regmap, RTL9603D_SERDES_PON_CTRL,
+			   RTL9603D_SERDES_PON_CTRL_MODE,
+			   epon ? RTL9603D_SERDES_PON_CTRL_MODE_EPON :
+				  RTL9603D_SERDES_PON_CTRL_MODE_GPON);
+	udelay(100);
+	sds_keep_laser_off(p);
+
+	p->epon_mode = epon;
+	if (epon) {
+		p->gpon_awake = false;
+		return 0;
+	}
+
+	writel(readl(p->gpon + RTL9603D_GPON_RESET_CTRL) |
+	       RTL9603D_GPON_RESET_CTRL_TRIGGER,
+	       p->gpon + RTL9603D_GPON_RESET_CTRL);
+	writel(readl(p->gpon + RTL9603D_GPON_RESET_CTRL) &
+	       ~RTL9603D_GPON_RESET_CTRL_TRIGGER,
+	       p->gpon + RTL9603D_GPON_RESET_CTRL);
+
+	err = readl_poll_timeout(p->gpon + RTL9603D_GPON_RESET_CTRL, v,
+				 v & RTL9603D_GPON_RESET_CTRL_DONE,
+				 100, 20000);
+	if (err)
+		dev_warn(p->dev, "GPON reset did not complete (ctrl=0x%08x)\n", v);
+
+	p->gpon_rev = readl(p->gpon + RTL9603D_GPON_REVISION);
+	p->gpon_selftest = readl(p->gpon + RTL9603D_GPON_MEM_SELFTEST);
+	p->post_onu_ctrl = readl(p->gpon + RTL9603D_ONU_CTRL);
+	p->post_ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
+	p->gpon_awake = (p->post_onu_ctrl != RTL9603D_GPON_NO_RESPONSE);
+	return 0;
+}
 
 static bool rtl9603d_owns_netdev(struct pon_device *pon,
 				 const struct net_device *dev)
@@ -79,23 +234,36 @@ static int rtl9603d_dev_status(struct pon_device *pon,
 			       struct pon_dev_status *st)
 {
 	struct rtl9603d_pon *p = pon_device_get_drvdata(pon);
-	u32 onu_ctrl, ds_los;
+	u32 rx_state;
+
+	if (p->epon_mode) {
+		rx_state = readl(p->serdes + RTL9603D_SDS_EXT_REG29);
+		st->type = PON_TYPE_EPON;
+		st->onu_state = PON_ONU_STATE_O1;
+		st->onu_id = -1;
+		st->have_alarms = true;
+		st->alarms = (rx_state & RTL9603D_SDS_EXT_REG29_SIGNAL) ?
+			     0 : PON_ALARM_LOS;
+		return 0;
+	}
 
 	if (!p->gpon_awake)
 		return -ENODEV;
 
-	onu_ctrl = readl(p->gpon + RTL9603D_ONU_CTRL);
-	ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
+	{
+		u32 onu_ctrl = readl(p->gpon + RTL9603D_ONU_CTRL);
+		u32 ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
 
-	st->type = PON_TYPE_GPON;
-	st->onu_state = onu_ctrl & 0xf;
-	if (st->onu_state < PON_ONU_STATE_O1 ||
-	    st->onu_state > PON_ONU_STATE_O7)
-		st->onu_state = PON_ONU_STATE_O1;
-	st->onu_id = ((onu_ctrl >> 8) & 0xff) == 0xff ?
-		     -1 : (int)((onu_ctrl >> 8) & 0xff);
-	st->have_alarms = true;
-	st->alarms = (ds_los & BIT(8)) ? PON_ALARM_LOS : 0;
+		st->type = PON_TYPE_GPON;
+		st->onu_state = onu_ctrl & 0xf;
+		if (st->onu_state < PON_ONU_STATE_O1 ||
+		    st->onu_state > PON_ONU_STATE_O7)
+			st->onu_state = PON_ONU_STATE_O1;
+		st->onu_id = ((onu_ctrl >> 8) & 0xff) == 0xff ?
+			     -1 : (int)((onu_ctrl >> 8) & 0xff);
+		st->have_alarms = true;
+		st->alarms = (ds_los & BIT(8)) ? PON_ALARM_LOS : 0;
+	}
 	return 0;
 }
 
@@ -123,9 +291,275 @@ static int rtl9603d_pon_epon_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pon_epon);
 
+static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
+{
+	struct rtl9603d_pon *p = s->private;
+	u32 pon_ctrl = 0, fec = 0, rg1 = 0, rg2 = 0, intr = 0;
+	u32 sync_t = 0, laser_t = 0, local_t = 0, drift = 0, err2 = 0;
+	u32 disc = 0, fec_c = 0, fec_u = 0, crc8 = 0;
+	u32 reg_ack = 0, reg_req = 0, rpt = 0, gate = 0;
+	u32 ana00, dig18, fben, rx;
+	unsigned int i;
+
+	regmap_read(p->switch_regmap, RTL9603D_SERDES_PON_CTRL, &pon_ctrl);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CTRL, &fec);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_RGSTR1, &rg1);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_RGSTR2, &rg2);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_INTR, &intr);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_SYNC_TIME, &sync_t);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_LASER_TIME, &laser_t);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_LOCAL_TIME, &local_t);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_DRIFT_DBG, &drift);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_ERR2, &err2);
+
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_MPCP_RX_DISC, &disc);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_FEC_CORR, &fec_c);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_FEC_UNCORR, &fec_u);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_CRC8_ERR, &crc8);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_TX_REG_ACK, &reg_ack);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_TX_REPORT, &rpt);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_RX_GATE, &gate);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_TX_REG_REQ, &reg_req);
+
+	ana00 = readl(p->serdes + RTL9603D_WSDS_ANA_00);
+	dig18 = readl(p->serdes + RTL9603D_WSDS_DIG_18);
+	fben = readl(p->serdes + RTL9603D_WSDS_FORCE_BEN);
+	rx = readl(p->serdes + RTL9603D_SDS_EXT_REG29);
+
+	seq_printf(s, "mode %s\n", p->epon_mode ? "epon" : "gpon");
+	seq_printf(s, "sds_cfg 0x%08x (mode=0x%02lx)\n", pon_ctrl,
+		   (unsigned long)(pon_ctrl & RTL9603D_SERDES_PON_CTRL_MODE));
+	seq_printf(s, "laser %u (tx_dis_optic=%u burst_oe=%u force_ben=0x%08x)\n",
+		   p->laser_on,
+		   !!(ana00 & RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC),
+		   !!(dig18 & RTL9603D_WSDS_DIG_18_BURST_OE), fben);
+	seq_printf(s, "signal_detect %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SIGNAL));
+	seq_printf(s, "rx_sync %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SYNC_BIT));
+	seq_printf(s, "rx_sync_bit9 %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SYNC));
+	seq_printf(s, "rx_state 0x%08x\n", rx);
+
+	for (i = 0; i < RTL9603D_EPON_LLIDS; i++) {
+		u8 mac[ETH_ALEN];
+		u16 llid;
+		bool valid;
+
+		rtl9603d_epon_llid_mac_get(p, i, mac, &llid, &valid);
+		seq_printf(s, "llid %u valid %u llid 0x%04x mac %pM\n",
+			   i, valid, llid, mac);
+	}
+
+	seq_printf(s, "fec_cfg 0x%08x\n", fec);
+	seq_printf(s, "rgstr1 0x%08x rgstr2 0x%08x intr 0x%08x\n", rg1, rg2, intr);
+	seq_printf(s, "local_time 0x%08x sync_time 0x%08x laser_time 0x%08x\n",
+		   local_t, sync_t, laser_t);
+	seq_printf(s, "drift_dbg 0x%08x err2 0x%08x\n", drift, err2);
+	seq_printf(s, "cnt_032e80 disc=%u fec_corr=%u fec_uncorr=%u crc8=%u\n",
+		   disc, fec_c, fec_u, crc8);
+	seq_printf(s, "cnt_032ea8 reg_ack=%u rpt0=%u gate0=%u reg_req=%u\n",
+		   reg_ack, rpt, gate, reg_req);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rtl9603d_epon_status);
+
+static ssize_t rtl9603d_mode_read(struct file *file, char __user *ubuf,
+				  size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	const char *s = p->epon_mode ? "epon\n" : "gpon\n";
+
+	return simple_read_from_buffer(ubuf, count, ppos, s, strlen(s));
+}
+
+static ssize_t rtl9603d_mode_write(struct file *file, const char __user *ubuf,
+				   size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	char buf[16];
+	int err;
+
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	mutex_lock(&p->lock);
+	if (sysfs_streq(buf, "epon"))
+		err = rtl9603d_apply_mode(p, true);
+	else if (sysfs_streq(buf, "gpon"))
+		err = rtl9603d_apply_mode(p, false);
+	else
+		err = -EINVAL;
+	mutex_unlock(&p->lock);
+
+	return err ?: count;
+}
+
+static const struct file_operations rtl9603d_mode_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = rtl9603d_mode_read,
+	.write = rtl9603d_mode_write,
+	.llseek = default_llseek,
+};
+
+static ssize_t rtl9603d_epon_mac_read(struct file *file, char __user *ubuf,
+				      size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	u8 mac[ETH_ALEN];
+	char buf[24];
+	int len;
+
+	rtl9603d_epon_llid_mac_get(p, 0, mac, NULL, NULL);
+	len = scnprintf(buf, sizeof(buf), "%pM\n", mac);
+	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
+}
+
+static ssize_t rtl9603d_epon_mac_write(struct file *file,
+				       const char __user *ubuf,
+				       size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	char buf[32], hex[13];
+	u8 mac[ETH_ALEN];
+	size_t i, j = 0;
+	int err;
+
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	for (i = 0; buf[i] && j < 12; i++) {
+		if (buf[i] == ':' || buf[i] == '-' || buf[i] == '\n' ||
+		    buf[i] == '\r' || buf[i] == ' ')
+			continue;
+		hex[j++] = buf[i];
+	}
+	if (j != 12)
+		return -EINVAL;
+	hex[12] = '\0';
+	if (hex2bin(mac, hex, ETH_ALEN))
+		return -EINVAL;
+
+	mutex_lock(&p->lock);
+	err = rtl9603d_epon_llid_mac_set(p, 0, mac);
+	mutex_unlock(&p->lock);
+	if (!err)
+		dev_info(p->dev, "EPON LLID0 MAC set to %pM (no MAC_KEY lock)\n", mac);
+	return err ?: count;
+}
+
+static const struct file_operations rtl9603d_epon_mac_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = rtl9603d_epon_mac_read,
+	.write = rtl9603d_epon_mac_write,
+	.llseek = default_llseek,
+};
+
+static ssize_t rtl9603d_laser_read(struct file *file, char __user *ubuf,
+				   size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	const char *s = p->laser_on ? "1\n" : "0\n";
+
+	return simple_read_from_buffer(ubuf, count, ppos, s, strlen(s));
+}
+
+static ssize_t rtl9603d_laser_write(struct file *file, const char __user *ubuf,
+				    size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	char buf[16];
+
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	mutex_lock(&p->lock);
+	if (sysfs_streq(buf, "0") || sysfs_streq(buf, "off")) {
+		sds_keep_laser_off(p);
+		dev_info(p->dev, "optical laser OFF\n");
+	} else if (sysfs_streq(buf, "enable")) {
+		sds_enable_laser(p);
+		dev_warn(p->dev, "optical laser ENABLED explicitly (ensure fiber attached!)\n");
+	} else {
+		mutex_unlock(&p->lock);
+		return -EINVAL;
+	}
+	mutex_unlock(&p->lock);
+	return count;
+}
+
+static const struct file_operations rtl9603d_laser_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.read = rtl9603d_laser_read,
+	.write = rtl9603d_laser_write,
+	.llseek = default_llseek,
+};
+
+static ssize_t rtl9603d_cdr_reset_write(struct file *file,
+					const char __user *ubuf,
+					size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+
+	mutex_lock(&p->lock);
+	rtl9603d_cdr_reset(p);
+	mutex_unlock(&p->lock);
+	return count;
+}
+
+static const struct file_operations rtl9603d_cdr_reset_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = rtl9603d_cdr_reset_write,
+	.llseek = noop_llseek,
+};
+
+static ssize_t rtl9603d_reg_req_write(struct file *file,
+				      const char __user *ubuf,
+				      size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	u32 v = 0;
+
+	mutex_lock(&p->lock);
+	if (!p->epon_mode || !p->laser_on) {
+		mutex_unlock(&p->lock);
+		return -ENOLINK;
+	}
+
+	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_RGSTR1, 0x7, 0);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_RGSTR2, &v);
+	regmap_write(p->switch_regmap, RTL9603D_EPON_RGSTR2, v & ~BIT(0));
+	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_RDM_SEED,
+			   0xffff, (u32)(jiffies & 0xffff));
+	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_DEBUG1, BIT(13), 0);
+	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_DEBUG1, BIT(13), BIT(13));
+	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_REG_BAK0, BIT(1), BIT(1));
+	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_REG_BAK0, BIT(1), 0);
+	regmap_read(p->switch_regmap, RTL9603D_EPON_RGSTR2, &v);
+	regmap_write(p->switch_regmap, RTL9603D_EPON_RGSTR2, v | BIT(0));
+	mutex_unlock(&p->lock);
+	return count;
+}
+
+static const struct file_operations rtl9603d_reg_req_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = rtl9603d_reg_req_write,
+	.llseek = noop_llseek,
+};
+
 static int rtl9603d_omci_tx(struct pon_omci_port *port, struct sk_buff *skb)
 {
-	/* Laser stays strictly OFF until fiber/OLT bring-up is wired (Phase 2c). */
 	kfree_skb(skb);
 	return -ENOLINK;
 }
@@ -145,12 +579,10 @@ static int rtl9603d_pbo_init(struct rtl9603d_pon *p)
 	writel((u32)p->pbo_us_phys, p->pbo + RTL9603D_PBO_US_DRAM_BASE);
 	writel((u32)p->pbo_ds_phys, p->pbo + RTL9603D_PBO_DS_DRAM_BASE);
 
-	/* Enable GPON framing + RX_STOP_EN on US, EN on both halves. */
 	writel(0x00000003, p->pbo + RTL9603D_PBO_US_CTRL);
 	writel((readl(p->pbo + RTL9603D_PBO_DS_CTRL) & ~BIT(2)) | BIT(0),
 	       p->pbo + RTL9603D_PBO_DS_CTRL);
 
-	/* Start US/DS PBO DMA engines (burst sel0, early TX, GMII RX/TX en). */
 	writel(0x90101070, p->pbo + RTL9603D_PBO_US_DMA_CTRL);
 	writel(0x90081070, p->pbo + RTL9603D_PBO_DS_DMA_CTRL);
 
@@ -171,22 +603,6 @@ static int rtl9603d_pbo_init(struct rtl9603d_pon *p)
 	return 0;
 }
 
-static inline void sds_keep_laser_off(struct rtl9603d_pon *p)
-{
-	u32 v;
-
-	v = readl(p->serdes + RTL9603D_WSDS_ANA_00);
-	v |= RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC;
-	writel(v, p->serdes + RTL9603D_WSDS_ANA_00);
-
-	v = readl(p->serdes + RTL9603D_WSDS_DIG_18);
-	v &= ~(RTL9603D_WSDS_DIG_18_BURST_OE |
-	       RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE);
-	writel(v, p->serdes + RTL9603D_WSDS_DIG_18);
-
-	writel(RTL9603D_WSDS_FORCE_BEN_MODE, p->serdes + RTL9603D_WSDS_FORCE_BEN);
-}
-
 static int rtl9603d_pon_status_show(struct seq_file *s, void *unused)
 {
 	struct rtl9603d_pon *p = s->private;
@@ -199,6 +615,7 @@ static int rtl9603d_pon_status_show(struct seq_file *s, void *unused)
 	regmap_read(p->switch_regmap, RTL9603D_SERDES_PON_CTRL, &pon_ctrl);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_CTRL, &epon_ctrl);
 
+	seq_printf(s, "mode:              %s\n", p->epon_mode ? "epon" : "gpon");
 	seq_printf(s, "sysctl_soc_state:  0x%08x (ready=%u)\n",
 		   soc_state, !!(soc_state & RTL9603D_SYSCTL_SOC_STATE_READY));
 	seq_printf(s, "sysctl_block_en:   0x%08x (pktbuf=%u)\n",
@@ -232,55 +649,37 @@ static int rtl9603d_pon_status_show(struct seq_file *s, void *unused)
 		      RTL9603D_SDS_EXT_REG29_SIGNAL));
 
 	seq_printf(s, "gpon_awake:        %u\n", p->gpon_awake);
-	seq_printf(s, "gpon_pre:          onu_ctrl=0x%08x ds_los=0x%08x\n",
-		   p->pre_onu_ctrl, p->pre_ds_los);
-	seq_printf(s, "gpon_reset_ctrl:   0x%08x\n",
-		   readl(p->gpon + RTL9603D_GPON_RESET_CTRL));
-	seq_printf(s, "gpon_revision:     0x%08x\n",
-		   readl(p->gpon + RTL9603D_GPON_REVISION));
-	seq_printf(s, "gpon_selftest:     0x%08x\n",
-		   readl(p->gpon + RTL9603D_GPON_MEM_SELFTEST));
-	seq_printf(s, "gpon_onu_ctrl:     0x%08x\n",
-		   readl(p->gpon + RTL9603D_ONU_CTRL));
-	seq_printf(s, "gpon_ds_los:       0x%08x\n",
-		   readl(p->gpon + RTL9603D_GTC_DS_LOS));
-	seq_printf(s, "gpon_superframe:   0x%08x\n",
-		   readl(p->gpon + RTL9603D_GTC_DS_SUPERFRAME));
-	seq_printf(s, "gpon_us_ctrl:      0x%08x\n",
-		   readl(p->gpon + RTL9603D_GTC_US_CTRL));
+	if (!p->epon_mode) {
+		seq_printf(s, "gpon_pre:          onu_ctrl=0x%08x ds_los=0x%08x\n",
+			   p->pre_onu_ctrl, p->pre_ds_los);
+		seq_printf(s, "gpon_reset_ctrl:   0x%08x\n",
+			   readl(p->gpon + RTL9603D_GPON_RESET_CTRL));
+		seq_printf(s, "gpon_revision:     0x%08x\n",
+			   readl(p->gpon + RTL9603D_GPON_REVISION));
+		seq_printf(s, "gpon_selftest:     0x%08x\n",
+			   readl(p->gpon + RTL9603D_GPON_MEM_SELFTEST));
+		seq_printf(s, "gpon_onu_ctrl:     0x%08x\n",
+			   readl(p->gpon + RTL9603D_ONU_CTRL));
+		seq_printf(s, "gpon_ds_los:       0x%08x\n",
+			   readl(p->gpon + RTL9603D_GTC_DS_LOS));
+		seq_printf(s, "gpon_superframe:   0x%08x\n",
+			   readl(p->gpon + RTL9603D_GTC_DS_SUPERFRAME));
+		seq_printf(s, "gpon_us_ctrl:      0x%08x\n",
+			   readl(p->gpon + RTL9603D_GTC_US_CTRL));
+	}
 	seq_printf(s, "epon_ctrl_0x00:    0x%08x\n", epon_ctrl);
 	seq_printf(s, "pbo_reserved_mem:  us=0x%pa ds=0x%pa\n",
 		   &p->pbo_us_phys, &p->pbo_ds_phys);
 
 	if (p->pktbuf_on && p->pbo) {
-		seq_printf(s, "pbo_us_ctrl:       0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_US_CTRL));
 		seq_printf(s, "pbo_us_stat:       0x%08x (init_done=%u)\n",
 			   readl(p->pbo + RTL9603D_PBO_US_STAT),
 			   !!(readl(p->pbo + RTL9603D_PBO_US_STAT) &
 			      RTL9603D_PBO_STAT_INIT_DONE));
-		seq_printf(s, "pbo_us_dram_base:  0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_US_DRAM_BASE));
-		seq_printf(s, "pbo_us_pool_cfg:   0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_US_POOL_CFG));
-		seq_printf(s, "pbo_us_pool_used:  0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_US_POOL_USED));
-		seq_printf(s, "pbo_us_dma_ctrl:   0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_US_DMA_CTRL));
-		seq_printf(s, "pbo_ds_ctrl:       0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_DS_CTRL));
 		seq_printf(s, "pbo_ds_stat:       0x%08x (init_done=%u)\n",
 			   readl(p->pbo + RTL9603D_PBO_DS_STAT),
 			   !!(readl(p->pbo + RTL9603D_PBO_DS_STAT) &
 			      RTL9603D_PBO_STAT_INIT_DONE));
-		seq_printf(s, "pbo_ds_dram_base:  0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_DS_DRAM_BASE));
-		seq_printf(s, "pbo_ds_pool_cfg:   0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_DS_POOL_CFG));
-		seq_printf(s, "pbo_ds_pool_used:  0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_DS_POOL_USED));
-		seq_printf(s, "pbo_ds_dma_ctrl:   0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_DS_DMA_CTRL));
 	} else {
 		seq_puts(s, "pbo:               gated off (skipped safely)\n");
 	}
@@ -295,13 +694,14 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	struct device_node *np = dev->of_node;
 	struct rtl9603d_pon *p;
 	struct resource res;
-	u32 block_en, v;
-	int err;
+	bool want_epon = strcmp(pon_mode, "gpon") != 0;
+	u32 block_en;
 
 	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
 	if (!p)
 		return -ENOMEM;
 	p->dev = dev;
+	mutex_init(&p->lock);
 
 	p->switch_regmap = syscon_regmap_lookup_by_phandle(np, "realtek,switch");
 	if (IS_ERR(p->switch_regmap))
@@ -329,40 +729,15 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	if (!of_reserved_mem_region_to_resource_byname(np, "pbo-ds", &res))
 		p->pbo_ds_phys = res.start;
 
-	/* Guarantee optical transmitter remains strictly disabled. */
+	/* Guarantee optical transmitter remains strictly disabled at boot. */
 	sds_keep_laser_off(p);
 
 	block_en = readl(p->sysctl + RTL9603D_SYSCTL_BLOCK_EN);
 	p->pktbuf_on = !!(block_en & RTL9603D_SYSCTL_BLOCK_EN_PKTBUF);
-
 	p->pre_onu_ctrl = readl(p->gpon + RTL9603D_ONU_CTRL);
 	p->pre_ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
 
-	/* Switch PON SerDes to GPON mode and release GPON MAC reset. */
-	regmap_update_bits(p->switch_regmap, RTL9603D_SERDES_PON_CTRL,
-			   RTL9603D_SERDES_PON_CTRL_MODE,
-			   RTL9603D_SERDES_PON_CTRL_MODE_GPON);
-	udelay(100);
-	sds_keep_laser_off(p);
-
-	writel(readl(p->gpon + RTL9603D_GPON_RESET_CTRL) |
-	       RTL9603D_GPON_RESET_CTRL_TRIGGER,
-	       p->gpon + RTL9603D_GPON_RESET_CTRL);
-	writel(readl(p->gpon + RTL9603D_GPON_RESET_CTRL) &
-	       ~RTL9603D_GPON_RESET_CTRL_TRIGGER,
-	       p->gpon + RTL9603D_GPON_RESET_CTRL);
-
-	err = readl_poll_timeout(p->gpon + RTL9603D_GPON_RESET_CTRL, v,
-				 v & RTL9603D_GPON_RESET_CTRL_DONE,
-				 100, 20000);
-	if (err)
-		dev_warn(dev, "GPON reset did not complete (ctrl=0x%08x)\n", v);
-
-	p->gpon_rev = readl(p->gpon + RTL9603D_GPON_REVISION);
-	p->gpon_selftest = readl(p->gpon + RTL9603D_GPON_MEM_SELFTEST);
-	p->post_onu_ctrl = readl(p->gpon + RTL9603D_ONU_CTRL);
-	p->post_ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
-	p->gpon_awake = (p->post_onu_ctrl != RTL9603D_GPON_NO_RESPONSE);
+	rtl9603d_apply_mode(p, want_epon);
 
 	if (p->pktbuf_on)
 		rtl9603d_pbo_init(p);
@@ -380,10 +755,9 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	}
 
 	dev_info(dev,
-		 "rtl9603d-pon: awake=%u pbo=%u omci=%u pondev=%u rev=0x%08x selftest=0x%08x onu=0x%08x->0x%08x los=0x%08x (laser OFF)\n",
-		 p->gpon_awake, p->pbo_ready, !!p->omci, !!p->pondev,
-		 p->gpon_rev, p->gpon_selftest, p->pre_onu_ctrl,
-		 p->post_onu_ctrl, p->post_ds_los);
+		 "rtl9603d-pon: mode=%s awake=%u pbo=%u omci=%u pondev=%u (laser OFF)\n",
+		 p->epon_mode ? "epon" : "gpon",
+		 p->gpon_awake, p->pbo_ready, !!p->omci, !!p->pondev);
 
 	if (IS_ENABLED(CONFIG_DEBUG_FS)) {
 		p->dbg_dir = debugfs_create_dir("rtl9603d-pon", NULL);
@@ -392,6 +766,18 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 					    &rtl9603d_pon_status_fops);
 			debugfs_create_file("epon", 0444, p->dbg_dir, p,
 					    &rtl9603d_pon_epon_fops);
+			debugfs_create_file("epon_status", 0444, p->dbg_dir, p,
+					    &rtl9603d_epon_status_fops);
+			debugfs_create_file("mode", 0600, p->dbg_dir, p,
+					    &rtl9603d_mode_fops);
+			debugfs_create_file("epon_mac", 0600, p->dbg_dir, p,
+					    &rtl9603d_epon_mac_fops);
+			debugfs_create_file("laser", 0600, p->dbg_dir, p,
+					    &rtl9603d_laser_fops);
+			debugfs_create_file("epon_cdr_reset", 0200, p->dbg_dir, p,
+					    &rtl9603d_cdr_reset_fops);
+			debugfs_create_file("epon_reg_req", 0200, p->dbg_dir, p,
+					    &rtl9603d_reg_req_fops);
 		}
 	}
 
@@ -427,5 +813,5 @@ static struct platform_driver rtl9603d_pon_driver = {
 };
 module_platform_driver(rtl9603d_pon_driver);
 
-MODULE_DESCRIPTION("Realtek RTL9603CVD/RTL9601D-VD PON bring-up probe");
+MODULE_DESCRIPTION("Realtek RTL9603CVD/RTL9601D-VD PON bring-up driver");
 MODULE_LICENSE("GPL");
