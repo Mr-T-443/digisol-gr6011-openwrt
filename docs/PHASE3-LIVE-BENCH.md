@@ -1,6 +1,6 @@
-# Phase 3 Live Silicon Bench Record (`v28`–`v34`) — FXS / `DUSLIC XS`
+# Phase 3 Live Silicon Bench Record (`v28`–`v35`) — FXS / `DUSLIC XS`
 
-Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v34` (`add0b3c`), plus the offline bring-up sequence and remaining checklist to full FXS calling.
+Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v35` (`2058719`), plus the offline bring-up sequence and remaining checklist to full FXS calling.
 
 > **Privacy & Legal Boundary:** Zero vendor firmware bytes (`fw_dxs-2.1.3.bin`, `IBB12_R600.BIN`), zero device-specific MACs, zero LLIDs, zero public IPs, zero hostnames, and zero SIP credentials are stored here. Users extract firmware locally from their own stock `mtd5`/`mtd6` backup into `/lib/firmware/dxs/`.
 
@@ -14,7 +14,7 @@ Related docs:
 
 ---
 
-## 1. Verified Live Silicon Results (`v28`–`v34`)
+## 1. Verified Live Silicon Results (`v28`–`v35`)
 
 | Build | Commit | Live Result Summary |
 |---|---|---|
@@ -25,6 +25,7 @@ Related docs:
 | **`v32`** | `83f57d4` | Tested offline (`laser=0`): PCM per-window rates exact (**`NB 100/100 Hz`**, **`WB 200/100 Hz`**, **`NB 100/100 Hz`**, `0` UA, `isr_after_stop=0`). `DUSLIC XS` `mbx_probe drain` read real **`12 B` boot events** (`09 00 e0 00` + `09 00 24 04 00 00 00 05`, `r18: 0610 -> 0010`). |
 | **`v33`** | `4178f9b` | Tested offline (`laser=0`): live bidirectional mailbox replies confirmed (`ch0`/`ch1` -> `r18: 0010 -> 0610`, `cap0` -> `r18: 060c -> 0c10`, real `12 B` reply header **`09 00 e2 08`**). Writing `reg 0x06=0x0084` while `reg 0x20=0x0003` dropped `r24: 0012 -> 0001`. |
 | **`v34`** | `add0b3c` | Tested offline (`laser=0`): **software recovery proven** (`w20 0000` + `w06 0084` restored `IC3` from `r24=0001 -> 0012` without power unplug!). **`fw_dl=OK` in `57 ms`!** (`fw_state=pram-loaded`, `fw_ver=0x02010300`, `fw_mode=2`, `fw_sec=3768 B`, `fw_chunks=942`, `fw_mode_rd resp(16 B)=86 00 e6 0c 1d 58 ad 8c 02 00 00 00 56 a7 75 de`, `boot_ready=1`, `sdd_events=1 (0x05)`, `reg10=0x0001 reg12=0x0100 reg24=0x0012`). Next blocker isolated: `bbd_cal safe` sent 18 chunks (`514 B`), then `reg 0x18` returned `0x0000` and the `5 s` timeout latched `fault-power-down` (`code=6`, safe). |
+| **`v35`** | `2058719` | Tested offline (`laser=0`): **`echo_test=OK`** (`pass=1`), **`fw_dl=OK`** (`pram-loaded`, `fw_ver=0x02010300`, `fw_mode=2`, `fw_sec=3768`, `fw_chunks=942`, `boot_ready=1`, `sdd=0x05`, `ev(cap_resp)=09 00 e2 08 00 00 00 01 80 81 00 00`), **`bbd_cal_safe=OK`** (validated `514 B`, stopped at `off=16` due to 4 B header before first `0x1001` TLV at `0x14`), **`pcm_cfg=OK`**, **`dxs_loop=OK`** (no fault/wedge), `1khz_nb_lin (2s)` exact `tx_hz=100 rx_hz=100` (`raw_peak=0`, `rx=0000`). |
 
 ### 1.1 `v31`–`v32` PCM Controller Verification (`0x18008000..0x180080e0`, GISR `17`)
 
@@ -104,7 +105,8 @@ echo 0 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop
 - [x] **`mbx_probe` + boot/SDD events** (`v32`–`v33`): confirmed live `09 00 e0 00`, `09 00 24 04 00 00 00 05`, and `09 00 e2 08`.
 - [x] **`w20 0000` + `w06 0084` software recovery** (`v34`): cleared sticky `r24=0x0001 -> 0x0012` without power cycle.
 - [x] **`fw_dl` PRAM upload** (`v34`): `fw_dl=OK` in `57 ms` (`fw_mode=2`, `3768 B`, `942` chunks, `reg24=0x0012`).
-- [ ] **`bbd_cal safe`** (`v35`): replace provisional `ecmd=0x06` chunking with stock BBD TLV/cal sequence, confirm DC/DC cal `< 5 s` with zero false faults.
-- [ ] **`pcm_cfg` + `dxs_loop` `1 kHz pass=1`**: close `DUSLIC XS` 8 kHz digital loop and confirm `raw_1khz_pm >= 995` over `rtl9603d_pcm`.
+- [x] **`bbd_cal safe` dry-validate + `pcm_cfg` + `dxs_loop` non-wedge** (`v35`): `514 B` validated cleanly with zero `r18=0x0000` wedge; exact 6-TLV layout starts at `0x14` (after `0x010` 4 B header).
+- [ ] **`bbd_cal safe` 6-TLV upload** (`v36`): start TLV walk at `0x14`, implement stock `0x1001`/`0x1020`/`0x1003`/`0x1005`/`0x1009`/`0x1008` handlers, keep `POWER_DOWN` default.
+- [ ] **`PCMTSR03` + `pcm_cfg` + `dxs_loop` `1 kHz pass=1`** (`v36`): close `DUSLIC XS` 8 kHz digital loop and confirm `raw_1khz_pm >= 995` over `rtl9603d_pcm`.
 - [ ] **`CONFIG_REALTEK_RTL9603D_RTKFXS=y`**: bind `rtl9603d_dxs` callbacks into `rtl9603d_rtkfxs` and pass `rtkfxs_selftest --status`, `--loopback`, and `--tone`.
 - [ ] **Handset + `baresip`**: verify hook/flash, India/BSNL `400 Hz` dial tone + DTMF, `25 Hz` ring + ring-trip (`<= 3 s` test burst), and LAN -> SIP 2-way call within the `64 MiB` DDR2 budget.

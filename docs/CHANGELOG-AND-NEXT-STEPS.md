@@ -1,7 +1,7 @@
-# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v34`), Recovery & Next Steps
+# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v35`), Recovery & Next Steps
 
-> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v34` (`add0b3c`, Phase 3 bench build on `feat/phase3-fxs-pcm`).
-> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl=OK` in `57 ms` & `w20`/`w06` recovery verified (`v34`); `bbd_cal safe` & `/dev/rtkfxs0` bind next.**
+> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v35` (`2058719`, Phase 3 bench build on `feat/phase3-fxs-pcm`).
+> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl=OK` in `57 ms` & `w20`/`w06` recovery verified (`v34`); real 6-TLV `IBB12` upload & `dxs_loop` `1 kHz pass=1` next (`v36`).**
 
 ---
 
@@ -40,6 +40,7 @@
 | **v32** | `83f57d4` | Per-window PCM `tx_hz`/`rx_hz`, `4 B` DXS `0x14` write cap, `mbx_probe`, `dxs_loop`, `rtkfxs-selftest` pkg staging | Offline (`laser=0`): PCM exact (`NB 100/100 Hz`, `WB 200/100 Hz`, `0` UA, `isr_after_stop=0`); `mbx_probe drain` read live `12 B` boot events (`09 00 e0 00`, `09 00 24 04 00 00 00 05`). |
 | **v33** | `4178f9b` | `reg 0x20` polarity fix, `mbx_step`, India/BSNL `400 Hz` tones + `25 Hz` cadence + `--tone`, `baresip-mod-rtkfxs` | Offline (`laser=0`): bidirectional mailbox replies confirmed (`ch0`/`ch1` -> `r18: 0010->0610`, `cap0` -> `r18: 060c->0c10`, hdr `09 00 e2 08`); `fw_reg06_84` dropped `r24: 0012->0001`. |
 | **v34** | `add0b3c` | Fixed `fw_prep` `0x20`/`0x06` order, dynamic `CAP0`/`CAP1`, `w06`/`w20` `mbx_step`, `baresip-mod-rtkfxs` staging, normal PCM DMA in `rtl9603d_rtkfxs`, `drain_events` fwd decl | **Software recovery (`w20 0000`+`w06 0084` -> `r24=0012`) & `fw_dl=OK` in `57 ms`!** (`fw_mode=2`, `3768 B`, `942` chunks, `boot_ready=1`, `sdd=0x05`, `reg10=0x0001 reg12=0x0100 reg24=0x0012`). `bbd_cal safe` (18 chunks, `514 B`) returned `r18=0x0000` -> `5 s` `POWER_DOWN` latch (`code=6`). |
+| **v35** | `2058719` | BBD TLV walker (`POWER_DOWN` dry-validate), `cap_resp` ev_name, stray fault filter, stock `06000104`+`dxs_loop`, guarded `dxs_ops`, `__KERNEL__` guard, `baresip` init/templates | Offline (`laser=0`): `echo_test=OK`, `fw_dl=OK` (`fw_mode=2`, `boot_ready=1`, `sdd=0x05`, `09 00 e2 08 00 00 00 01 80 81 00 00`), `bbd_cal_safe=OK` (stopped at `off=16` before `0x14` TLV), `pcm_cfg=OK`, `dxs_loop=OK` (no wedge); `1khz_nb_lin` `100/100 Hz` `raw_peak=0`. |
 
 ---
 
@@ -69,7 +70,7 @@
 ### Active / Remaining
 1. **Phase 3 (`v32`+, FXS / `DUSLIC XS`):**
    - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v34` silicon results (PCM verified, `w20`/`w06` recovery proven, `fw_dl=OK` in `57 ms`).
-   - Next: `bbd_cal safe` (replace provisional `ecmd=0x06` BBD sender) -> `pcm_cfg` -> `dxs_loop` `1 kHz pass=1` -> bind `/dev/rtkfxs0` -> handset + `baresip`.
+   - Next (`v36`): real 6-TLV `IBB12` upload (`0x14` start) -> `PCMTSR03`/`dxs_loop` `1 kHz pass=1` -> `bbd_cal standby` -> bind `/dev/rtkfxs0` -> handset + `baresip`.
 2. **Release hardening & UX:**
    - Test `sysupgrade -n` end-to-end with SHA-256 readback.
    - Map remaining front-panel LEDs (`pon`, `los`, `phone`) and verify `btn,reset` (`gpio1-5`).

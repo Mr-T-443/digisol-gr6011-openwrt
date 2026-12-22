@@ -113,3 +113,22 @@ SHA-256 (user-verified locally from stock `mtd5`/`mtd6`): `4069017d3ae0c516fc593
   3. `IBB12` calibration enforces hard **`5000 ms`** monotonic deadline (unsigned wraparound-safe elapsed arithmetic).
   4. Ringing rejects off-hook state and enforces hard **`10000 ms`** max burst cap (`dxs_proto_tick()` auto-drops to `STANDBY`).
   5. Pure C11 with injected `struct dxs_spi_ops` + `now_ms()` callbacks — compiles cleanly both in Linux kernel headers and on host `x86_64` / `MIPS32r2 BE` for automated fuzz/unit testing.
+
+
+---
+
+## 5. `IBB12_R600.BIN` Structural TLV Map (`514 B`, Zero Coefficient Bytes)
+
+Verified structurally from live `v35` (`2058719`) and stock `dxs_bbd_BlockHandler` (`0x804172e0`). Each TLV record carries an **`8 B` big-endian header** (`u16 tag`, `u16 w1`, `u32 payload_len`), starting **`4 B` after `"!bbdDXS!"`** (offset `0x014` when Realtek's `8 B` wrapper sits at `0x000`).
+
+| Offset | Tag | `w1` | Payload Length | Next Offset | Notes (No Proprietary Payload Bytes) |
+|---|---|---:|---:|---:|---|
+| `0x000` | *(wrapper)* | — | `8 B` | `0x008` | Realtek outer container prefix (`0x000a, 0x0001, 0x0000, 0x000c`) |
+| `0x008` | `"!bbdDXS!"` | — | `8 B` | `0x010` | BBD magic ASCII tag |
+| `0x010` | *(fmt hdr)* | — | `4 B` | `0x014` | 4-byte format header (explains why `v35` stopped at `off=16`) |
+| `0x014` | `0x1001` | `0x0001` | `0x174` (`372 B`) | `0x190` | Coefficient block (`is_ext=0`, `0x80417130`) |
+| `0x190` | `0x1020` | `0x0001` | `0x00a` (`10 B`) | `0x1a2` | Extended coefficient block (`is_ext=1`, `0x80417130`) |
+| `0x1a2` | `0x1003` | `0x0002` | `0x014` (`20 B`) | `0x1be` | Line/chip configuration block (`0x804173ac`) |
+| `0x1be` | `0x1005` | `0x0004` | `0x014` (`20 B`) | `0x1da` | DC/DC / basic hardware cfg block (`0x80417578`) |
+| `0x1da` | `0x1009` | `0x0001` | `0x008` (`8 B`) | `0x1ea` | Extended parameter block (`0x80417928`) |
+| `0x1ea` | `0x1008` | `0x0002` | `0x008` (`8 B`) | `0x1fa` | Ring/linefeed config block (`0x80417bb8`; payload starts `0x1f2`, end marker `0x55553333` follows) |
