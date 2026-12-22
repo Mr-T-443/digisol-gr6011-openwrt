@@ -13,6 +13,8 @@ if [ -d /sys/class/hwmon/hwmon0 ]; then
 		[ -r "/sys/class/hwmon/hwmon0/$f" ] && echo "$f=$(cat /sys/class/hwmon/hwmon0/$f)"
 	done
 fi
+a2=$(find /sys/kernel/debug -name a2 2>/dev/null | head -n1)
+[ -n "$a2" ] && grep -E "^(60:|70:|temperature|vcc|tx |rx |table )" "$a2"
 
 echo "=== EPON STATUS ==="
 cat /sys/kernel/debug/rtl9603d-pon/epon_status 2>/dev/null || echo "debugfs missing"
