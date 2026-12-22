@@ -137,7 +137,7 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 
 > **Non-coherent DMA lesson (v8 → v9):** Switching `rtl960x_gmac_rx()` from `netdev_alloc_skb()` to `napi_alloc_skb()` caused 66× `non-realtek ethertype 0x04cc` corruptions and stalled `iperf3` because shared page fragments collide on non-coherent MIPS DMA cachelines. Reverting to `netdev_alloc_skb()` in v9 restored **0** `non-realtek` messages and **0** drops/errors across 1.25M+ packets (1.4+ GB).
 
-- **Reliability:** 1.45+ GB soak across v6/v7 + 1.4+ GB on v9, `0` drops/discards/CRC errors, thermal steady `40.0 °C`.
+- **Reliability:** 1.45+ GB soak across v6/v7 + 1.4+ GB on v9 + v10/v12 (`415/323 Mbps` sanity, `323 Mbps` TX new best, `0` retr), `0` `non-realtek`, `0` `eth0` drops/errors, thermal steady `40.0 °C`, `hwmon0 (gn25l95)` live (`30.914 °C`, `3.245 V`).
 - **Factory MAC:** `eth0`, `lan1`, `br-lan` auto-configured to `00:17:7c:cd:56:ea` from `mtd3:config_hs.xml` (XOR `tecomtec`).
 - **SPI NOR / JFFS2:** All 8 MTDs use `erasesize = 0x1000` (4 KiB); `mtd3` mounts read-only cleanly with all 12 files.
 

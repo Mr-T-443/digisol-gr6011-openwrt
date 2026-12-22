@@ -81,7 +81,14 @@ Verified against stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a585c..0x806ad
   - ACK scan found **`0x50` (A0h) and `0x51` (A2h)** (`0x77` NACKs cleanly with `cmd=0x08`).
   - Live **A2h DDM** (`0x51[0x60..0x6f]`): `Temp = 30.91–31.27 °C`, `Vcc = 3.245 V`, `Bias = 0.000 mA`, `Tx = 0.0 uW`, `Rx = 0.0 uW`, `Status = 0x80` (`TX_DISABLE` asserted — laser safely OFF), page select `0x7f = 0x02`.
   - `open-dfp-34x-2c/linux/drivers/net/pon/gn25l95.c` (GPL-2.0, Linux 6.18) supports `GN25L95` with zero writes at probe, SFF-8472 `hwmon` DDM, `tx_disable` GPIO, and `pon_optics`.
-- **v8:** Switches `&i2c_mst1` to `reg = <0xb4 0x4>` and sets `IO_MODE_EN` `BIT(12)` in `rtl9603d_i2c_init()` for native Linux `i2c-0` access (`i2cdetect`/`i2cdump`).
+- **v8 → v12 (LIVE VERIFIED):**
+  - `&i2c_mst1` at `reg = <0xb4 0x4>` with `IO_MODE_EN` `BIT(12)` set by `rtl9603d_i2c_init()` (`831-i2c-rtl9300-add-rtl9603d-compatible.patch`).
+  - Fixed `RTL9603CVD` read-to-clear `SLV_NACK` (`BIT(3)`) + `BUSY` assertion delay using `usleep_range(500, 600);` + single-read `read_poll_timeout(..., 200, 100000, false, ...)` returning `-ENXIO` on NACK.
+  - **5 / 5 repeat `i2cdetect -y -r 0` scans:** strictly `50: UU UU`, **0 phantoms out of 560 probes**!
+  - **Native `gn25l95.c` + `pon_optics.c` (`832-net-pon-add-gn25l95.patch`, `CONFIG_PON_GN25L95_STORE=n`, no `tx-disable-gpios` yet):**
+    - `/sys/class/hwmon/hwmon0` (`name = gn25l95`): `temp1_input = 30559..30914` (`30.56–30.91 °C`), `in0_input = 3245` (`3.245 V`), `curr1_input = 0`, `power1_input = 0`, `power2_input = 0`.
+    - `/sys/kernel/debug/i2c/*/0-0050/a2` (read-only): `temperature 30.914 C`, `vcc 3.252 V`, `tx bias 0 uA`, `tx power 0.0 uW`, `rx power 0.0 uW`, `table select 0x7f = 0x02`.
+    - Zero writes at probe; laser remains safely off (`Status = 0x80`).
 
 ## 4. Phase 3 (FXS / VoIP) Early Notes
 
