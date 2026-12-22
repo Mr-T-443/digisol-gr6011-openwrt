@@ -21,3 +21,10 @@ cat /sys/kernel/debug/rtl9603d-pon/epon_status 2>/dev/null || echo "debugfs miss
 
 echo "=== DMESG PON/BOSA ==="
 dmesg | grep -iE "rtl9603d-pon|gn25l95|bosa" | tail -n 15
+
+echo "=== OAMD STATUS ==="
+if [ -x /usr/sbin/oamd ]; then
+	/usr/sbin/oamd -s 2>/dev/null || echo "oamd not running"
+else
+	echo "oamd not installed"
+fi

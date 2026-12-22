@@ -1,0 +1,30 @@
+#!/bin/sh /etc/rc.common
+# Start EPON OAM daemon when gr6011.pon.mode='epon' and epon_mac is set.
+# Laser TX stays strictly OFF unless gr6011.pon.laser='1' is explicitly set.
+
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	local mode epon_mac
+
+	[ -f /etc/config/gr6011 ] || return 0
+	[ -c /dev/pon0epon ] || return 0
+
+	mode=$(uci -q get gr6011.pon.mode || echo epon)
+	[ "$mode" = "epon" ] || return 0
+
+	epon_mac=$(uci -q get gr6011.pon.epon_mac)
+	[ -n "$epon_mac" ] || {
+		logger -t oamd "gr6011.pon.epon_mac unset; refusing to start"
+		return 0
+	}
+
+	procd_open_instance oamd
+	procd_set_param command /usr/sbin/oamd
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
