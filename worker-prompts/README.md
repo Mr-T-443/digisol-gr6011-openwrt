@@ -2,7 +2,16 @@
 
 > **API workers do NOT compile OpenWrt.** All compilation happens on the separate build server (`docs/BUILD-SERVER.md` + `scripts/build-local.sh`).
 
-## Round 3 (ACTIVE)
+## Round 4 (ACTIVE)
+
+| Worker | Model | Prompt | Isolated Folder | Branch |
+|---|---|---|---|---|
+| **w1-pbo-tx** | **Helium** | [round4/w1-pbo-tx/PROMPT.md](round4/w1-pbo-tx/PROMPT.md) | `~/gr6011-workers/w1-pbo-tx/` | `fix/v27-pbo-us-sched` (stock `PBO_US` `tcont_en`/`qmap`/`sid2qid`/`cir`/`pir`, NO compile) |
+| **w2-oam-tlv** | **Helium** | [round4/w2-oam-tlv/PROMPT.md](round4/w2-oam-tlv/PROMPT.md) | `~/gr6011-workers/w2-oam-tlv/` | `fix/v27-oam-tlv` (verify OAM wire bytes/`flags`/`rsn=229`/`sid=16`, NO compile) |
+
+*(Note: `w3` Phase 3 is already complete & parked on `feat/phase3-fxs-pcm @ cebf39c` until Phase 2 PPPoE connects.)*
+
+## Round 3 (DONE & MERGED)
 
 | Worker | Model | Prompt | Isolated Folder | Branch |
 |---|---|---|---|---|
