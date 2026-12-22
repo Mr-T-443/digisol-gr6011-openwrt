@@ -165,4 +165,31 @@ enum {
 
 #define PON_MCGRP_MONITOR	"monitor"
 
+/* GEM RTNL link attributes (from open-dfp-34x-2c uapi/linux/if_link.h) */
+#ifndef IFLA_GEM_MAX
+enum ifla_gem_direction {
+	IFLA_GEM_DIR_UPSTREAM = 1,
+	IFLA_GEM_DIR_DOWNSTREAM = 2,
+	IFLA_GEM_DIR_BOTH = 3,
+};
+
+enum {
+	IFLA_GEM_UNSPEC,
+	IFLA_GEM_PORT_ID,
+	IFLA_GEM_DIRECTION,
+	IFLA_GEM_TCONT,
+	IFLA_GEM_MULTICAST,
+	IFLA_GEM_QUEUE,
+	IFLA_GEM_WEIGHT,
+	IFLA_GEM_CIR,
+	IFLA_GEM_PIR,
+	IFLA_GEM_PBITS,
+	IFLA_GEM_DS_RATE,
+	IFLA_GEM_DS_BURST,
+	__IFLA_GEM_MAX,
+};
+
+#define IFLA_GEM_MAX	(__IFLA_GEM_MAX - 1)
+#endif
+
 #endif /* _UAPI_LINUX_PON_H */
