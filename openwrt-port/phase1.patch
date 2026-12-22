@@ -674,7 +674,7 @@ index c37b812..f416094 100644
  restore_standalone:
  	if (rtl960x_vlan_set_standalone(priv, port, true))
 diff --git a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
-index 2eac7ae..4981c05 100644
+index 2eac7ae..85fb515 100644
 --- a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
 +++ b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
 @@ -49,6 +49,8 @@
@@ -714,15 +714,6 @@ index 2eac7ae..4981c05 100644
  }
  
  static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
-@@ -318,7 +321,7 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
- 
- 		len -= ETH_FCS_LEN;
- 
--		new_skb = netdev_alloc_skb(dev, RX_BUF_SIZE);
-+		new_skb = napi_alloc_skb(&priv->napi, RX_BUF_SIZE);
- 		if (!new_skb) {
- 			dev->stats.rx_dropped++;
- 			goto rearm_same;
 @@ -410,15 +413,14 @@ static int rtl960x_gmac_poll(struct napi_struct *napi, int budget)
  static irqreturn_t rtl960x_gmac_isr(int irq, void *dev_id)
  {
