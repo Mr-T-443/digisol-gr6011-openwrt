@@ -696,8 +696,7 @@ static void rtl9603d_epon_poll_intr(struct rtl9603d_pon *p)
 	/* Status bits read 0 while pending; write 1 to acknowledge. */
 	if (!(intr & RTL9603D_EPON_INTR_REG_IMS)) {
 		ack |= RTL9603D_EPON_INTR_REG_IMS;
-		regmap_update_bits(p->switch_regmap, RTL9603D_EPON_INTR,
-				   RTL9603D_EPON_INTR_REG_IMR, 0);
+		intr &= ~RTL9603D_EPON_INTR_REG_IMR;
 	}
 	if (!(intr & RTL9603D_EPON_INTR_LOS_IMS))
 		ack |= RTL9603D_EPON_INTR_LOS_IMS;
@@ -978,7 +977,7 @@ static void rtl9603d_epon_hw_init(struct rtl9603d_pon *p)
 	dev_info(p->dev, "RTL9603CVD EPON SerDes+MAC init applied (laser OFF)\n");
 }
 
-static int rtl9603d_apply_mode(struct rtl9603d_pon *p, bool epon)
+static int rtl9603d_apply_mode(struct rtl9603d_pon *p, bool epon, bool start_work)
 {
 	u32 v;
 	int err;
@@ -1002,8 +1001,9 @@ static int rtl9603d_apply_mode(struct rtl9603d_pon *p, bool epon)
 	if (epon) {
 		p->gpon_awake = false;
 		rtl9603d_epon_hw_init(p);
-		schedule_delayed_work(&p->epon_work,
-				      msecs_to_jiffies(EPON_WATCH_FAST_MS));
+		if (start_work)
+			schedule_delayed_work(&p->epon_work,
+					      msecs_to_jiffies(EPON_WATCH_FAST_MS));
 		return 0;
 	}
 
@@ -1083,6 +1083,11 @@ static ssize_t rtl9603d_epon_dev_read(struct file *file, char __user *ubuf,
 	for (;;) {
 		spin_lock_irqsave(&p->rx_lock, flags);
 		if (p->rx_head != p->rx_tail) {
+			total = RTL9603D_EPON_HDR_LEN + p->rx_ring[p->rx_tail].len;
+			if (count < total) {
+				spin_unlock_irqrestore(&p->rx_lock, flags);
+				return -EMSGSIZE;
+			}
 			slot = p->rx_ring[p->rx_tail];
 			p->rx_tail = (p->rx_tail + 1U) % EPON_RX_RING_SLOTS;
 			spin_unlock_irqrestore(&p->rx_lock, flags);
@@ -1097,10 +1102,6 @@ static ssize_t rtl9603d_epon_dev_read(struct file *file, char __user *ubuf,
 		if (ret)
 			return ret;
 	}
-
-	total = RTL9603D_EPON_HDR_LEN + slot.len;
-	if (count < total)
-		return -EMSGSIZE;
 
 	hdr[0] = slot.kind;
 	hdr[1] = slot.idx;
@@ -1152,14 +1153,16 @@ static long rtl9603d_epon_ioc_mib(struct rtl9603d_pon *p, void __user *uarg)
 		return -EFAULT;
 	if (a.port > RTL9603D_PORT_CPU || (a.offset & 3U))
 		return -EINVAL;
-	if (a.offset >= 0x600U && a.offset < 0x680U)
-		reg = RTL9603D_MIB_PORT_BASE + a.port * RTL9603D_MIB_PORT_STRIDE +
-		      a.offset;
-	else if (a.offset <= RTL9603D_MIB_MAX_OFFSET)
-		reg = RTL9603D_MIB_PORT_BASE + a.port * RTL9603D_MIB_PORT_STRIDE +
-		      a.offset;
-	else
-		return -EINVAL;
+	{
+		u32 span = a.is_64bit ? 4U : 0U;
+
+		if ((a.offset >= 0x600U && a.offset + span <= 0x67cU) ||
+		    (a.offset + span <= RTL9603D_MIB_MAX_OFFSET))
+			reg = RTL9603D_MIB_PORT_BASE +
+			      a.port * RTL9603D_MIB_PORT_STRIDE + a.offset;
+		else
+			return -EINVAL;
+	}
 
 	if (a.is_64bit) {
 		regmap_read(p->switch_regmap, reg + 4, &hi);
@@ -1644,9 +1647,9 @@ static ssize_t rtl9603d_mode_write(struct file *file, const char __user *ubuf,
 
 	mutex_lock(&p->lock);
 	if (sysfs_streq(buf, "epon"))
-		err = rtl9603d_apply_mode(p, true);
+		err = p->epon_mode ? 0 : rtl9603d_apply_mode(p, true, true);
 	else if (sysfs_streq(buf, "gpon"))
-		err = rtl9603d_apply_mode(p, false);
+		err = !p->epon_mode ? 0 : rtl9603d_apply_mode(p, false, true);
 	else
 		err = -EINVAL;
 	mutex_unlock(&p->lock);
@@ -2092,10 +2095,12 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	p->pre_onu_ctrl = readl(p->gpon + RTL9603D_ONU_CTRL);
 	p->pre_ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
 
-	rtl9603d_apply_mode(p, want_epon);
+	mutex_lock(&p->lock);
+	rtl9603d_apply_mode(p, want_epon, false);
 
 	if (p->pktbuf_on)
 		rtl9603d_pbo_init(p);
+	mutex_unlock(&p->lock);
 
 	p->omci = pon_omci_port_create(dev, &rtl9603d_omci_ops, p);
 	if (IS_ERR(p->omci)) {
@@ -2123,6 +2128,10 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	err = rtl960x_pon_rx_register(rtl9603d_epon_rx_cb, p);
 	if (err)
 		dev_warn(dev, "rtl960x_pon_rx_register failed: %d\n", err);
+
+	if (p->epon_mode)
+		schedule_delayed_work(&p->epon_work,
+				      msecs_to_jiffies(EPON_WATCH_FAST_MS));
 
 	dev_info(dev,
 		 "rtl9603d-pon: mode=%s awake=%u pbo=%u omci=%u pondev=%u epondev=%u (laser OFF)\n",

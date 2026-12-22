@@ -56,7 +56,7 @@ index ceb0599..2a314f3 100644
  		lan_mac=$(realtek_get_mac_xml /tmp/ubi_Config/config_hs.xml \
  			ELAN_MAC_ADDR)
 diff --git a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
-index d8c399a..232adc1 100644
+index d8c399a..9802f7d 100644
 --- a/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
 +++ b/target/linux/realtek/files-6.18/drivers/net/dsa/rtl960x/rtl960x_dsa.c
 @@ -16,6 +16,7 @@
@@ -257,22 +257,22 @@ index d8c399a..232adc1 100644
 +
 +		ret = regmap_write(priv->map, priv->info->rma_ctrl02_reg, 0x1f);
 +		if (ret)
-+			return ret;
++			dev_warn(priv->dev, "PON RMA_CTRL02 write failed: %pe\n", ERR_PTR(ret));
 +		ret = regmap_set_bits(priv->map, priv->info->oam_en_reg, BIT(p));
 +		if (ret)
-+			return ret;
++			dev_warn(priv->dev, "PON OAM_EN write failed: %pe\n", ERR_PTR(ret));
 +		ret = regmap_clear_bits(priv->map, priv->info->oam_parser_reg,
 +					0x3U << (2U * p));
 +		if (ret)
-+			return ret;
++			dev_warn(priv->dev, "PON OAM_PARSER write failed: %pe\n", ERR_PTR(ret));
 +		ret = regmap_clear_bits(priv->map, priv->info->oam_mux_reg,
 +					BIT(p));
 +		if (ret)
-+			return ret;
++			dev_warn(priv->dev, "PON OAM_MUX write failed: %pe\n", ERR_PTR(ret));
 +		ret = regmap_update_bits(priv->map, priv->info->oam_prio_reg,
 +					 GENMASK(2, 0), 7);
 +		if (ret)
-+			return ret;
++			dev_warn(priv->dev, "PON OAM_CTRL_0 write failed: %pe\n", ERR_PTR(ret));
 +	}
 +
  	/*

@@ -70,12 +70,19 @@ static void apply_kv(struct oamd_cfg *c, const char *k, const char *v)
 {
 	if (strcmp(k, "mode") == 0)
 		copy_str(c->mode, sizeof(c->mode), v);
-	else if (strcmp(k, "epon_mac") == 0)
-		(void)cfg_parse_mac(v, c->mac);
-	else if (strcmp(k, "laser") == 0)
+	else if (strcmp(k, "epon_mac") == 0) {
+		uint8_t tmp[6];
+
+		if (cfg_parse_mac(v, tmp) == 0)
+			memcpy(c->mac, tmp, sizeof(tmp));
+	} else if (strcmp(k, "laser") == 0)
 		c->laser = (strcmp(v, "1") == 0);
-	else if (strcmp(k, "oui") == 0)
-		(void)cfg_parse_hex(v, c->ctc_oui, 3);
+	else if (strcmp(k, "oui") == 0) {
+		uint8_t tmp[3];
+
+		if (cfg_parse_hex(v, tmp, 3) == 0)
+			memcpy(c->ctc_oui, tmp, sizeof(tmp));
+	}
 	else if (strcmp(k, "vendor_id") == 0)
 		copy_str(c->vendor_id, sizeof(c->vendor_id), v);
 	else if (strcmp(k, "model") == 0)
@@ -98,14 +105,35 @@ static void apply_kv(struct oamd_cfg *c, const char *k, const char *v)
 		c->swdl_reject = (strcmp(v, "1") == 0 || strcmp(v, "reject") == 0);
 	else if (strcmp(k, "data_hold") == 0)
 		c->data_hold = (strcmp(v, "1") == 0);
-	else if (strcmp(k, "oam_oui") == 0)
-		c->oam_oui_set = (cfg_parse_hex(v, c->oam_oui, 3) == 0);
-	else if (strcmp(k, "oam_vendor_info") == 0)
-		c->oam_vendor_set = (cfg_parse_hex(v, c->oam_vendor, 4) == 0);
-	else if (strcmp(k, "oam_config") == 0)
-		c->oam_cfg_set = (cfg_parse_hex(v, &c->oam_cfg, 1) == 0);
-	else if (strcmp(k, "tk_fw_ver") == 0)
-		c->tk_fw_set = (cfg_parse_hex(v, c->tk_fw, 2) == 0);
+	else if (strcmp(k, "oam_oui") == 0) {
+		uint8_t tmp[3];
+
+		if (cfg_parse_hex(v, tmp, 3) == 0) {
+			memcpy(c->oam_oui, tmp, sizeof(tmp));
+			c->oam_oui_set = 1;
+		}
+	} else if (strcmp(k, "oam_vendor_info") == 0) {
+		uint8_t tmp[4];
+
+		if (cfg_parse_hex(v, tmp, 4) == 0) {
+			memcpy(c->oam_vendor, tmp, sizeof(tmp));
+			c->oam_vendor_set = 1;
+		}
+	} else if (strcmp(k, "oam_config") == 0) {
+		uint8_t tmp = 0;
+
+		if (cfg_parse_hex(v, &tmp, 1) == 0) {
+			c->oam_cfg = tmp;
+			c->oam_cfg_set = 1;
+		}
+	} else if (strcmp(k, "tk_fw_ver") == 0) {
+		uint8_t tmp[2];
+
+		if (cfg_parse_hex(v, tmp, 2) == 0) {
+			memcpy(c->tk_fw, tmp, sizeof(tmp));
+			c->tk_fw_set = 1;
+		}
+	}
 	else if (strcmp(k, "tk_name") == 0)
 		copy_str(c->tk_name, sizeof(c->tk_name), v);
 }
@@ -194,7 +222,16 @@ int cfg_load(struct oamd_cfg *c, const char *conf_dir)
 		if (p[0] == '#' || p[0] == '\0')
 			continue;
 		if (strncmp(p, "config ", 7) == 0) {
-			in_pon = (strstr(p + 7, "pon") != NULL);
+			char *t = trim(p + 7);
+			char *name = strpbrk(t, " \t");
+
+			if (name) {
+				*name++ = '\0';
+				in_pon = (strcmp(trim(t), "pon") == 0 &&
+					  strcmp(trim(name), "pon") == 0);
+			} else {
+				in_pon = (strcmp(t, "pon") == 0);
+			}
 			continue;
 		}
 		if (in_pon && strncmp(p, "option ", 7) == 0) {

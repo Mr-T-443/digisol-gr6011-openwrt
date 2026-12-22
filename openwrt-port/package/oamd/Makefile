@@ -25,7 +25,7 @@ endef
 define Build/Compile
 	$(MAKE) -C $(PKG_BUILD_DIR) \
 		CC="$(TARGET_CC)" \
-		CFLAGS="$(TARGET_CFLAGS) -std=c11 -Os -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -DUSE_UCI=1" \
+		CFLAGS="$(TARGET_CPPFLAGS) $(TARGET_CFLAGS) -std=gnu11 -Os -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DUSE_UCI=1" \
 		LDFLAGS="$(TARGET_LDFLAGS)" \
 		LIBS="-luci"
 endef

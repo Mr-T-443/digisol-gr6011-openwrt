@@ -17,7 +17,8 @@ start() {
 	if [ -d "$dbg" ] && [ -f /etc/config/gr6011 ]; then
 		pon_mode=$(uci -q get gr6011.pon.mode || echo epon)
 		epon_mac=$(uci -q get gr6011.pon.epon_mac)
-		[ -w "$dbg/mode" ] && echo "$pon_mode" > "$dbg/mode" 2>/dev/null
+		[ -w "$dbg/mode" ] && [ "$(cat "$dbg/mode" 2>/dev/null)" != "$pon_mode" ] && \
+			echo "$pon_mode" > "$dbg/mode" 2>/dev/null
 		if [ -n "$epon_mac" ] && [ -w "$dbg/epon_mac" ]; then
 			echo "$epon_mac" > "$dbg/epon_mac" 2>/dev/null && \
 				logger -t gr6011-tune "EPON LLID0 MAC set to ${epon_mac}"
