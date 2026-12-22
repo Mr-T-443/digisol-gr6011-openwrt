@@ -219,6 +219,49 @@ int dxs_parse_bbd_header(const uint8_t *buf, size_t len,
 	return out->has_end_marker ? DXS_OK : DXS_ERR_BADFMT;
 }
 
+int dxs_bbd_iter_next(const uint8_t *buf, size_t len, size_t cursor,
+		      struct dxs_bbd_tlv *out, size_t *next_cursor)
+{
+	uint16_t tag;
+	uint16_t tlen;
+	size_t val_off;
+
+	if (!buf || !out || !next_cursor || cursor + 4U > len)
+		return DXS_ERR_BADFMT;
+
+	tag = dxs_be16(buf + cursor);
+	tlen = dxs_be16(buf + cursor + 2U);
+	if (tag == DXS_BBD_TAG_END_MARKER && tlen == DXS_BBD_TAG_END_MARKER2) {
+		*next_cursor = len;
+		return DXS_OK;
+	}
+	val_off = cursor + 4U;
+	if (tlen > len - val_off)
+		return DXS_ERR_BADFMT;
+
+	out->tag = tag;
+	out->len = tlen;
+	out->val_offset = val_off;
+	*next_cursor = val_off + (size_t)tlen;
+	return DXS_OK;
+}
+
+int dxs_build_pcm_ch_frame(uint8_t ch, bool enable, uint8_t out[8])
+{
+	/* Stock 0x8041e014..0x8041e060: [06, ch&0f, 01, 04, en?0x20:0x00, 0, 0, 0]. */
+	if (!out || ch > 15U)
+		return DXS_ERR_INVAL;
+	out[0] = 0x06U;
+	out[1] = (uint8_t)(ch & 0x0fU);
+	out[2] = 0x01U;
+	out[3] = 0x04U;
+	out[4] = enable ? 0x20U : 0x00U;
+	out[5] = 0x00U;
+	out[6] = 0x00U;
+	out[7] = 0x00U;
+	return DXS_OK;
+}
+
 int dxs_init(struct dxs_dev *dev, const struct dxs_ops *ops)
 {
 	if (!dev || !ops || !ops->probe_id || !ops->set_linefeed ||
@@ -582,6 +625,9 @@ size_t dxs_mbx_event_len(const uint8_t *frame, size_t avail)
 
 	if (!frame || avail < DXS_MBX_HDR_LEN)
 		return 0U;
+	/* Real DUSLIC XS mailbox frames carry 4-byte-aligned payload lengths. */
+	if ((frame[3] & 3U) != 0U)
+		return 0U;
 	total = DXS_MBX_HDR_LEN + (size_t)frame[3];
 	if (total > DXS_MBX_MAX_FRAME || total > avail)
 		return 0U;
@@ -633,6 +679,9 @@ static bool dxs_decode_sys_event(const uint8_t *frame, size_t len,
 		return true;
 	}
 	if (raw2 == DXS_EV_CLS_SYS) {
+		/* Reject zero-padded / stray tail bytes (e.g. 00 00 00 01 01). */
+		if (frame[0] == 0x00U || (frame[3] & 3U) != 0U || len < 8U)
+			return true;
 		*ev_out = DXS_EV_FAULT;
 		*code_out = dxs_ev_tail_byte(frame, len, 1U);
 		return true;
@@ -686,12 +735,17 @@ int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
 	h.ecmd = DXS_MBX_ECMD_PCM_CFG;
 	h.len = 4U;
 
-	p[0] = (uint8_t)((uint8_t)cfg->coding |
-			 (cfg->tx_rising ? 0x10U : 0U) |
-			 (cfg->rx_falling ? 0x20U : 0U) | 0x80U);
-	p[1] = cfg->tx_slot;
-	p[2] = cfg->rx_slot;
-	p[3] = (cfg->dcl_khz == 4096U) ? 0x01U : 0x00U;
+	/* Stock 0x8041d788..0x8041d824: bit7=en, [6:4]=2(linear16)/3(G.711), [6]=rx, [7]=tx slots. */
+	{
+		uint8_t mode_bits = (cfg->coding == DXS_PCM_LINEAR_16) ? 0x20U : 0x30U;
+
+		p[0] = (uint8_t)(0x80U | mode_bits |
+				 (cfg->tx_rising ? 0x08U : 0U) |
+				 (cfg->rx_falling ? 0x04U : 0U));
+	}
+	p[1] = (cfg->dcl_khz == 4096U) ? 0x01U : 0x00U;
+	p[2] = (uint8_t)(cfg->rx_slot & 0x7fU);
+	p[3] = (uint8_t)(cfg->tx_slot & 0x7fU);
 	return dxs_mbx_pack_frame(&h, p, out, 8U, &n);
 }
 
