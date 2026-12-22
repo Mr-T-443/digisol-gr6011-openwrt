@@ -1,7 +1,7 @@
 # DIGISOL DG-GR6011: Live-Silicon Verified Hardware Facts
 
 > **Captured:** 2026-12-21 via UART (`/dev/ttyUSB0`, 115200 8N1) on the live unit (stock `V1.0.00-240813`, `HW_PRIVATE_HWVER=HG-R14010G`, `HW_HWVER=V1.3`).
-> **Purpose:** Single source of truth for empirically verified hardware facts. Overrides pre-hardware assumptions in [02-boot-bringup.md](file:///home/shuhaib/routerv1/docs/research/02-boot-bringup.md) (notably **64 MiB RAM**, **U-Boot 2011.12.NA**, **`FMSH A14018` NOR flash**, **single LAN port = switch port 3 / PHY 3**, and **`Semtech GN25L95` BOSA**).
+> **Purpose:** Single source of truth for empirically verified hardware facts. Overrides pre-hardware assumptions in `02-boot-bringup.md` (local pre-hardware draft) (notably **64 MiB RAM**, **U-Boot 2011.12.NA**, **`FMSH A14018` NOR flash**, **single LAN port = switch port 3 / PHY 3**, and **`Semtech GN25L95` BOSA**).
 
 ---
 
@@ -10,7 +10,7 @@
 | Item | Pre-hardware assumption (`02-boot-bringup.md`) | Live-silicon truth | Evidence |
 |---|---|---|---|
 | **DRAM size** | 128 MiB (`0x8000000`) | **64 MiB DDR2 @ 525 MHz (`0x4000000`)** | Preloader `AK: DRAM size=0x4000000`; U-Boot `bdinfo` `memsize = 0x04000000`; Linux 4.4 `MemTotal: 52932 kB` |
-| **Bootloader** | U-Boot 2020.01 (`RTK# `) | **U-Boot 2011.12.NA** (`Jan 09 2023 - 11:16:22`), prompt **`9603CVD# `** | [uboot-info.txt](file:///home/shuhaib/routerv1/dumps/stock-240813/uboot-info.txt), [uboot-bootlog.txt](file:///home/shuhaib/routerv1/dumps/stock-240813/uboot-bootlog.txt) |
+| **Bootloader** | U-Boot 2020.01 (`RTK# `) | **U-Boot 2011.12.NA** (`Jan 09 2023 - 11:16:22`), prompt **`9603CVD# `** | `dumps/stock-240813/uboot-info.txt` (local backup), `dumps/stock-240813/uboot-bootlog.txt` (local backup) |
 | **U-Boot load addr** | `0x83000000` | **Use `0x81000000`** (U-Boot decompresses to `0x83c00000`, 60 MiB into 64 MiB RAM) | Preloader `Decompressing U-Boot (0x83c00000 <- 0x9fc143d0)` |
 | **U-Boot flash window** | `0x94000000` | **`0xb4000000`** (`img0_kernel=b4100000`) | U-Boot `bdinfo` + `printenv` |
 | **U-Boot `ping`** | Available | **Not compiled in** (`Unknown command 'ping'`) | U-Boot `help` |
@@ -18,7 +18,7 @@
 | **Single LAN port** | TBD | **Switch port 3, internal PHY 3** (`VS_PORT_REMAPPING=03,00,...`) | `diag port get phy-reg port 3 page 0 reg 1` -> `0x79A9` (ports 0..2 out of range) |
 | **BOSA / Laser driver** | Possible RTL8290B/C | **Semtech `GN25L95`** (no Realtek `europa` driver needed) | `flash get BOSA_VENDOR_NAME` / `BOSA_PART_NUMBER` |
 | **Env format** | Redundant 8K | **Confirmed `u-boot,env-redundant-count`**: 4-byte BE CRC32 over `[5:]`, 1-byte counter at `[4]` (`env`=0x02, `env2`=0x01) | Verified on `mtd1.bin` (`0x92631f38`) and `mtd2.bin` (`0x75d63524`) |
-| **`config_hs.xml`** | Plaintext (like `config_default_hs.xml`) | **XOR-encoded with `tecomtec`** on live unit (`ELAN_MAC_ADDR=00177ccd56ea`) | Verified in `var_config.tar.gz:config/config_hs.xml` |
+| **`config_hs.xml`** | Plaintext (like `config_default_hs.xml`) | **XOR-encoded with `tecomtec`** on live unit (`ELAN_MAC_ADDR=<FACTORY_LAN_MAC_HEX>`) | Verified in `var_config.tar.gz:config/config_hs.xml` |
 
 ---
 
@@ -39,13 +39,13 @@
   - `0xbb000270`: `00000000 00000000`
   - `0xb8000600` (`ip_en_rst`): `f000ffff 0034a104`
   - `0xb800063c` (`ip_en_rst1`): `065c07f0 00000000`
-- **Factory MAC:** `ELAN_MAC_ADDR = 00:17:7c:cd:56:ea` (U-Boot env has placeholder `ethaddr=00:E0:4C:86:70:01`).
+- **Factory MAC:** `ELAN_MAC_ADDR = <FACTORY_LAN_MAC>` (U-Boot env has placeholder `ethaddr=00:E0:4C:86:70:01`).
 
 ---
 
 ## 3. Exact Verified Flash Layout & Backup Checksums
 
-Backup directory: `/home/shuhaib/routerv1/dumps/stock-240813/` ([MANIFEST.txt](file:///home/shuhaib/routerv1/dumps/stock-240813/MANIFEST.txt), all `ok_sz=True`, `ok_md5=True`).
+Backup directory: `<REPO_ROOT>/dumps/stock-240813/` (`dumps/stock-240813/MANIFEST.txt` (local backup), all `ok_sz=True`, `ok_md5=True`).
 
 | MTD | Offset | Size | Name | Contents | SHA-256 |
 |---|---|---|---|---|---|
@@ -57,7 +57,7 @@ Backup directory: `/home/shuhaib/routerv1/dumps/stock-240813/` ([MANIFEST.txt](f
 | `mtd5` | `0x380000` | `0x600000` (6M) | `r0` | SquashFS LE rootfs (`V1.0.00-240813`) | `72eab58a1c62e192a6d2e37d6dfeafca1ce778a107ec30de74a923ef64a3e636` |
 | `mtd6` | `0x980000` | `0x600000` (6M) | `r1` | SquashFS LE rootfs (`V1.1.00-250121`) | `57bec46e25f73f7fcf67be350bfad94b12da4a147e563f06636118f4fe5fa030` |
 | `mtd7` | `0xf80000` | `0x080000` (512K) | `opt3` | SquashFS LE `/custconf` | `cf89e183c3e0733922e6134e8cd6b0983c2b4ef7abe8a2e4b774776d7bff675a` |
-| Full | `0x000000` | `0x1000000` (16M) | — | `gr6011-full-16m.bin` | `5e302662681f0dfe085df8a743baa58df98c7ba427389c8231140fcfcde5ff6f` |
+| Full | `0x000000` | `0x1000000` (16M) | — | `gr6011-full-16m.bin` | `<YOUR_FULL_BACKUP_SHA256>` |
 
 ---
 
@@ -79,13 +79,13 @@ Backup directory: `/home/shuhaib/routerv1/dumps/stock-240813/` ([MANIFEST.txt](f
 
 ---
 
-## 5. Verified PCB Markings (`/home/shuhaib/routerv1/photos/`)
+## 5. Verified PCB Markings (`<REPO_ROOT>/photos/`)
 
 - **PCB silkscreen:** `M12.210005`, barcode sticker `331002390`
-- **Main SoC (`IC4`):** **`Realtek RTL9601D`** (`M5C80E1 GM2304`, LQFP-128, **integrated 64 MiB DDR2 SiP** — no external DRAM IC on board). Shares the `RTL9603CVD`/`RTL9607C` die/register family (preloader/U-Boot project `9601dvd_spi_nor_16M_single`, prompt `9603CVD# `, stock kernel `rtk,9607c`).
-- **SPI NOR Flash (`IC1`):** **`FM25Q128A`** (`2238TEG`, Fudan Microelectronics, SOIC-8, 16 MiB) — accessible right next to UART header `XS3` for SOIC-8 clip recovery.
+- **Main SoC (`IC4`):** **`Realtek RTL9601D`** (`M5C80E1 <LOT_CODE>`, LQFP-128, **integrated 64 MiB DDR2 SiP** — no external DRAM IC on board). Shares the `RTL9603CVD`/`RTL9607C` die/register family (preloader/U-Boot project `9601dvd_spi_nor_16M_single`, prompt `9603CVD# `, stock kernel `rtk,9607c`).
+- **SPI NOR Flash (`IC1`):** **`FM25Q128A`** (`<LOT_CODE>`, Fudan Microelectronics, SOIC-8, 16 MiB) — accessible right next to UART header `XS3` for SOIC-8 clip recovery.
 - **BOSA (`XS1`) & Laser Driver (`IC2`):** `GRGS203 B137521` (SC/UPC) + **`GN25L95`** (`25L95 2325 46433`, Semtech).
-- **FXS / SLIC (`IC3`):** **MaxLinear `MxL`** (`SLD3` / `SL03`, `RNTSA-09`, `2237 4` — photo upside down; DUSLIC XS family matching stock `drv_dxs_linux`).
+- **FXS / SLIC (`IC3`):** **MaxLinear `MxL`** (`SLD3` / `SL03`, `RNTSA-09`, `<LOT_CODE>` — photo upside down; DUSLIC XS family matching stock `drv_dxs_linux`).
 - **Power:** `IC7` `AF1117N 1V5 2310` (1.5V LDO), `L1` `4R7` (3.3V buck), `L2` `2R2` (1.1V buck), `Q2` `FZT955` + `470` inductor (SLIC ringing/supply).
 - **Front LEDs (top edge, L→R):** `PHONE`, `LAN`, `WAN`, `LOS`, `PON`, `POWER` (`LED4`, green).
 - **Ports (bottom edge, L→R):** SC/UPC fiber (blue), 1× GbE RJ45 (yellow), 1× FXS RJ11 (grey), Reset button `K1`, DC barrel jack `XS2` (12V).
@@ -139,9 +139,9 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 
 - **v15 dual-VPE MIPS MT SMP (LIVE VERIFIED 2026-12-22, `0f84a00`):** `irq-rtl9603d-gisr.c` manages both VPE0 (`0x18003000`) and VPE1 (`0x18003040`) banks with `.irq_set_affinity` and `cpuhp` enabling `STATUSF_IP2` on `CPU1`. Both VPEs report `697.95 BogoMIPS`, symmetric `timer@3200` ticks (`IRQ 43` on `CPU0`, `IRQ 44` on `CPU1`), `crng init done` in `6.0 s`, live `eth0` IRQ migration (`echo 2 > /proc/irq/26/smp_affinity`), **`+57.6%` to `+67.9%` throughput vs v6**, `0/0/0/0` `eth0` drops/errors, `0` `non-realtek`, `ERR: 1` flat across 355k+ IRQs, steady `40.0 °C`.
 - **Reliability:** 1.45+ GB soak across v6/v7 + 1.4+ GB on v9 + v10/v12 + v14 + v15 SMP stress (`0` drops/errors, `0` `non-realtek`, `40.0 °C`).
-- **Factory MAC:** `eth0`, `lan1`, `br-lan` auto-configured to `00:17:7c:cd:56:ea` from `mtd3:config_hs.xml` (XOR `tecomtec`).
+- **Factory MAC:** `eth0`, `lan1`, `br-lan` auto-configured to `<FACTORY_LAN_MAC>` from `mtd3:config_hs.xml` (XOR `tecomtec`).
 - **SPI NOR / JFFS2:** All 8 MTDs use `erasesize = 0x1000` (4 KiB); `mtd3` mounts read-only cleanly with all 12 files.
-- **v14 dynamic flash layout (COLD-BOOT VERIFIED 2026-12-22):** `mtd4` = `firmware` (`compatible = "denx,uimage"`, `0x100000..0xf80000`, `14.5 MiB`), split into `mtd5 kernel` (`0x350000`), `mtd6 rootfs` (`0xb30000`), `mtd7 rootfs_data` (`0x959000`, `9.3 MiB` JFFS2, `8.9 MiB` free), with `boot`/`env`/`env2`/`config`/`opt3` kept read-only. Verified SHA-256 readback (`ef822b43...3a0def`), cold boot via `relay.py off 4` (no TFTP, `II: power-on reset; info: 0000`), and overlay/UCI persistence (`192.168.3.1/24`, MAC `00:17:7c:cd:56:ea`, `0.437 ms` RTT) across a second reboot.
+- **v14 dynamic flash layout (COLD-BOOT VERIFIED 2026-12-22):** `mtd4` = `firmware` (`compatible = "denx,uimage"`, `0x100000..0xf80000`, `14.5 MiB`), split into `mtd5 kernel` (`0x350000`), `mtd6 rootfs` (`0xb30000`), `mtd7 rootfs_data` (`0x959000`, `9.3 MiB` JFFS2, `8.9 MiB` free), with `boot`/`env`/`env2`/`config`/`opt3` kept read-only. Verified SHA-256 readback (`ef822b43...3a0def`), cold boot via cold power-cycle (no TFTP, `II: power-on reset; info: 0000`), and overlay/UCI persistence (`192.168.3.1/24`, MAC `<FACTORY_LAN_MAC>`, `0.437 ms` RTT) across a second reboot.
 
 ### Verified `RTL9603CVD` I2C Master 1 & `IO_MODE_EN`
 - `mst0`: `IND_WD=0xb0, IND_ADR=0xb8, IND_CMD=0xc0, IND_RD=0xc8, I2C_CONFIG=0x23004`.

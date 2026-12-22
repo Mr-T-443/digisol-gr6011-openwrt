@@ -6,14 +6,15 @@ a list of read-only commands and saves the transcript. Optionally dumps the
 raw SPI NOR MTD partitions over a TCP connection from the ONU's busybox `nc`.
 
 Usage:
-    python gr6011_stock_collect.py info 192.168.3.1 --user admin --password stdONU101
-    python gr6011_stock_collect.py dump 192.168.3.1 --user admin --password stdONU101 --out dumps
+    python gr6011_stock_collect.py info 192.168.3.1 --user admin --password "$ONT_PASSWORD"
+    python gr6011_stock_collect.py dump 192.168.3.1 --user admin --password "$ONT_PASSWORD" --out dumps
 
 Requires: Python 3.8+, stock ONU reachable on the LAN, telnet enabled
 (Web UI: Security -> Login Privilege -> Telnet on LAN) and the admin login.
 The script never writes to the device's flash.
 """
 import argparse
+import getpass
 import os
 import re
 import socket
@@ -241,7 +242,7 @@ def main():
     ap.add_argument("host", nargs="?", default="192.168.3.1")
     ap.add_argument("--port", type=int, default=23)
     ap.add_argument("--user", default="admin")
-    ap.add_argument("--password", default="stdONU101")
+    ap.add_argument("--password", default=None, help="device login password (or set ONT_PASSWORD; prompted if omitted)")
     ap.add_argument("--out", default=None, help="output file (info) or directory (dump)")
     ap.add_argument("--timeout", type=float, default=15.0)
     ap.add_argument("--cmd-timeout", type=float, default=30.0)
@@ -249,6 +250,8 @@ def main():
     ap.add_argument("--port-dump", type=int, default=45678)
     ap.add_argument("--only", action="append", help="only dump these mtd names/labels")
     args = ap.parse_args()
+    if args.password is None:
+        args.password = os.environ.get("ONT_PASSWORD") or getpass.getpass(f"Password for {args.user}@{args.host}: ")
     if args.mode == "info":
         return cmd_info(args)
     if not args.local_ip:

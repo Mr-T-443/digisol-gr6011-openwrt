@@ -8,6 +8,8 @@ Clean-room analysis on branch `feat/phase3-fxs-pcm` (Round 1 `f517e9c`, Round 2 
 
 ---
 
+> **Live status (`v28` / `a83a81c`):** `834-misc-add-rtl9603d-pcm.patch`, `CONFIG_REALTEK_RTL9603D_PCM=y`, and `pcm0: pcm@18008000` (`status = "okay"`, zero active writes at probe, `reset-gpios` still commented out) are live alongside Phase 2 EPON (`state up`, `dereg=0`). **Stage 0 & 2 passed live**; `v29` active PCM DMA and `0x18009000` DXS SPI probe are in progress. See also [`10-phase3-dxs-spi-protocol.md`](10-phase3-dxs-spi-protocol.md).
+
 ## 1. PCM Controller Register Map (`0x18008000..0x180080e0`)
 
 All 57 32-bit offsets (`0x00..0xe0`, 53 directly logged by the stock `voip/pcm/regs` dump routine `0x803ea2b0..0x803eaf2c` + 4 stride-inferred slots: `CH3TXBSA`/`CH3RXBSA` and `CH7TXBSA`/`CH7RXBSA`) map KSEG1 `0xb80080xx` to physical `0x180080xx`. `[V-stock]`

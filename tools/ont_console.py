@@ -4,6 +4,8 @@
 Only used to drive the stock login prompt and run read-only commands.
 """
 import argparse
+import getpass
+import os
 import re
 import sys
 import time
@@ -86,9 +88,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", nargs="?", default="id")
     ap.add_argument("--user", default="admin")
-    ap.add_argument("--password", default="stdONU101")
+    ap.add_argument("--password", default=None, help="device login password (or set ONT_PASSWORD; prompted if omitted)")
     ap.add_argument("--dev", default="/dev/ttyUSB0")
     args = ap.parse_args()
+    if args.password is None:
+        args.password = os.environ.get("ONT_PASSWORD") or getpass.getpass(f"Password for {args.user}: ")
     c = Console(args.dev)
     try:
         ok, out = c.login(args.user, args.password)

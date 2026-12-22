@@ -1,12 +1,12 @@
 # Task: Command-level U-Boot recovery & RAM-boot runbook for DIGISOL DG-GR6011 (RTL9607C, 16 MB SPI NOR)
 
-Working directory: `/home/shuhaib/routerv1`.
+Working directory: `<REPO_ROOT>`.
 
 ## Context
 - Target: DIGISOL DG-GR6011 (VSOL HG322G), Realtek RTL9607C, MIPS32 big-endian interAptiv, 128 MB RAM, 16 MB SPI NOR. Stock firmware unpacked read-only at `firmware/240813/` (`rootfs_tree/`, `uImage`, `uImage.kernel`, `dtb.dts`, `fwu.sh`).
 - Read first: `docs/research/02-boot-bringup.md` (another agent's boot/bringup research — verify and deepen it, don't blindly trust), `docs/analysis/01-stock-firmware-240813.md`.
 - GPL SDK source is cloned (sparse) at `research2/GPL-for-GP3000/` (`bootloader/u-boot-2020.01/`, `linux-5.10.x/`, etc.). Commit `5090fbcb6ba743dd7b1314811ef557bad0460147`. You may sparse-add more paths from that repo (e.g. `bootloader/`, `linux-5.10.x/arch/mips/`, `linux-5.10.x/drivers/mtd/`, `linux-5.10.x/drivers/net/ethernet/realtek/`) if needed; clone other repos only into `research2/`.
-- Fresh OpenWrt main checkout at `/home/shuhaib/routerv1/build/openwrt` (commit b4e9ce1383970bbc50b59e082eefb453ff5f34e3) — **READ-ONLY for you** (the main agent is editing/building it).
+- Fresh OpenWrt main checkout at `<REPO_ROOT>/build/openwrt` (commit b4e9ce1383970bbc50b59e082eefb453ff5f34e3) — **READ-ONLY for you** (the main agent is editing/building it).
 - Live unit: UART connected (`/dev/ttyUSB0`, 115200 8N1) and Ethernet (currently link-down, being debugged); main agent will run U-Boot/console commands. DO NOT touch `/dev/ttyUSB0`.
 
 ## Questions to answer
@@ -23,10 +23,10 @@ Working directory: `/home/shuhaib/routerv1`.
 7. **Risk list**: concrete failure modes to avoid (e.g., don't `saveenv` blindly before reading env; don't `sf erase` boot/env; don't write k0 without backup; don't pass huge images to `loady`; don't TFTP to overlapping address).
 
 ## Constraints
-- Write ONLY to `/home/shuhaib/routerv1/docs/research/03-uboot-recovery.md` (create it). You may clone/extract into `research2/` and use `/tmp`.
+- Write ONLY to `<REPO_ROOT>/docs/research/03-uboot-recovery.md` (create it). You may clone/extract into `research2/` and use `/tmp`.
 - Do NOT modify anything in `build/openwrt/`, `firmware/`, `docs/` other than the deliverable, do NOT touch `/dev/ttyUSB0`, do NOT connect to the device, do NOT spawn tmux sessions.
 - Cite exact source file paths + line numbers/snippets, and mark `[verified]` vs `[inferred]` vs `[unverified on GR6011]`.
 
 ## Deliverable
-`/home/shuhaib/routerv1/docs/research/03-uboot-recovery.md` with an actionable runbook at the top (numbered steps/commands for: capture bootlog/printenv, backup via Linux + U-Boot, TFTP/loady RAM boot of OpenWrt initramfs, persistent flash plan, recovery from brick). Print a short summary when done.
+`<REPO_ROOT>/docs/research/03-uboot-recovery.md` with an actionable runbook at the top (numbered steps/commands for: capture bootlog/printenv, backup via Linux + U-Boot, TFTP/loady RAM boot of OpenWrt initramfs, persistent flash plan, recovery from brick). Print a short summary when done.
 

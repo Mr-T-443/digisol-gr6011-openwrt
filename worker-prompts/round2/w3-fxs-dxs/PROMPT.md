@@ -1,7 +1,7 @@
 # Worker 3 (Round 2): Phase 3 FXS/DUSLIC XS Blocker Resolution & Safe Probe
 
 > **Environment:** You are an **API-only LLM worker** with NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-fxs-dxs/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-fxs-dxs/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Write full analysis + update summary to `~/gr6011-workers/w3-fxs-dxs/REPORT.md`. Push changes to branch **`feat/phase3-fxs-pcm`** (existing head: `f517e9c0133924a9e2ea131924206c5a95028e3e`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 

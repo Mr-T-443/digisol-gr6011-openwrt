@@ -1,12 +1,12 @@
 # Worker 2 (Round 6 — Phase 3 `v29`): Dedicated VoIP HW SPI Master (`0x18009000`) + Read-Only `DUSLIC XS` Probe
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-dxs-hwspi/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-dxs-hwspi/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Full report in `~/gr6011-workers/w2-dxs-hwspi/REPORT.md`. Push to branch **`feat/phase3-v29-dxs-hwspi`** (branched from `origin/feat/phase3-fxs-pcm @ a83a81c`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
 ## Context
-- `v28` (`a83a81c`) is LIVE on GR6011 alongside BSNL FTTH EPON (`state up`, `LLID 0x0033`, `dereg=0`):
+- `v28` (`a83a81c`) is LIVE on GR6011 alongside BSNL FTTH EPON (`state up`, `LLID <ASSIGNED_LLID>`, `dereg=0`):
   - `io_mode_en` RMW `0x000010d0 -> 0x000050d0` (`BIT(12)` `i2c_mst1` intact, `50: UU UU`, `SDS_CFG=0x0c`).
   - `ip_en_rst` `0xf000ffff -> 0xf400ffff` (`BIT(26)` un-gated PCM cleanly, zero bus hang).
 - Round 5 `w2-dxs-spi` (`47eede2`, merged) discovered **the dedicated VoIP HW SPI Master at `0x18009000..0x1800901c`** (completely separate from SPI NOR `0x18001200` `FM25Q128A`!), HW CS0, **polling mode (`nIrqNum = -1`)**, `gpio0-5` `RST#`.

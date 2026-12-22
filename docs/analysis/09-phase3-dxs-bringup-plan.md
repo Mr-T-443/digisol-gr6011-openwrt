@@ -9,6 +9,8 @@ Related docs & files on `feat/phase3-fxs-pcm`:
 
 ---
 
+> **Live status (`v28` / `a83a81c`):** Phase 1 & Phase 2 EPON are complete (`2.5 h` soak, `0` deregs, `0` FEC, `ERR: 0`). Stage 0 and Stage 2 passed live on `v28`; `v29` (PCM IRQ fix + `0x18009000` DXS HW SPI probe) is in progress. Keep `reset-gpios` commented out until PCB continuity confirms `gpio0-5`.
+
 ## 0. Hard Safety Limits & Non-Clobber Guards
 
 Stop immediately and disable SLIC linefeed / unload the module if **any** limit or guard below is violated.

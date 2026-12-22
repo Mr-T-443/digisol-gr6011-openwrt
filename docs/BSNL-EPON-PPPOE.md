@@ -36,7 +36,7 @@ uci commit network && /etc/init.d/network reload
 *(Note: `br-lan` / `lan1` at `192.168.3.1/24` is untouched. Because `firewall4` is
 omitted in the minimal `gr6011-squashfs.config`, do **not** leave a public IP exposed
 without firewall rules if using GR6011 as your primary router; install `firewall4` or
-use Option B below when routing through `bpir3`.)*
+use Option B below when routing through a downstream router.)*
 
 ### Verify PPPoE Bring-Up
 
@@ -69,9 +69,9 @@ uci commit gr6011 && uci commit network
 
 ---
 
-## 3. Option B — Transparent VLAN `202` Bridge to Downstream Router (`bpir3`)
+## 3. Option B — Transparent VLAN `202` Bridge to Downstream Router (Downstream Router)
 
-To keep BSNL PPPoE terminating on your downstream router (e.g. `bpir3` on VLAN `202`)
+To keep BSNL PPPoE terminating on your downstream router (for example, your main OpenWrt router on VLAN `202`)
 while keeping GR6011 management (`br-lan`, `192.168.3.1/24`) completely isolated on
 untagged `lan1`:
 

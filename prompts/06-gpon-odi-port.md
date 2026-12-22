@@ -1,9 +1,9 @@
 # Task: Concrete port design — `AndreZiviani/odi-oss` GPON MAC + `omcid` onto OpenWrt `realtek/rtl960x` for RTL9607C (Phase 2)
 
-Working directory: `/home/shuhaib/routerv1`.
+Working directory: `<REPO_ROOT>`.
 
 ## Context
-- Goal: native, clean-room, upstream-friendly GPON support on DIGISOL DG-GR6011 (VSOL HG322G), SoC Realtek **RTL9607C** (RTL9602C sibling), OpenWrt main `realtek/rtl960x` subtarget (kernel 6.18) at `/home/shuhaib/routerv1/build/openwrt` (**READ-ONLY for you**).
+- Goal: native, clean-room, upstream-friendly GPON support on DIGISOL DG-GR6011 (VSOL HG322G), SoC Realtek **RTL9607C** (RTL9602C sibling), OpenWrt main `realtek/rtl960x` subtarget (kernel 6.18) at `<REPO_ROOT>/build/openwrt` (**READ-ONLY for you**).
 - Must read:
   - `docs/research/01-pon-sota.md` — prior research recommending adapting `AndreZiviani/odi-oss` (GPL-2.0-or-later, Linux 6.18, RTL9602C GPON-only, ~9.6k LOC, data-driven `omcid` 99 MEs/941 attrs) onto OpenWrt's RTL960x switch regmap; vendor GPL drops are behavioral reference only (proprietary headers).
   - `docs/research/02-boot-bringup.md` and `docs/analysis/01-stock-firmware-240813.md` — stock PON stack, SerDes/lane init sequence, GPIOs, `pondetect`, BOSA/`rtkbosa`.
@@ -29,10 +29,10 @@ Working directory: `/home/shuhaib/routerv1`.
 7. **Risks, license, upstream strategy**: GPL-2.0-or-later compatibility, clean-room vs vendor code, maintainability (avoid copying vendor blobs), and list of files to add (with proposed paths) as a skeleton diff plan.
 
 ## Constraints
-- Write ONLY to `/home/shuhaib/routerv1/docs/research/04-gpon-odi-port.md` (create it). Temp files in `/tmp`; clones in `research/` only.
+- Write ONLY to `<REPO_ROOT>/docs/research/04-gpon-odi-port.md` (create it). Temp files in `/tmp`; clones in `research/` only.
 - Do NOT modify `build/openwrt/`, `firmware/`, `docs/` other than the deliverable, do NOT touch `/dev/ttyUSB0`, do NOT connect to the device, do NOT spawn tmux sessions.
 - Cite exact file paths/lines/registers; distinguish `[verified]` from `[inferred]`.
 
 ## Deliverable
-`/home/shuhaib/routerv1/docs/research/04-gpon-odi-port.md`: thorough engineering design + milestone plan + file-level skeleton. Print a short summary when done.
+`<REPO_ROOT>/docs/research/04-gpon-odi-port.md`: thorough engineering design + milestone plan + file-level skeleton. Print a short summary when done.
 

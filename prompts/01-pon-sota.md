@@ -2,7 +2,7 @@
 
 You are helping with an OpenWrt port to a DIGISOL DG-GR6011 ONU (a rebranded VSOL HG322G). Target SoC is Realtek RTL9607C (MIPS interAptiv, big-endian, 2 cores/4 threads, ~700-1150 MHz), 128 MB RAM, 16 MB SPI NOR flash, 1x GE LAN, 1x FXS, XPON (GPON + EPON dual mode).
 
-Stock firmware is a Realtek "Luna" SDK build: Linux 4.4.140, loaded modules include `omcidrv.ko`, `pf_rt_fc.ko`, `epon_drv.ko`, `epon_mpcp.ko`, `epon_polling.ko`, userspace `omci_app`, `eponoamd`. The unpacked stock firmware (rootfs tree, DTB, kernel payload) is at `/home/shuhaib/routerv1/firmware/240813/` on this machine (read-only for you: do NOT modify anything outside `/home/shuhaib/routerv1/docs/research/`, `/home/shuhaib/routerv1/research/` and `/tmp`).
+Stock firmware is a Realtek "Luna" SDK build: Linux 4.4.140, loaded modules include `omcidrv.ko`, `pf_rt_fc.ko`, `epon_drv.ko`, `epon_mpcp.ko`, `epon_polling.ko`, userspace `omci_app`, `eponoamd`. The unpacked stock firmware (rootfs tree, DTB, kernel payload) is at `<REPO_ROOT>/firmware/240813/` on this machine (read-only for you: do NOT modify anything outside `<REPO_ROOT>/docs/research/`, `<REPO_ROOT>/research/` and `/tmp`).
 
 OpenWrt main already has a `realtek/rtl960x` subtarget for RTL9607C/RTL8198D with working GMAC + DSA switch, but NO PON support.
 
@@ -17,11 +17,11 @@ OpenWrt main already has a `realtek/rtl960x` subtarget for RTL9607C/RTL8198D wit
    - `AndreZiviani/odi-oss` (RTL9602C / Lexra RLX5281 GPON+EPON stack, Linux 6.18, open omcid, PLOAM, FSM, switch CF/GEM tables) — status, license, how RTL9602C MAC compares to RTL9607C (same IP block? different?).
    - Any mainline Linux PON drivers (drivers/net/pon, net/pon?), `net: pcs`, `phylink` PON work, OpenWrt's PON efforts (EcoNet EN7528 GPON in g2425g-openwrt, Zyxel/EcoNet patches, `lantiq` pon, `mtk_eth` PON, `airoha` PON) and whether any generic PON framework exists.
    - Any 2025/2026 forum threads, GitHub repos, PRs, gists, blog posts, Chinese-language sources (CSDN, 恩山, right.com.cn, gitee, zhihu, coolapk etc.) about RTL9607C PON/OMCI/EPON open source or OpenWrt PON support.
-   - Status of OpenWrt forum thread "Support for RTL9607C / RTL8198D Realtek SoC" regarding PON (posts after #60 — there are 140+ posts; the local dump `/home/shuhaib/routerv1/docs/forum-240741.txt` only has partial content, check it and the live thread).
+   - Status of OpenWrt forum thread "Support for RTL9607C / RTL8198D Realtek SoC" regarding PON (posts after #60 — there are 140+ posts; the local dump `<REPO_ROOT>/docs/forum-240741.txt` only has partial content, check it and the live thread).
 
 3. **Register-level / reverse-engineering documentation** for RTL9607C PON and switch:
    - `svanheule.net/realtek`, jameywine's docs/site, ProMix0 repos, hack-gpon.org, Anime4000/RTL960x, the odi-oss docs, any leaked datasheets/register manuals.
-   - How the RTL9607C PON block is addressed (base addresses, register windows, IRQs), how the vendor Linux 4.4 kernel wires it (we have kernel strings in `/home/shuhaib/routerv1/firmware/240813/uImage.kernel` — a raw MIPS kernel payload you may inspect read-only with `strings`, `grep`, etc.).
+   - How the RTL9607C PON block is addressed (base addresses, register windows, IRQs), how the vendor Linux 4.4 kernel wires it (we have kernel strings in `<REPO_ROOT>/firmware/240813/uImage.kernel` — a raw MIPS kernel payload you may inspect read-only with `strings`, `grep`, etc.).
    - Differences between RTL9607C rev A and rev B, and between RTL9607C and RTL8198D PON blocks.
 
 4. **Realistic paths to a native, upstream-friendly GPON + EPON stack on OpenWrt 6.18 for this SoC** — evaluate options with effort/risk/reward, and give a concrete recommended architecture:
@@ -33,14 +33,14 @@ OpenWrt main already has a `realtek/rtl960x` subtarget for RTL9607C/RTL8198D wit
 
 ## Deliverable
 
-Write a thorough, well-structured Markdown document to `/home/shuhaib/routerv1/docs/research/01-pon-sota.md`:
+Write a thorough, well-structured Markdown document to `<REPO_ROOT>/docs/research/01-pon-sota.md`:
 - Executive summary with the recommended path and top 5 facts.
 - Sections per topic above with exact URLs, repo names + file paths + commit hashes, dates, and short quotes/snippets as evidence.
 - Clearly mark `[verified]` vs `[unverified/rumor]`.
 - A "what I could not find / open questions" section.
 - A list of the most promising local/remote source trees worth cloning next (URL + size estimate if known).
 
-You may clone repos into `/home/shuhaib/routerv1/research/` to inspect them (keep total size reasonable, use `--depth 1`), and use `curl`/web search freely. Do not touch any other files or tmux sessions.
+You may clone repos into `<REPO_ROOT>/research/` to inspect them (keep total size reasonable, use `--depth 1`), and use `curl`/web search freely. Do not touch any other files or tmux sessions.
 
 When finished, reply with a concise summary (<= 30 lines) and the path of the document.
 

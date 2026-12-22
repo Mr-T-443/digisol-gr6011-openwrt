@@ -1,9 +1,9 @@
 # Task: Static extraction of the complete hardware map for DIGISOL DG-GR6011 / VSOL HG322G (RTL9607C) from the stock firmware
 
-Working directory: `/home/shuhaib/routerv1`.
+Working directory: `<REPO_ROOT>`.
 
 ## Context
-- Stock firmware unpacked read-only at `/home/shuhaib/routerv1/firmware/240813/`: `rootfs_tree/` (full SquashFS root), `custconf_tree/` (custconf SquashFS), `uImage`, `uImage.kernel` (raw Linux 4.4.140 kernel with built-in drivers + appended DTB), `dtb.dts`.
+- Stock firmware unpacked read-only at `<REPO_ROOT>/firmware/240813/`: `rootfs_tree/` (full SquashFS root), `custconf_tree/` (custconf SquashFS), `uImage`, `uImage.kernel` (raw Linux 4.4.140 kernel with built-in drivers + appended DTB), `dtb.dts`.
 - Existing analysis docs you should read first: `docs/analysis/01-stock-firmware-240813.md` and `docs/research/02-boot-bringup.md` (they cover identity, boot, flash layout, DTB basics). Build on them; don't repeat at length.
 - We have a live unit on UART; the main agent will verify on hardware. Your job is to squeeze every hardware detail possible out of the stock firmware statically, so the live probe can be targeted and quick.
 
@@ -17,11 +17,11 @@ Working directory: `/home/shuhaib/routerv1`.
 7. **Upstream DTS implications**: list exact GPIO numbers to try for each LED/key and switch port/PHY combinations to test first on the live unit (ranked). Call out conflicts/unknowns.
 
 ## Constraints
-- Write ONLY to `/home/shuhaib/routerv1/docs/analysis/03-hardware-map-static.md` (create it). Temp files in `/tmp` only.
+- Write ONLY to `<REPO_ROOT>/docs/analysis/03-hardware-map-static.md` (create it). Temp files in `/tmp` only.
 - Do NOT modify anything in `firmware/`, do NOT touch `/dev/ttyUSB0`, do NOT run network scans or connect to the device, do NOT spawn tmux sessions.
 - You may copy firmware files to `/tmp` and use `strings`, `llvm-objdump`, `readelf`, `python3`, `mksquashfs/unsquashfs` etc. `firmware/240813/rootfs_tree` is already extracted; `custconf_tree` too.
 - Be empirical: cite exact strings/file paths; don't guess silently — mark guesses as `[inferred]`.
 
 ## Deliverable
-`/home/shuhaib/routerv1/docs/analysis/03-hardware-map-static.md` with a summary table at top (subsystem → finding → evidence → confidence → live test to confirm), followed by detailed sections. Print a short summary when done.
+`<REPO_ROOT>/docs/analysis/03-hardware-map-static.md` with a summary table at top (subsystem → finding → evidence → confidence → live test to confirm), followed by detailed sections. Print a short summary when done.
 

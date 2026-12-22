@@ -1,13 +1,13 @@
 # Worker 3 (Round 3): Phase 3 FXS/PCM Next Increment (Read-Only Kconfig + DTS Draft)
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-fxs-next/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-fxs-next/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Full report in `~/gr6011-workers/w3-fxs-next/REPORT.md`. Push changes to branch **`feat/phase3-fxs-pcm`** (existing head: `1bd41a6`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
 ## Context
 - `feat/phase3-fxs-pcm @ 1bd41a6` already resolved all 3 Round 1 FXS blockers (`SDS_CFG` conflict, GPIO `35` dead EVB vs `gpio0-5` reset, `IO_MODE_EN` `BIT(14)` disjoint from `i2c_mst1` `BIT(12)`).
-- Phase 2 EPON (`v25` @ `7eb33e2`) already registered `LLID 0x0033` on live BSNL fiber and is wrapping up `oam_tx`/`state operational` + PPPoE.
+- Phase 2 EPON (`v25` @ `7eb33e2`) already registered `LLID <ASSIGNED_LLID>` on live BSNL fiber and is wrapping up `oam_tx`/`state operational` + PPPoE.
 - Keep Phase 3 strictly **read-only and separate from `master`** until Phase 2 finishes.
 
 ## Your Tasks

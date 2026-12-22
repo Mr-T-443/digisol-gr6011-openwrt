@@ -1,18 +1,18 @@
 # Worker 2 (Round 4): Double-Check `v26` OAM Wire Bytes, `0x0f90` + `oamd` TLV Compatibility vs `00:13:25` OLT
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-oam-tlv/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-oam-tlv/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Write full audit to `~/gr6011-workers/w2-oam-tlv/REPORT.md`. If you find a genuine `oamd` or `rtl9603d_pon` TX-frame/OAM bug (not duplicating `w1-pbo-tx`'s PBO scheduler work), push minimal fix to branch **`fix/v27-oam-tlv`** (branched from `origin/master @ 01bc65e`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
-## Exact Live `v26` Wire Capture (BSNL Realtek `00:13:25` OLT, `LLID 0x0033`)
+## Exact Live `v26` Wire Capture (BSNL Realtek `00:13:25` OLT, `LLID <ASSIGNED_LLID>`)
 ```text
-RX #15 @90408ms len=60 sid=16 rsn=229 flags=0x0008 code=0x00 sa=00:13:25:88:00:a0
+RX #15 @90408ms len=60 sid=16 rsn=229 flags=0x0008 code=0x00 sa=<OLT_MAC>
   loc(v=1 rev=0 st=0x00 cfg=0x0f pdu=1518 oui=00:13:25 vnd=00000000)
   00: 01 80 c2 00 00 02 00 13 25 88 00 a0 88 09 03 00 08 00 01 10 01 00 00 00 0f 05 ee 00 13 25 00 00
   32: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 
-TX #19 @92161ms len=60 sid=8 tag2=0x0f90 flags=0x0030 code=0x00 sa=00:17:7c:cd:4c:5a
+TX #19 @92161ms len=60 sid=8 tag2=0x0f90 flags=0x0030 code=0x00 sa=<CLONED_EPON_MAC>
   loc(v=1 rev=0 st=0x00 cfg=0x14 pdu=1518 oui=00:17:7c vnd=7ccd4c5a)
   rem(v=1 rev=0 st=0x00 cfg=0x0f pdu=1518 oui=00:13:25 vnd=00000000)
   00: 01 80 c2 00 00 02 00 17 7c cd 4c 5a 88 09 03 00 30 00 01 10 01 00 00 00 14 05 ee 00 17 7c 7c cd

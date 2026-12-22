@@ -1,15 +1,15 @@
 # Worker 2 (Round 2): Static Pre-Build Audit of `v24` (`feat/v24-epon-oamd-dsa`)
 
 > **Environment:** You are an **API-only LLM worker** with NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-epon-check/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-epon-check/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Write full audit + fix list to `~/gr6011-workers/w2-epon-check/REPORT.md`. If you fix real bugs, push them to branch **`feat/v24-epon-oamd-dsa-fixes`** (branched from `origin/feat/v24-epon-oamd-dsa @ b2c498fc2d3ca0bbd3f8962fd0bfee489186722f`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
 ## Context
 - Target: `origin/feat/v24-epon-oamd-dsa @ b2c498fc2d3ca0bbd3f8962fd0bfee489186722f`.
-- Separate friend's server will compile `v24` with `./scripts/build-local.sh gr6011-squashfs.config /home/antigravity/build-openwrt` (OpenWrt `realtek/rtl960x`, Linux `6.18.68`, `mips_24kc_musl` BE).
-- Live hardware runs `lan1` at `192.168.3.1/24` connected to `bpir3` (`wan@eth0`). Losing `lan1` access on `v24` boot would force manual recovery upstairs.
-- Live BSNL OLT uses **EPON CTC OAM (`OUI 11:11:11`)**, no `MAC_KEY`, cloned MAC `00:17:7c:cd:4c:5a`, assigns LLID `0x0033`.
+- Separate friend's server will compile `v24` with `./scripts/build-local.sh gr6011-squashfs.config <BUILD_WORKDIR>` (OpenWrt `realtek/rtl960x`, Linux `6.18.68`, `mips_24kc_musl` BE).
+- Live hardware runs `lan1` at `192.168.3.1/24` connected to your upstream router (`wan@eth0`). Losing `lan1` access on `v24` boot would force manual recovery upstairs.
+- Live BSNL OLT uses **EPON CTC OAM (`OUI 11:11:11`)**, no `MAC_KEY`, cloned MAC `<CLONED_EPON_MAC>`, assigns LLID `<ASSIGNED_LLID>`.
 
 ## Your Tasks (Static Audit — NO OpenWrt Compile)
 1. **OpenWrt Build-Blocker Audit on `b2c498f`:**

@@ -1,15 +1,15 @@
 # Worker 1 (Round 4): Fix `RTL9603CVD` `PBO_US` Scheduler (`tcont_en=0`, `qmap=0`, `sid2qid=0`) so OAM + Data TX Hit Fiber
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w1-pbo-tx/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w1-pbo-tx/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Write full analysis + patch summary to `~/gr6011-workers/w1-pbo-tx/REPORT.md`. Push fix to branch **`fix/v27-pbo-us-sched`** (branched from `origin/master @ 01bc65e`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
 ## Live `v26` (`01bc65e`) Evidence — 100% Smoking Gun!
-- `v26` flashed & booted cleanly (zero crashes), **`pon0` UP isolated from `br-lan`**, **`LLID 0x0033`** registered in 1.2s, optical TX **`+2.11 dBm` (`11.3 mA`)**, `rx power = 4.9 uW`, `fec_corr=0`, `crc8=0`, `reg_ack=1`, `rpt0=10637`, `gate0=21271`.
+- `v26` flashed & booted cleanly (zero crashes), **`pon0` UP isolated from `br-lan`**, **`LLID <ASSIGNED_LLID>`** registered in 1.2s, optical TX **`+2.11 dBm` (`11.3 mA`)**, `rx power = 4.9 uW`, `fec_corr=0`, `crc8=0`, `reg_ack=1`, `rpt0=10637`, `gate0=21271`.
 - **Exact `oam_dump` capture (`tag2=0x0f90`, `sid=8`):**
 ```text
-cfg: mode=epon epon_mac=00:17:7c:cd:4c:5a oam_up=0 tx_tag2=0x0f90 tx_sid=-1
+cfg: mode=epon epon_mac=<CLONED_EPON_MAC> oam_up=0 tx_tag2=0x0f90 tx_sid=-1
 sw:  rma01=0x00000020 rma02=0x0000001f parser=0x00000000 mux=0x00000000 en=0x00000010 prio=0x00000007
 cpu: ctag_ins=0x00000001 ctag_aware=0x00000001 oam_mib_p4=w0:20,w1:16 tx_ctl=0x00000000 mpcp_ctr=0x00000000
 cnt: oam_rx=16 rx_drop=0 oam_tx=20 tx_drop=0 gate_rx=0 reg=1 dereg=0 ref=0
