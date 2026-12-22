@@ -18,6 +18,7 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
+#include <linux/gpio/consumer.h>
 #include <linux/if_ether.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -79,6 +80,8 @@ struct rtl9603d_pon {
 	void __iomem *gpon;
 	void __iomem *pbo;
 	void __iomem *sysctl;
+	void __iomem *gpio0;
+	struct gpio_desc *tx_disable_gpio;
 	phys_addr_t pbo_us_phys;
 	phys_addr_t pbo_ds_phys;
 
@@ -142,13 +145,38 @@ struct rtl9603d_pon {
 	struct dentry *dbg_dir;
 };
 
+/*
+ * Drive the board's hard TX_DISABLE line (SoC gpio0-2, active-high = laser OFF).
+ * On RTL9603CVD, IO_GPIO_EN is at switch offset 0x00003c (stock REG[20]); ensure
+ * BIT(2) is set so pin 2 is routed to the GPIO controller rather than floating
+ * high on the un-muxed pad.
+ */
+static void rtl9603d_tx_disable_gpio_set(struct rtl9603d_pon *p, bool disable)
+{
+	const u32 bit = BIT(RTL9603D_TX_DIS_GPIO_PIN);
+
+	regmap_update_bits(p->switch_regmap, RTL9603D_IO_GPIO_EN, bit, bit);
+
+	if (p->tx_disable_gpio) {
+		gpiod_set_value(p->tx_disable_gpio, disable ? 1 : 0);
+		return;
+	}
+
+	if (p->gpio0) {
+		u32 dat = readl(p->gpio0 + RTL9603D_GPIO_DAT);
+		u32 dir = readl(p->gpio0 + RTL9603D_GPIO_DIR);
+
+		dat = disable ? (dat | bit) : (dat & ~bit);
+		writel(dat, p->gpio0 + RTL9603D_GPIO_DAT);
+		writel(dir | bit, p->gpio0 + RTL9603D_GPIO_DIR);
+	}
+}
+
 static inline void sds_keep_laser_off(struct rtl9603d_pon *p)
 {
 	u32 v;
 
-	v = readl(p->serdes + RTL9603D_WSDS_ANA_00);
-	v |= RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC;
-	writel(v, p->serdes + RTL9603D_WSDS_ANA_00);
+	rtl9603d_tx_disable_gpio_set(p, true);
 
 	v = readl(p->serdes + RTL9603D_WSDS_DIG_18);
 	v &= ~(RTL9603D_WSDS_DIG_18_BURST_OE |
@@ -177,9 +205,8 @@ static inline void sds_enable_laser(struct rtl9603d_pon *p)
 	     BIT(7);
 	writel(v, p->serdes + RTL9603D_WSDS_DIG_18);
 
-	v = readl(p->serdes + RTL9603D_WSDS_ANA_00);
-	v &= ~RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC;
-	writel(v, p->serdes + RTL9603D_WSDS_ANA_00);
+	/* Release hard TX_DISABLE (gpio0-2 LOW) last, only on explicit opt-in. */
+	rtl9603d_tx_disable_gpio_set(p, false);
 	p->laser_on = true;
 }
 
@@ -1536,6 +1563,26 @@ static int rtl9603d_pon_epon_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pon_epon);
 
+static void rtl9603d_seq_gpio_regs(struct seq_file *s, struct rtl9603d_pon *p)
+{
+	u32 cnr = 0, r04 = 0, dir = 0, dat = 0;
+	u32 r38 = 0, gpio_en0 = 0, io_mode = 0;
+	int gval = p->tx_disable_gpio ? gpiod_get_value(p->tx_disable_gpio) : -1;
+
+	if (p->gpio0) {
+		cnr = readl(p->gpio0 + RTL9603D_GPIO_CNR);
+		r04 = readl(p->gpio0 + RTL9603D_GPIO_RSV);
+		dir = readl(p->gpio0 + RTL9603D_GPIO_DIR);
+		dat = readl(p->gpio0 + RTL9603D_GPIO_DAT);
+	}
+	regmap_read(p->switch_regmap, RTL9603D_IO_REG_0x38, &r38);
+	regmap_read(p->switch_regmap, RTL9603D_IO_GPIO_EN, &gpio_en0);
+	regmap_read(p->switch_regmap, RTL9603D_IO_MODE_EN, &io_mode);
+	seq_printf(s,
+		   "gpio_regs cnr=0x%08x r04=0x%08x dir=0x%08x dat=0x%08x io_gpio_en0=0x%08x r38=0x%08x io_mode_en=0x%08x tx_dis_gpio=%d\n",
+		   cnr, r04, dir, dat, gpio_en0, r38, io_mode, gval);
+}
+
 static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 {
 	struct rtl9603d_pon *p = s->private;
@@ -1615,6 +1662,7 @@ static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 			   readl(p->pbo + RTL9603D_PBO_US_SIDVALID),
 			   readl(p->pbo + RTL9603D_PBO_US_CTRL),
 			   readl(p->pbo + RTL9603D_PBO_DS_CTRL));
+	rtl9603d_seq_gpio_regs(s, p);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_epon_status);
@@ -2032,6 +2080,7 @@ static int rtl9603d_pon_status_show(struct seq_file *s, void *unused)
 	} else {
 		seq_puts(s, "pbo:               gated off (skipped safely)\n");
 	}
+	rtl9603d_seq_gpio_regs(s, p);
 
 	return 0;
 }
@@ -2078,6 +2127,17 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	p->sysctl = devm_ioremap(dev, 0x18000000, 0x700);
 	if (!p->sysctl)
 		return -ENOMEM;
+
+	p->gpio0 = devm_ioremap(dev, RTL9603D_GPIO0_PHYS, RTL9603D_GPIO0_SIZE);
+	if (!p->gpio0)
+		dev_warn(dev, "failed to map gpio0 regs for diagnostics\n");
+
+	/* Request TX_DISABLE asserted (HIGH = laser OFF) before touching PON. */
+	p->tx_disable_gpio = devm_gpiod_get_optional(dev, "tx-disable",
+						     GPIOD_OUT_HIGH);
+	if (IS_ERR(p->tx_disable_gpio))
+		return dev_err_probe(dev, PTR_ERR(p->tx_disable_gpio),
+				     "failed to get tx-disable gpio\n");
 
 	if (!of_reserved_mem_region_to_resource_byname(np, "pbo-us", &res))
 		p->pbo_us_phys = res.start;
