@@ -1,6 +1,6 @@
 # DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v19`), Recovery & Next Steps
 
-> **Latest live flash build:** `v19` (`85eaceb` / `e6287a8`, `OpenWrt` pinned to `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`, CI squashfs run `50997479230`, SHA-256 `189e110d06971039b44f0729cb3676b1f17be17da43488f41e83961457d74ed7`).
+> **Latest live flash build:** `v20` (`76e983f`, `OpenWrt` pinned to `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`, CI squashfs run `51019492186`, SHA-256 `c041e73b132b767b1e767f895f7b1988e2bd4d3e3d0050ad84d3a4de7edc99c4`, initramfs run `51019489108`, SHA-256 `e019f15bb331709421ba210773debea7a8ee0a041f1e0fddd10e797acbb72cad`).
 
 ---
 
@@ -23,7 +23,8 @@
 | **v16** | `8f400a1` | Safe laser-OFF `rtl9603d-pon` probe + `reserved-memory` (`0x02f00000`/`0x03f00000`) | Discovered real `SDS_CFG = 0x1b000200` (default `0x1f` = OFF); live-woke GPON MAC (`rst_done=1`, `onu_ctrl=0x0000ff01` `O1_INITIAL`, `ds_los=0x00000100`) & verified both PBO US/DS `INIT_DONE = 1` |
 | **v17** | `16eb9cf` | Fixed `SDS_CFG=0x000200`, baked PBO init, added full `open-dfp-34x-2c` PON class | Missing `IFLA_GEM_*` enum (`uapi/linux/if_link.h` in upstream) |
 | **v18** | `f5b4b69` | Added `#ifndef IFLA_GEM_MAX` `IFLA_GEM_*` enums in `include/uapi/linux/pon.h` | **Phase 2b LIVE & persistent on flash!** `pon0`, `/dev/pon0omci0` (`253:0`), `awake=1 pbo=1 omci=1`, `0x1b0001d0` untouched, `602/388 Mbps`, laser strictly OFF |
-| **v19** | `85eaceb` | Added `pon_device_register()` (`pon` genl live status) + read-only `debugfs/rtl9603d-pon/epon` | **Current flash build!** Cold-boot verified via `relay.py off 4`, `awake=1 pbo=1 omci=1 pondev=1`, live EPON dump (`67/69` exact match, ticking `EPON_LOCAL_TIME`), `604/392 Mbps`, `0` drops, `8.8 MiB` free overlay, `40.0 °C` |
+| **v19** | `85eaceb` | Added `pon_device_register()` (`pon` genl live status) + read-only `debugfs/rtl9603d-pon/epon` | Cold-boot verified via `relay.py off 4`, `awake=1 pbo=1 omci=1 pondev=1`, live EPON dump (`67/69` exact match, ticking `EPON_LOCAL_TIME`), `604/392 Mbps`, `0` drops, `8.8 MiB` free overlay, `40.0 °C` |
+| **v20** | `76e983f` | Persistent `eth0` IRQ 26 → `CPU1` (`gr6011-tune`), `GN25L95` cold-boot `rtkbosa_k.bin` loader (`gr6011-bosa`, `PERSIST_OFF` `0xc7=0x03` written first), EPON mode (`SDS_CFG=0x0c` default) + lock-free `epon_mac` cloning + `epon_status`/`epon_cdr_reset`/`epon_reg_req`/opt-in `laser` debugfs + `RTL9607C` `0x032e80..` counters, `dnsmasq`, `ppp`, `ppp-mod-pppoe`, `libmnl`, removed `CONFIG_DEVMEM=y` from `config-6.18`, added `gr6011-pon-check` | **Current flash build (`5,738,767 B`)!** Cold-boot verified via `relay.py off 4` (`ERR: 0`, auto-init in `34.5 s`): `temp1_input=32684` (`32.68 °C`), `in0_input=3245` (`3.245 V`), `T2 b1=0c b7=00 c7=03` (laser OFF), `eth0 irq=26 eff=2` (`CPU1`), `epon_mac` clone live-verified (`00:17:7c:cd:4c:5a` without `MAC_KEY`), `dnsmasq` active on `192.168.1.1/24` (`100–249`), `pppd`/`pppoe.so` ready, `devmem`/`/dev/mem` absent, `8.6 MiB` free JFFS2 `/overlay` |
 
 ---
 
