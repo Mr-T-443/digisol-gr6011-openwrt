@@ -115,9 +115,12 @@ static void build_synthetic_fw(uint8_t *buf, size_t total)
 	put_be32(buf + 0x04U, (uint32_t)(total - 0x2cU));
 	memcpy(buf + 0x08U, "DXSF", 4);
 	put_be32(buf + 0x0cU, 0x02010300U);
-	put_be32(buf + 0x18U, 16U);
-	put_be32(buf + 0x20U, 8U);
-	put_be32(buf + 0x28U, (uint32_t)(total - 0x2cU - 24U));
+	put_be32(buf + 0x14U, 0U);
+	put_be32(buf + 0x18U, 32U);
+	put_be32(buf + 0x1cU, 32U);
+	put_be32(buf + 0x20U, 28U);
+	put_be32(buf + 0x24U, 60U);
+	put_be32(buf + 0x28U, (uint32_t)(total - 0x2cU - 60U));
 	memcpy(buf + total - 12U, "DXS2", 4);
 }
 
@@ -131,35 +134,30 @@ static void build_synthetic_bbd(uint8_t *buf, size_t total)
 	buf[total - 5U] = 0x33U;
 }
 
-static void test_containers_and_chunks(void)
+static void test_fw_section_select(const struct dxs_fw_info *fwi, size_t total)
 {
-	struct dxs_fw_info fwi;
-	struct dxs_bbd_info bbdi;
+	size_t sec_off = 0U, sec_len = 0U;
+
+	/* Stock 0x8041c490 section selector */
+	assert(dxs_select_fw_section(fwi, total, 1U, false,
+				     &sec_off, &sec_len) == DXS_OK);
+	assert(sec_off == 0x2cU && sec_len == 32U);
+	assert(dxs_select_fw_section(fwi, total, 2U, true,
+				     &sec_off, &sec_len) == DXS_OK);
+	assert(sec_off == 0x2cU + 32U && sec_len == 4U); /* 28 - 24 */
+	assert(dxs_select_fw_section(fwi, total, 2U, false,
+				     &sec_off, &sec_len) == DXS_OK);
+	assert(sec_off == 0x2cU + 60U && sec_len == 12U); /* 36 - 24 */
+	assert(dxs_select_fw_section(fwi, total, 3U, false,
+				     &sec_off, &sec_len) == DXS_ERR_BADFMT);
+}
+
+static void test_chunk_boundaries(void)
+{
 	struct dxs_mbx_chunk ch;
-	static uint8_t fw[128];
-	static uint8_t bbd[64];
-	size_t cursor = 0U;
-	size_t sum = 0U;
+	size_t cursor = 0U, sum = 0U;
 	unsigned int steps = 0U;
 
-	build_synthetic_fw(fw, sizeof(fw));
-	build_synthetic_bbd(bbd, sizeof(bbd));
-
-	assert(dxs_parse_fw_header(fw, sizeof(fw), &fwi) == DXS_OK);
-	assert(fwi.magic_offset == 8U && fwi.version == 0x02010300U);
-	assert(fwi.has_dxs2_trailer);
-	assert(dxs_parse_fw_header(fw, sizeof(fw) - 1U, &fwi) == DXS_ERR_BADFMT);
-	assert(dxs_parse_fw_header(fw, 10U, &fwi) == DXS_ERR_BADFMT);
-	assert(dxs_parse_fw_header(fw, DXS_MAX_FW_SIZE + 1U, &fwi) ==
-	       DXS_ERR_BADFMT);
-
-	assert(dxs_parse_bbd_header(bbd, sizeof(bbd), &bbdi) == DXS_OK);
-	assert(bbdi.magic_offset == 8U && bbdi.has_end_marker);
-	bbd[sizeof(bbd) - 8U] = 0x00U;
-	assert(dxs_parse_bbd_header(bbd, sizeof(bbd), &bbdi) == DXS_ERR_BADFMT);
-	assert(dxs_parse_bbd_header(bbd, 10U, &bbdi) == DXS_ERR_BADFMT);
-
-	/* Chunking boundary test: 61 bytes across 28-byte aligned payload limit */
 	while (cursor < 61U) {
 		assert(dxs_mbx_chunk_next(61U, cursor, DXS_MBX_MAX_PAYLOAD,
 					  &ch) == DXS_OK);
@@ -175,6 +173,38 @@ static void test_containers_and_chunks(void)
 	assert(dxs_mbx_chunk_next(61U, 0U, 3U, &ch) == DXS_ERR_INVAL);
 }
 
+static void test_containers_and_chunks(void)
+{
+	struct dxs_fw_info fwi;
+	struct dxs_bbd_info bbdi;
+	static uint8_t fw[140];
+	static uint8_t bbd[64];
+
+	build_synthetic_fw(fw, sizeof(fw));
+	build_synthetic_bbd(bbd, sizeof(bbd));
+
+	assert(dxs_parse_fw_header(fw, sizeof(fw), &fwi) == DXS_OK);
+	assert(fwi.magic_offset == 8U && fwi.version == 0x02010300U);
+	assert(fwi.sec1_off == 0U && fwi.sec1_len == 32U);
+	assert(fwi.sec2_off == 32U && fwi.sec2_len == 28U);
+	assert(fwi.sec3_off == 60U && fwi.sec3_len == 36U);
+	assert(fwi.has_dxs2_trailer);
+
+	test_fw_section_select(&fwi, sizeof(fw));
+	assert(dxs_parse_fw_header(fw, sizeof(fw) - 1U, &fwi) == DXS_ERR_BADFMT);
+	assert(dxs_parse_fw_header(fw, 10U, &fwi) == DXS_ERR_BADFMT);
+	assert(dxs_parse_fw_header(fw, DXS_MAX_FW_SIZE + 1U, &fwi) ==
+	       DXS_ERR_BADFMT);
+
+	assert(dxs_parse_bbd_header(bbd, sizeof(bbd), &bbdi) == DXS_OK);
+	assert(bbdi.magic_offset == 8U && bbdi.has_end_marker);
+	bbd[sizeof(bbd) - 8U] = 0x00U;
+	assert(dxs_parse_bbd_header(bbd, sizeof(bbd), &bbdi) == DXS_ERR_BADFMT);
+	assert(dxs_parse_bbd_header(bbd, 10U, &bbdi) == DXS_ERR_BADFMT);
+
+	test_chunk_boundaries();
+}
+
 static void test_mailbox_framing_and_events(void)
 {
 	struct dxs_mbx_hdr h = {
@@ -186,20 +216,27 @@ static void test_mailbox_framing_and_events(void)
 	uint8_t frame[32];
 	const uint8_t c0[4] = { 0x32U, 0x01U, 0x00U, 0x0cU };
 	const uint8_t c1[4] = { 0x02U, 0x01U, 0x03U, 0x00U };
-	uint8_t ev_buf[8];
+	const uint8_t wedge[4] = { 0xf1U, 0xf1U, 0xf1U, 0xf1U };
 	const uint8_t bad0[4] = { 0U, 0U, 0U, 0U };
 	const uint8_t bad1[4] = { 0U, 0U, 0U, 0U };
+	uint8_t ev_buf[8];
 	size_t flen = 0U;
 	enum dxs_event_type ev = DXS_EV_NONE;
 	uint8_t code = 0U;
 
-	/* Verified live v30 reg 0x18 = 0x0610 -> 12 B outbox, 32 B inbox free */
+	assert(dxs_word_is_wedged(0xf1f1U));
+	assert(dxs_word_is_wedged(0xffffU));
+	assert(!dxs_word_is_wedged(0x0610U));
 	assert(dxs_mbx_outbox_bytes(0x0610U) == 12U);
 	assert(dxs_mbx_inbox_free_bytes(0x0610U) == 32U);
 
 	assert(dxs_mbx_build_hdr(&h) == DXS_MBX_HDR_CAP0_RD);
 	h.ecmd = 0x03U;
 	assert(dxs_mbx_build_hdr(&h) == DXS_MBX_HDR_CAP1_RD);
+	h.mod = 0x07U;
+	h.ecmd = 0x06U;
+	h.len = 12U;
+	assert(dxs_mbx_build_hdr(&h) == DXS_MBX_HDR_FW_MODE_RD);
 
 	h.len = 29U;
 	assert(dxs_mbx_pack_frame(&h, c0, frame, sizeof(frame), &flen) ==
@@ -209,8 +246,8 @@ static void test_mailbox_framing_and_events(void)
 	assert(caps.prod_id == 0x3201U && caps.hw_rev == 0x000cU);
 	assert(caps.fw_ver == 0x02010300U);
 	assert(dxs_mbx_decode_caps(bad0, bad1, &caps) == DXS_ERR_IO);
+	assert(dxs_mbx_decode_caps(wedge, c1, &caps) == DXS_ERR_IO);
 
-	/* Events: OFF_HOOK, DTMF, SYS FAULT */
 	memset(ev_buf, 0, sizeof(ev_buf));
 	ev_buf[2] = DXS_EV_CLS_SIG;
 	ev_buf[7] = DXS_EV_SIG_OFF_HOOK;
@@ -227,7 +264,6 @@ static void test_mailbox_framing_and_events(void)
 	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
 	assert(ev == DXS_EV_FAULT && code == 0x42U);
 
-	/* PCM & Linefeed builders (ring rejected when allow_ring == false) */
 	pcfg.dcl_khz = 2048U;
 	pcfg.rx_slot = 0U;
 	pcfg.tx_slot = 0U;
@@ -236,6 +272,11 @@ static void test_mailbox_framing_and_events(void)
 	pcfg.rx_falling = true;
 	assert(dxs_build_pcm_frame(0U, &pcfg, ev_buf) == DXS_OK);
 	assert(ev_buf[0] == 0x06U && ev_buf[3] == 0x04U);
+	assert(dxs_build_pcm_loop_frame(0U, 0U, true, ev_buf) == DXS_OK);
+	assert(ev_buf[2] == 0x04U && ev_buf[3] == 0x04U && ev_buf[7] == 0x01U);
+	assert(dxs_build_pcm_loop_frame(0U, 0U, false, ev_buf) == DXS_OK);
+	assert(ev_buf[7] == 0x00U);
+	assert(dxs_build_pcm_loop_frame(32U, 0U, true, ev_buf) == DXS_ERR_INVAL);
 	assert(dxs_build_lf_frame(0U, DXS_LF_RINGING, false, ev_buf) ==
 	       DXS_ERR_PERM);
 	assert(dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, ev_buf) == DXS_OK);
@@ -273,7 +314,7 @@ static void test_lifecycle_and_safety(void)
 	static struct dxs_ops ops;
 	static struct dxs_dev dev;
 	struct dxs_pcm_cfg pcfg;
-	static uint8_t fw[128];
+	static uint8_t fw[140];
 	static uint8_t bbd[64];
 	enum dxs_event_type ev = DXS_EV_NONE;
 	uint8_t code = 0U;
@@ -285,6 +326,8 @@ static void test_lifecycle_and_safety(void)
 	hw.prod_id = 0xffffU;
 	assert(dxs_init(&dev, &ops) == DXS_OK);
 	assert(dxs_identify(&dev) == DXS_ERR_IO);
+	hw.prod_id = 0xf1f1U;
+	assert(dxs_identify(&dev) == DXS_ERR_IO);
 
 	hw.prod_id = 0x3201U;
 	assert(dxs_identify(&dev) == DXS_OK);
@@ -293,7 +336,6 @@ static void test_lifecycle_and_safety(void)
 	assert(dxs_boot_and_calibrate(&dev, fw, sizeof(fw), NULL, 0U) ==
 	       DXS_ERR_BADFMT);
 
-	/* Cal timeout -> FAULT + POWER_DOWN + explicit recover */
 	assert(dxs_boot_and_calibrate(&dev, fw, sizeof(fw), bbd, sizeof(bbd)) ==
 	       DXS_OK);
 	hw.now += 4999U;
@@ -305,7 +347,6 @@ static void test_lifecycle_and_safety(void)
 	assert(dxs_set_linefeed(&dev, DXS_LF_STANDBY, 0U) == DXS_ERR_STATE);
 	assert(dxs_recover(&dev) == DXS_OK && dev.phase == DXS_PH_UNINIT);
 
-	/* Clean cal -> PCM -> ring cap -> ring-trip */
 	assert(dxs_identify(&dev) == DXS_OK);
 	assert(dxs_boot_and_calibrate(&dev, fw, sizeof(fw), bbd, sizeof(bbd)) ==
 	       DXS_OK);

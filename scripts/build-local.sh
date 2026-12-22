@@ -31,6 +31,16 @@ cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/l
 cp -r "${REPO_ROOT}/openwrt-port/target/linux/realtek/"* "${OW}/target/linux/realtek/"
 rm -rf "${OW}/package/oamd"
 cp -r "${REPO_ROOT}/openwrt-port/package/oamd" "${OW}/package/oamd"
+
+# Stage optional rtkfxs-selftest package (enable with CONFIG_PACKAGE_rtkfxs-selftest=y).
+rm -rf "${OW}/package/utils/rtkfxs-selftest"
+mkdir -p "${OW}/package/utils/rtkfxs-selftest/src"
+cp -r "${REPO_ROOT}/openwrt-port/package/utils/rtkfxs-selftest/"*   "${OW}/package/utils/rtkfxs-selftest/"
+cp "${REPO_ROOT}/tools/rtkfxs_selftest.c"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
+cp "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
+cmp -s "${REPO_ROOT}/tools/rtkfxs_selftest.c"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
+cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
+
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
 if [ ! -d "${OW}/feeds/packages" ]; then

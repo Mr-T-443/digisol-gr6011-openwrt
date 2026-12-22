@@ -11,6 +11,8 @@
  *   - VoIP HW SPI master: 0x18009000..0x1800901c (NOT SPI NOR 0x18001200)
  *   - HW CS0 via SPITCR[31:26], polling mode (nIrqNum = -1, no SLIC INT#)
  *   - Reset candidate: gpio0-5 active-low (never gpio1-3 or gpio0-2)
+ *   - Stock 0x80413778 / 0x804134a4 limit every DXS_REG_MBX_DATA (0x14)
+ *     SPI transaction to <= 4 payload bytes (tx_len <= 6 including [0x7e, 0x14]).
  */
 
 #ifndef _RTL9603D_DXS_PROTO_H
@@ -46,14 +48,21 @@
 #define DXS_SPI_CMD_READ		0xbeU
 #define DXS_SPI_CMD_WRITE		0x7eU
 #define DXS_SPI_RX_MODE3_LEN		10U
+#define DXS_SPI_MAX_DATA_BYTES		4U	/* stock 0x80413804 / 0x80413518 */
 
 #define DXS_REG_ACCESS			0x06U
 #define DXS_REG_STAT0			0x10U
 #define DXS_REG_STAT1			0x12U
 #define DXS_REG_MBX_DATA		0x14U
 #define DXS_REG_MBX_STAT		0x18U
+#define DXS_REG_FW_CTRL			0x20U	/* stock 0x80415adc: 0=halt, 3=run */
 #define DXS_REG_INBOX_FREE		0x24U
 #define DXS_REG_SCRATCH			0x48U
+
+#define DXS_FW_CTRL_HALT		0x0000U
+#define DXS_FW_CTRL_START		0x0003U
+#define DXS_REG_WEDGED_F1		0xf1f1U
+#define DXS_REG_WEDGED_FF		0xffffU
 
 /* Mailbox framing (stock 0x80413cc0 / 0x80413df8 / 0x80413f34 / 0x804141d0). */
 #define DXS_MBX_HDR_LEN			4U
@@ -73,13 +82,18 @@
 /* Verified stock mailbox command headers (BE u32: cmd|ch|mod:ecmd|len_bytes). */
 #define DXS_MBX_HDR_CAP0_RD		0x86000204U	/* 0x80415f84: cap/ver 0 */
 #define DXS_MBX_HDR_CAP1_RD		0x86000304U	/* 0x80415f94: cap/rev 1 */
+#define DXS_MBX_HDR_FW_MODE_RD		0x8600e60cU	/* 0x80415a18 / 0x80416110: 12 B */
 #define DXS_MBX_HDR_CH_STATUS_RD	0x81000414U	/* 0x80417820: 20 B */
-#define DXS_MBX_HDR_INIT_WR		0x01000704U	/* 0x80415bd0: 4 B */
+#define DXS_MBX_HDR_INIT_WR		0x01000704U	/* 0x80415bd0: ch0 PRAM init */
+#define DXS_MBX_HDR_INIT_CH1_WR		0x01010704U	/* 0x80415c24: ch1 PRAM init */
 #define DXS_MBX_HDR_TELEM_RD		0x8000091cU	/* 0x8041afe0: 28 B */
 
+/* Stock 0x8041e000..0x8041e260 PCM internal loop header (ch/slot=0). */
+#define DXS_MBX_HDR_PCM_LOOP		0x00000404U
+
 /*
- * Provisional v31 sub-opcodes [O: confirm exact sub-codes against live v31
- * response or drv_tapi_dxs headers before relying on energizing linefeed].
+ * Provisional v31/v32 sub-opcodes [O: confirm against live response before
+ * relying on energizing linefeed].
  */
 #define DXS_MBX_ECMD_FW_CHUNK		0x05U
 #define DXS_MBX_ECMD_BBD_CHUNK		0x06U
@@ -157,8 +171,11 @@ struct dxs_fw_info {
 	size_t payload_offset;
 	size_t payload_len;
 	uint32_t version;
+	uint32_t sec1_off;
 	uint32_t sec1_len;
+	uint32_t sec2_off;
 	uint32_t sec2_len;
+	uint32_t sec3_off;
 	uint32_t sec3_len;
 	bool has_dxs2_trailer;
 };
@@ -227,10 +244,6 @@ struct dxs_telemetry {
 	uint32_t mbx_fw_ver;
 };
 
-/*
- * Abstract SPI & platform ops.
- * In kernel bring-up, bind transfer() to the 0x18009000 HW SPI master.
- */
 struct dxs_ops {
 	void *ctx;
 	int (*probe_id)(void *ctx, struct dxs_chip_id *out);
@@ -259,6 +272,9 @@ struct dxs_dev {
 /* Container & lifecycle helpers. */
 int dxs_parse_fw_header(const uint8_t *buf, size_t len,
 			struct dxs_fw_info *out);
+int dxs_select_fw_section(const struct dxs_fw_info *info, size_t total_len,
+			  uint8_t boot_mode, bool ext_flag,
+			  size_t *off_out, size_t *len_out);
 int dxs_parse_bbd_header(const uint8_t *buf, size_t len,
 			 struct dxs_bbd_info *out);
 int dxs_init(struct dxs_dev *dev, const struct dxs_ops *ops);
@@ -275,6 +291,7 @@ int dxs_tick(struct dxs_dev *dev, enum dxs_event_type *ev_out,
 	     uint8_t *code_out);
 
 /* Wire-level mailbox framing helpers (endian-safe BE on any host/target). */
+bool dxs_word_is_wedged(uint16_t val);
 uint16_t dxs_mbx_inbox_free_bytes(uint16_t reg18_val);
 uint16_t dxs_mbx_outbox_bytes(uint16_t reg18_val);
 uint32_t dxs_mbx_build_hdr(const struct dxs_mbx_hdr *h);
@@ -288,6 +305,8 @@ int dxs_mbx_decode_event(const uint8_t *frame, size_t len,
 			 enum dxs_event_type *ev_out, uint8_t *code_out);
 int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
 			uint8_t out[8]);
+int dxs_build_pcm_loop_frame(uint8_t tx_slot, uint8_t rx_slot, bool enable,
+			     uint8_t out[8]);
 int dxs_build_lf_frame(uint8_t ch, enum dxs_linefeed lf, bool allow_ring,
 		       uint8_t out[8]);
 int dxs_build_cal_frame(uint8_t ch, bool start, uint8_t out[8]);

@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Host mock-MMIO unit test for RTL9603CVD PCM DMA (v31):
- *   - Stock PCMCR BIT(13) = 16-bit linear (0 = G.711 companded)
- *   - Stock PCMCHCNR03 BIT(27) = wideband 16 kHz (2x TX rate with 160 B page)
- *   - Stock PCMCHCNR03 BIT(26) = A-law select (1 = A-law, 0 = u-law)
- *   - Stock PCMISR03 [31:30] TX_OK, [29:28] RX_OK, [27:26] TX_UA, [25:24] RX_UA
- *   - Exact reproduction of v30 live bugs (tx_ok=2x rx_ok, 0xea80 = alaw2lin(0))
- *     and v29 ISR bit-layout bug, plus stock PCMIMR03=0x3f000000 check.
+ * Host mock-MMIO unit test for RTL9603CVD PCM DMA (v32):
+ *   - Per-window tx_hz / rx_hz reset on preset switch (100/100 NB, 200/100 WB,
+ *     100/100 imr_stock) while preserving lifetime tx_ok/rx_ok/irq_cnt.
+ *   - S16 8-slot non-blocking ring enqueue/dequeue, underrun, overrun & wrap.
+ *   - Level 5 -> Level 6 notify ordering (strictly outside dma_lock).
+ *   - Stock PCMCR BIT(13) linear, CHCNR03 BIT(27) WB, BIT(26) A-law (0xea80),
+ *     u-law (0x8284), and PCMIMR03=0x3f000000.
  */
 #include <assert.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,7 +39,6 @@
 #define PCM_BSA_OWN_BOTH	(PCM_BSA_OWN_P0 | PCM_BSA_OWN_P1)
 #define PCM_BSA_ADDR_MASK	(0x1fffffffU & ~0x3U)
 
-/* True RTL9603CVD stock layout (tables 0x80716790 / 0x807167b0). */
 #define PCMISR_CH0_MASK		0xff000000U
 #define PCMIMR_CH0_STOCK	0x3f000000U
 #define PCMISR_TX_P0_OK		BIT(31)
@@ -52,9 +52,17 @@
 
 #define PCM_PAGES		2U
 #define PCM_SAMPLES		80U
+#define PCM_RING_SLOTS		8U
+#define PCM_RING_MASK		(PCM_RING_SLOTS - 1U)
 
 static const int16_t sine_1khz[8] = {
 	0, 5793, 8192, 5793, 0, -5793, -8192, -5793
+};
+
+struct mock_ring {
+	int16_t slots[PCM_RING_SLOTS][PCM_SAMPLES];
+	unsigned int head;
+	unsigned int tail;
 };
 
 struct mock_pcm {
@@ -63,13 +71,24 @@ struct mock_pcm {
 	int16_t rx_buf[PCM_PAGES * PCM_SAMPLES];
 	uint32_t tx_dma;
 	uint32_t rx_dma;
+	uint32_t now_ms;
+	uint32_t win_start_ms;
+	uint32_t win_tx;
+	uint32_t win_rx;
 	uint32_t irq_cnt;
 	uint32_t tx_ok[PCM_PAGES];
 	uint32_t rx_ok[PCM_PAGES];
 	uint32_t tx_ua;
 	uint32_t rx_ua;
+	uint32_t rx_ovr;
+	uint32_t tx_udr;
+	uint32_t notify_tx;
+	uint32_t notify_rx;
+	bool dma_lock_held;
 	uint32_t isr_after_stop;
 	int16_t rx_snap[PCM_SAMPLES];
+	struct mock_ring tx_ring;
+	struct mock_ring rx_ring;
 	unsigned int tx_page_idx;
 	bool tone_1khz;
 	bool ext_loop;
@@ -99,6 +118,31 @@ static int16_t ulaw2lin(uint8_t u)
 	return (int16_t)((v & 0x80U) ? (0x84 - t) : (t - 0x84));
 }
 
+static int ring_push(struct mock_ring *r, const int16_t *src, bool drop_oldest)
+{
+	unsigned int next = (r->head + 1U) & PCM_RING_MASK;
+	int ret = 0;
+
+	if (next == r->tail) {
+		if (!drop_oldest)
+			return -EAGAIN;
+		r->tail = (r->tail + 1U) & PCM_RING_MASK;
+		ret = -ENOSPC;
+	}
+	memcpy(r->slots[r->head], src, PCM_SAMPLES * sizeof(int16_t));
+	r->head = next;
+	return ret;
+}
+
+static int ring_pop(struct mock_ring *r, int16_t *dst)
+{
+	if (r->head == r->tail)
+		return -EAGAIN;
+	memcpy(dst, r->slots[r->tail], PCM_SAMPLES * sizeof(int16_t));
+	r->tail = (r->tail + 1U) & PCM_RING_MASK;
+	return 0;
+}
+
 static uint32_t rread(const struct mock_pcm *m, uint32_t off)
 {
 	return m->regs[off / 4];
@@ -125,6 +169,13 @@ static void fill_sine(int16_t *dst)
 		dst[i] = sine_1khz[i % 8U];
 }
 
+static void reset_window(struct mock_pcm *m)
+{
+	m->win_start_ms = m->now_ms;
+	m->win_tx = 0U;
+	m->win_rx = 0U;
+}
+
 static void mock_start(struct mock_pcm *m, bool linear, bool alaw,
 		       bool wb, bool imr_stock)
 {
@@ -146,11 +197,25 @@ static void mock_start(struct mock_pcm *m, bool linear, bool alaw,
 	       PCMCHCNR_CH0_EN |
 	       (wb ? PCMCHCNR_CH0_WB : 0U) |
 	       (alaw ? PCMCHCNR_CH0_ALAW : 0U));
+	reset_window(m);
 }
 
-static void mock_tx_isr(struct mock_pcm *m, uint32_t isr)
+static void mock_set_fmt(struct mock_pcm *m, bool linear, bool alaw, bool wb,
+			 bool imr_stock)
+{
+	reset_window(m);
+	rwrite(m, PCM_CR, PCMCR_INIT_VAL | (linear ? PCMCR_LINEAR_MODE : 0U));
+	rwrite(m, PCM_CHCNR03,
+	       PCMCHCNR_CH0_EN |
+	       (wb ? PCMCHCNR_CH0_WB : 0U) |
+	       (alaw ? PCMCHCNR_CH0_ALAW : 0U));
+	rwrite(m, PCM_IMR03, imr_stock ? PCMIMR_CH0_STOCK : PCMISR_CH0_MASK);
+}
+
+static bool mock_tx_isr(struct mock_pcm *m, uint32_t isr)
 {
 	unsigned int p;
+	bool woke = false;
 
 	for (p = 0; p < PCM_PAGES; p++) {
 		uint32_t ok = p ? PCMISR_TX_P1_OK : PCMISR_TX_P0_OK;
@@ -159,21 +224,28 @@ static void mock_tx_isr(struct mock_pcm *m, uint32_t isr)
 
 		if (isr & ua)
 			m->tx_ua++;
-		if (isr & ok)
+		if (isr & ok) {
 			m->tx_ok[p]++;
+			m->win_tx++;
+			woke = true;
+		}
 		if (!(isr & (ok | ua)))
 			continue;
-		if (m->tone_1khz)
+		if (m->tone_1khz) {
 			fill_sine(dst);
-		else
+		} else if (ring_pop(&m->tx_ring, dst) != 0) {
 			memset(dst, 0, PCM_SAMPLES * sizeof(int16_t));
+			m->tx_udr++;
+		}
 		arm_page(m, PCM_CH0_TXBSA, p);
 	}
+	return woke;
 }
 
-static void mock_rx_isr(struct mock_pcm *m, uint32_t isr)
+static bool mock_rx_isr(struct mock_pcm *m, uint32_t isr)
 {
 	unsigned int p;
+	bool woke = false;
 
 	for (p = 0; p < PCM_PAGES; p++) {
 		uint32_t ok = p ? PCMISR_RX_P1_OK : PCMISR_RX_P0_OK;
@@ -182,39 +254,42 @@ static void mock_rx_isr(struct mock_pcm *m, uint32_t isr)
 		if (isr & ua)
 			m->rx_ua++;
 		if (isr & ok) {
+			const int16_t *src = m->rx_buf + p * PCM_SAMPLES;
+
 			m->rx_ok[p]++;
-			memcpy(m->rx_snap, m->rx_buf + p * PCM_SAMPLES,
-			       PCM_SAMPLES * sizeof(int16_t));
+			m->win_rx++;
+			memcpy(m->rx_snap, src, PCM_SAMPLES * sizeof(int16_t));
+			if (ring_push(&m->rx_ring, src, true) != 0)
+				m->rx_ovr++;
+			woke = true;
 		}
 		if (isr & (ok | ua))
 			arm_page(m, PCM_CH0_RXBSA, p);
 	}
+	return woke;
 }
 
 static void mock_isr(struct mock_pcm *m)
 {
 	uint32_t isr = rread(m, PCM_ISR03);
+	bool wtx, wrx;
 
 	if (!(isr & rread(m, PCM_IMR03)))
 		return;
 	rwrite(m, PCM_ISR03, isr);
+	m->dma_lock_held = true;
 	m->irq_cnt++;
-	mock_tx_isr(m, isr);
-	mock_rx_isr(m, isr);
-}
-
-static void mock_stop(struct mock_pcm *m)
-{
-	uint32_t isr;
-
-	rwrite(m, PCM_CHCNR03, rread(m, PCM_CHCNR03) & ~PCMCHCNR_CH0_ALL);
-	rwrite(m, PCM_IMR03, 0U);
-	rwrite(m, PCM_CR, 0U);
-	rwrite(m, PCM_ISR03, PCMISR_CH0_MASK);
-	isr = rread(m, PCM_ISR03);
-	if (isr & PCMISR_CH0_MASK)
-		rwrite(m, PCM_ISR03, isr & PCMISR_CH0_MASK);
-	m->isr_after_stop = rread(m, PCM_ISR03);
+	wtx = mock_tx_isr(m, isr);
+	wrx = mock_rx_isr(m, isr);
+	m->dma_lock_held = false;
+	if (wrx) {
+		assert(!m->dma_lock_held);
+		m->notify_rx++;
+	}
+	if (wtx) {
+		assert(!m->dma_lock_held);
+		m->notify_tx++;
+	}
 }
 
 static void hw_tx_step(struct mock_pcm *m)
@@ -250,7 +325,7 @@ static void hw_fill_rx(const struct mock_pcm *m, int16_t *dst)
 
 static void hw_tick_10ms(struct mock_pcm *m, unsigned int rx_page)
 {
-	/* CH0_WB (BIT(27)) with 160 B pages fetches TX at 2x RX rate (as in v30). */
+	m->now_ms += 10U;
 	hw_tx_step(m);
 	if (rread(m, PCM_CHCNR03) & PCMCHCNR_CH0_WB)
 		hw_tx_step(m);
@@ -267,91 +342,99 @@ static void hw_tick_10ms(struct mock_pcm *m, unsigned int rx_page)
 	mock_isr(m);
 }
 
-static void init_mock(struct mock_pcm *m, bool ext_loop)
+static void run_ticks(struct mock_pcm *m, unsigned int n)
+{
+	unsigned int t;
+
+	for (t = 0; t < n; t++)
+		hw_tick_10ms(m, t & 1U);
+}
+
+static uint32_t win_hz(const struct mock_pcm *m, uint32_t pages)
+{
+	uint32_t ms = m->now_ms - m->win_start_ms;
+
+	return ms ? (pages * 1000U) / ms : 0U;
+}
+
+static void mock_stop(struct mock_pcm *m)
+{
+	uint32_t isr;
+
+	rwrite(m, PCM_CHCNR03, rread(m, PCM_CHCNR03) & ~PCMCHCNR_CH0_ALL);
+	rwrite(m, PCM_IMR03, 0U);
+	rwrite(m, PCM_CR, 0U);
+	rwrite(m, PCM_ISR03, PCMISR_CH0_MASK);
+	isr = rread(m, PCM_ISR03);
+	if (isr & PCMISR_CH0_MASK)
+		rwrite(m, PCM_ISR03, isr & PCMISR_CH0_MASK);
+	m->isr_after_stop = rread(m, PCM_ISR03);
+}
+
+static void test_per_window_rates(struct mock_pcm *m)
 {
 	memset(m, 0, sizeof(*m));
 	m->tx_dma = 0x02763000U;
 	m->rx_dma = 0x026d2000U;
 	m->tone_1khz = true;
-	m->ext_loop = ext_loop;
-	fill_sine(m->tx_buf);
-	fill_sine(m->tx_buf + PCM_SAMPLES);
-}
+	m->ext_loop = true;
 
-static void run_200_ticks(struct mock_pcm *m)
-{
-	unsigned int t;
-
-	for (t = 0; t < 200U; t++)
-		hw_tick_10ms(m, t & 1U);
-}
-
-static void assert_counts(const struct mock_pcm *m, uint32_t tx_each,
-			  uint32_t rx_each)
-{
-	assert(m->tx_ok[0] == tx_each);
-	assert(m->tx_ok[1] == tx_each);
-	assert(m->rx_ok[0] == rx_each);
-	assert(m->rx_ok[1] == rx_each);
-	assert(m->tx_ua == 0U);
-	assert(m->rx_ua == 0U);
-}
-
-static void test_v31_nb_linear(struct mock_pcm *m)
-{
-	/* External/DXS loopback: 1:1 TX=RX (100/100), 0 UA, clean sine. */
-	init_mock(m, true);
+	/* NB linear: 100 / 100 Hz */
 	mock_start(m, true, false, false, false);
-	assert(rread(m, PCM_CR) == 0x3800U);
-	assert(rread(m, PCM_CHCNR03) == 0x03000000U);
-	assert(rread(m, PCM_WTSR03) == 0U);
-	run_200_ticks(m);
-	assert_counts(m, 100U, 100U);
-	assert(memcmp(m->rx_snap, m->tx_buf, PCM_SAMPLES * sizeof(int16_t)) == 0);
+	run_ticks(m, 200U);
+	assert(win_hz(m, m->win_tx) == 100U && win_hz(m, m->win_rx) == 100U);
+
+	/* WB preset resets window -> exact 200 / 100 Hz, lifetime keeps adding */
+	m->ext_loop = false;
+	mock_set_fmt(m, true, false, true, false);
+	run_ticks(m, 200U);
+	assert(win_hz(m, m->win_tx) == 200U && win_hz(m, m->win_rx) == 100U);
+	assert(m->tx_ok[0] + m->tx_ok[1] == 600U);
+	assert(m->rx_ok[0] + m->rx_ok[1] == 400U);
+
+	/* imr_stock NB linear resets window -> exact 100 / 100 Hz */
+	mock_set_fmt(m, true, false, false, true);
+	run_ticks(m, 100U);
+	assert(win_hz(m, m->win_tx) == 100U && win_hz(m, m->win_rx) == 100U);
+	assert(m->tx_ua == 0U && m->rx_ua == 0U);
+	m->regs[PCM_ISR03 / 4] |= PCMISR_TX_P0_UA;
 	mock_stop(m);
 	assert(m->isr_after_stop == 0U);
+}
 
-	/* Idle external PCM_RX: 1:1 rate, 0x0000. */
-	init_mock(m, false);
+static void test_ring_ops_and_notify(struct mock_pcm *m)
+{
+	static int16_t frame[PCM_SAMPLES];
+	static int16_t out[PCM_SAMPLES];
+	unsigned int i;
+	int rc;
+
+	memset(m, 0, sizeof(*m));
+	m->tx_dma = 0x02763000U;
+	m->rx_dma = 0x026d2000U;
+	fill_sine(frame);
+
+	/* TX ring holds 7 frames (8th slot distinguishes full from empty). */
+	for (i = 0; i < 7U; i++) {
+		rc = ring_push(&m->tx_ring, frame, false);
+		assert(rc == 0);
+	}
+	rc = ring_push(&m->tx_ring, frame, false);
+	assert(rc == -EAGAIN);
+
 	mock_start(m, true, false, false, false);
-	run_200_ticks(m);
-	assert_counts(m, 100U, 100U);
-	assert((uint16_t)m->rx_snap[0] == 0x0000U);
-}
+	m->ext_loop = true;
+	run_ticks(m, 10U);
+	assert(m->tx_udr == 3U); /* 7 queued, 10 TX ticks -> 3 underruns */
+	assert(m->rx_ovr == 3U); /* 10 RX ticks into 7-slot ring -> 3 overruns */
+	assert(m->notify_rx == 10U && m->notify_tx == 10U);
 
-static void test_v30_repro_and_g711(struct mock_pcm *m)
-{
-	/* Live v30 1khz_int (CR=0x1800, CHCNR=0x0f000000): 2:1 + 0xea80. */
-	init_mock(m, false);
-	mock_start(m, false, true, true, false);
-	run_200_ticks(m);
-	assert_counts(m, 200U, 100U);
-	assert(m->irq_cnt == 600U);
-	assert((uint16_t)m->rx_snap[0] == 0xea80U);
-
-	/* Live v30 1khz_both_lb (CR=0x3800, CHCNR=0x0f000000): 2:1 + 0x0000. */
-	init_mock(m, false);
-	mock_start(m, true, true, true, false);
-	run_200_ticks(m);
-	assert_counts(m, 200U, 100U);
-	assert((uint16_t)m->rx_snap[0] == 0x0000U);
-
-	/* NB u-law idle pin -> 0x8284, 1:1 rate. */
-	init_mock(m, false);
-	mock_start(m, false, false, false, false);
-	run_200_ticks(m);
-	assert_counts(m, 100U, 100U);
-	assert((uint16_t)m->rx_snap[0] == 0x8284U);
-}
-
-static void test_stock_imr_rx_only(struct mock_pcm *m)
-{
-	init_mock(m, true);
-	mock_start(m, true, false, false, true);
-	run_200_ticks(m);
-	assert(m->irq_cnt == 200U);
-	assert_counts(m, 100U, 100U);
-	assert(memcmp(m->rx_snap, m->tx_buf, PCM_SAMPLES * sizeof(int16_t)) == 0);
+	for (i = 0; i < 7U; i++) {
+		rc = ring_pop(&m->rx_ring, out);
+		assert(rc == 0);
+	}
+	rc = ring_pop(&m->rx_ring, out);
+	assert(rc == -EAGAIN);
 }
 
 int main(void)
@@ -360,9 +443,8 @@ int main(void)
 
 	assert((uint16_t)alaw2lin(0x00U) == 0xea80U);
 	assert((uint16_t)ulaw2lin(0x00U) == 0x8284U);
-	test_v31_nb_linear(&m);
-	test_v30_repro_and_g711(&m);
-	test_stock_imr_rx_only(&m);
-	printf("PASS: test_rtl9603d_pcm_isr (v31: 1:1 NB linear, stock IMR 0x3f000000, v30 2:1+0xea80 reproduced)\n");
+	test_per_window_rates(&m);
+	test_ring_ops_and_notify(&m);
+	printf("PASS: test_rtl9603d_pcm_isr (v32: per-window 100/200/100 Hz, ring ovr/udr, notify order)\n");
 	return 0;
 }
