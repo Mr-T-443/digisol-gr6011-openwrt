@@ -881,6 +881,8 @@ static int rtl9603d_dxs_stream_chunks(struct rtl9603d_dxs *d, u8 ecmd,
 	return 0;
 }
 
+static void rtl9603d_dxs_drain_events(struct rtl9603d_dxs *d, bool log);
+
 static int rtl9603d_dxs_read_caps(struct rtl9603d_dxs *d, u64 limit_ns)
 {
 	u8 c0[16] = { 0 };
