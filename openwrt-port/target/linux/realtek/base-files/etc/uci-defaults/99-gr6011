@@ -7,6 +7,12 @@
 board=$(board_name)
 [ "$board" = "digisol,dg-gr6011" ] || exit 0
 
+# Default LAN to 192.168.3.1/24 so it never collides with 192.168.1.1 routers.
+uci -q batch <<-EOF
+	set network.lan.ipaddr='192.168.3.1'
+	commit network
+EOF
+
 # Ensure LAN DHCP works out of the box when dnsmasq is installed.
 if [ -x /usr/sbin/dnsmasq ]; then
 	[ -f /etc/config/dhcp ] || touch /etc/config/dhcp
