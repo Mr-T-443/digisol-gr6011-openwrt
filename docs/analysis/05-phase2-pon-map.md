@@ -134,11 +134,33 @@ Automated audit against all 1,391 entries of stock `rtk_reg_t` (`0x806a585c..0x8
   - `PBO DMA US/DS`: **18 / 18** identical each (`0xf04xxx`/`0xf05xxx`/`0xf0cxxx`/`0xf0dxxx`).
   - Switch port indices: `RTL9603CVD` uses **`PORT_PON=4`, `PORT_CPU=5`** (vs `2`/`3` on `RTL9602C`).
 
-## 7. Next Steps
+## 7. Live-Verified Phase 2a Bring-up (v16, 2026-12-22 — Laser strictly OFF)
+
+- **`SDS_CFG` on `RTL9603CVD` is `0x1b000200` (NOT `0x0001d0` or `0x000270`!):**
+  - Default live value: **`0x0000001F`** (`MODE_OFF`).
+  - Setting **`0x1b000200 = 0x00000008`** (`MODE_GPON`) + toggling **`0x1b70000c`** (`GPON_RESET_CTRL` `1 -> 0`) woke the GPON MAC cleanly on live silicon:
+    - `0x1b70000c`: `0x00000000` → **`0x00000100`** (`RST_DONE = 1`).
+    - `0x1b700010` (`GPON_REVISION`): **`0x11110320`**.
+    - `0x1b700280` (`GPON_MEM_SELFTEST`): **`0x00000007`** (`DONE=1, RETAIN_DONE=1, FAIL=0`).
+    - `0x1b701010` (`ONU_CTRL`): `0xCA0ECA0F` → **`0x0000FF01`** (`ONU-ID = 255`, **`O1_INITIAL`**).
+    - `0x1b701014` (`GTC_DS_CTRL`): `0xCA0ECA0F` → **`0x00000622`**.
+    - `0x1b701040` (`GTC_DS_LOS`): `0xCA0ECA0F` → **`0x00000100`** (`OPTIC_LOS = 1`, no fiber).
+    - `0x1b701048` (`GTC_DS_SUPERFRAME`): `0xCA0ECA0F` → **`0x00000000`**.
+    - `0x1b705014` (`GTC_US_CTRL`): `0xCA0ECA0F` → **`0x00000818`**.
+- **PBO US/DS (`0x1bf02000` / `0x1bf0a000`) LIVE VERIFIED:**
+  - `reserved-memory`: `0x02f00000..0x02ffffff` (`pbo-us`), `0x03f00000..0x03ffffff` (`pbo-ds`).
+  - Reset pool configs: US **`0x1fff007f`** (1 MiB DRAM + 16 KiB SRAM), DS **`0x1fff001f`** (1 MiB DRAM + 4 KiB SRAM).
+  - After writing `DRAM_BASE`, `CTRL` (`0x03`/`0x89`), `DMA_CTRL` (`0x90101070`/`0x90081070`):
+    - **`0x1bf02108` (`PBO_US_STAT`):** **`0x00000001` (`INIT_DONE = 1`)**, `POOL_USED = 0x03`.
+    - **`0x1bf0a0d8` (`PBO_DS_STAT`):** **`0x00000001` (`INIT_DONE = 1`)**, `POOL_USED = 0x03`.
+- **Laser safety verified throughout:** `wsds_ana_00 = 0x00002808` (`TX_DIS_OPTIC = 1`), `wsds_dig_18 = 0x00000000` (`BURST_OE = 0`), `force_ben = 0x00000001`.
+
+## 8. Next Steps
 
 1. ~~Verify native Linux `i2c-0` and `gn25l95` `hwmon` DDM~~ — **DONE in v12!**
 2. ~~Confirm GR6011's `TX_DISABLE` wiring~~ — **DONE:** dedicated `TX_DISABLE_OPTIC` pad (`WSDS_ANA_00` bit 13 / `WSDS_DIG_18` bit 11).
 3. ~~Audit all 112 `RTL9602C` PON registers against stock `rtk_reg_t`~~ — **DONE!**
-4. Add `rtl9603d-pon` probe driver (Step 2a: SerDes `MODE_GPON`, `GPON_RESET_CTRL`, verify `0xCA0ECA0F` clears, read `GPON_REVISION`, verify `PBO` `INIT_DONE`, `TX_DISABLE_OPTIC` locked HIGH / laser OFF, read-only `debugfs`).
-5. Integrate `pon_core` + `pon_gem` + `pon_netlink` + `rtl9602c-gpon` (Step 2b) + `rtkbosa_k.bin` cold-boot loader in `gn25l95`.
-6. Research clean-room EPON MAC/MPCP/OAM on `0x036000` (69 regs) using `odi-oss` / `rtl9602c-openwrt`.
+4. ~~Wake GPON MAC out of `0xCA0ECA0F` and achieve PBO US/DS `INIT_DONE=1`~~ — **DONE in v16!**
+5. Fix `RTL9603D_SERDES_PON_CTRL` (`0x0001d0` → `0x000200`) + bake PBO init into `rtl9603d_pon.c` + integrate `pon_core`/`pon_gem`/`pon_netlink`/`pon_nl` (`v17`, exposing `pon0`, `/dev/pon0omci0`, and `pon` genl family).
+6. Wire `rtl9602c-gpon` activation state machine + `rtl960x_dsa.c` port 4 (`PON`) + `rtkbosa_k.bin` cold-boot loader in `gn25l95`.
+7. Research clean-room EPON MAC/MPCP/OAM on `0x036000` (69 regs) using `odi-oss` / `rtl9602c-openwrt`.

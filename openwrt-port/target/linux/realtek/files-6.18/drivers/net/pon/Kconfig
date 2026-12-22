@@ -1,11 +1,22 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 config PON
-	bool "Passive Optical Network (PON) optics framework (Phase 2)"
+	bool "Passive Optical Network (PON) ONU support"
+	select NET_SWITCHDEV
 	default n
 	help
-	  Minimal PON optics registry used by the Semtech GN25L95 driver
-	  for SFF-8472 hwmon diagnostics on DIGISOL DG-GR6011.
+	  Full PON class (ponN, /dev/ponNomci0, gem links, pon genl family)
+	  and optics registry for DIGISOL DG-GR6011.
+
+config PON_OMCI_INJECT
+	bool "Inject OMCI messages through debugfs"
+	depends on PON && DEBUG_FS
+	default n
+
+config PON_SIM
+	bool "Stand-in ONU MAC for testing the PON class"
+	depends on PON && DEBUG_FS
+	default n
 
 config PON_GN25L95
 	bool "Semtech GN25L95 PON laser driver"
@@ -24,9 +35,9 @@ config PON_GN25L95_STORE
 	  Keep disabled unless explicitly repairing a GN25L95 module EEPROM.
 
 config PON_RTL9603D
-	bool "Realtek RTL9603CVD/RTL9601D-VD PON bring-up probe (Phase 2a)"
+	bool "Realtek RTL9603CVD/RTL9601D-VD GPON MAC + PBO driver (Phase 2b)"
 	depends on PON && OF
 	default n
 	help
-	  Safe laser-OFF bring-up probe for RTL9603CVD GPON MAC, PON SerDes,
-	  EPON MAC, and PBO packet buffers with read-only debugfs status.
+	  Safe laser-OFF bring-up for RTL9603CVD GPON MAC, PON SerDes, PBO
+	  packet buffers, and /dev/pon0omci0 registration.

@@ -6,7 +6,7 @@
  *   - Keeps the optical transmitter strictly OFF (TX_DISABLE_OPTIC asserted,
  *     BURST_OE=0, BEN_OE=0, FORCE_BEN=1/value=0).
  *   - Verifies SYSCTL_BLOCK_EN_PKTBUF before touching 0x1bf0xxxx.
- *   - Switches the PON SerDes mode to GPON (0x0001d0 = 0x08), triggers
+ *   - Switches the PON SerDes mode to GPON (SDS_CFG 0x000200 = 0x08), triggers
  *     GPON_RESET_CTRL (0x70000c), and verifies GTC registers exit the
  *     0xca0eca0f no-response sentinel cleanly.
  *   - Reads PBO US/DS, SerDes, GPON, and EPON state into read-only debugfs.
@@ -21,6 +21,7 @@
 #include <linux/module.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pon.h>
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
 
@@ -37,14 +38,64 @@ struct rtl9603d_pon {
 	phys_addr_t pbo_ds_phys;
 	bool pktbuf_on;
 	bool gpon_awake;
+	bool pbo_ready;
 	u32 pre_onu_ctrl;
 	u32 pre_ds_los;
 	u32 post_onu_ctrl;
 	u32 post_ds_los;
 	u32 gpon_rev;
 	u32 gpon_selftest;
+	struct pon_omci_port *omci;
 	struct dentry *dbg_dir;
 };
+
+static int rtl9603d_omci_tx(struct pon_omci_port *port, struct sk_buff *skb)
+{
+	/* Laser stays strictly OFF until fiber/OLT bring-up is wired (Phase 2c). */
+	kfree_skb(skb);
+	return -ENOLINK;
+}
+
+static const struct pon_omci_port_ops rtl9603d_omci_ops = {
+	.tx = rtl9603d_omci_tx,
+};
+
+static int rtl9603d_pbo_init(struct rtl9603d_pon *p)
+{
+	u32 us_stat, ds_stat;
+	int err_us, err_ds;
+
+	if (!p->pktbuf_on || !p->pbo || !p->pbo_us_phys || !p->pbo_ds_phys)
+		return -ENODEV;
+
+	writel((u32)p->pbo_us_phys, p->pbo + RTL9603D_PBO_US_DRAM_BASE);
+	writel((u32)p->pbo_ds_phys, p->pbo + RTL9603D_PBO_DS_DRAM_BASE);
+
+	/* Enable GPON framing + RX_STOP_EN on US, EN on both halves. */
+	writel(0x00000003, p->pbo + RTL9603D_PBO_US_CTRL);
+	writel((readl(p->pbo + RTL9603D_PBO_DS_CTRL) & ~BIT(2)) | BIT(0),
+	       p->pbo + RTL9603D_PBO_DS_CTRL);
+
+	/* Start US/DS PBO DMA engines (burst sel0, early TX, GMII RX/TX en). */
+	writel(0x90101070, p->pbo + RTL9603D_PBO_US_DMA_CTRL);
+	writel(0x90081070, p->pbo + RTL9603D_PBO_DS_DMA_CTRL);
+
+	err_us = readl_poll_timeout(p->pbo + RTL9603D_PBO_US_STAT, us_stat,
+				    us_stat & RTL9603D_PBO_STAT_INIT_DONE,
+				    50, 50000);
+	err_ds = readl_poll_timeout(p->pbo + RTL9603D_PBO_DS_STAT, ds_stat,
+				    ds_stat & RTL9603D_PBO_STAT_INIT_DONE,
+				    50, 50000);
+
+	if (err_us || err_ds) {
+		dev_warn(p->dev, "PBO init timeout: us=0x%08x ds=0x%08x\n",
+			 us_stat, ds_stat);
+		return err_us ?: err_ds;
+	}
+
+	p->pbo_ready = true;
+	return 0;
+}
 
 static inline void sds_keep_laser_off(struct rtl9603d_pon *p)
 {
@@ -239,11 +290,20 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	p->post_ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
 	p->gpon_awake = (p->post_onu_ctrl != RTL9603D_GPON_NO_RESPONSE);
 
+	if (p->pktbuf_on)
+		rtl9603d_pbo_init(p);
+
+	p->omci = pon_omci_port_create(dev, &rtl9603d_omci_ops, p);
+	if (IS_ERR(p->omci)) {
+		dev_warn(dev, "pon_omci_port_create failed: %pe\n", p->omci);
+		p->omci = NULL;
+	}
+
 	dev_info(dev,
-		 "rtl9603d-pon: awake=%u rev=0x%08x selftest=0x%08x onu=0x%08x->0x%08x los=0x%08x pktbuf=%u (laser OFF)\n",
-		 p->gpon_awake, p->gpon_rev, p->gpon_selftest,
-		 p->pre_onu_ctrl, p->post_onu_ctrl, p->post_ds_los,
-		 p->pktbuf_on);
+		 "rtl9603d-pon: awake=%u pbo=%u omci=%u rev=0x%08x selftest=0x%08x onu=0x%08x->0x%08x los=0x%08x (laser OFF)\n",
+		 p->gpon_awake, p->pbo_ready, !!p->omci, p->gpon_rev,
+		 p->gpon_selftest, p->pre_onu_ctrl, p->post_onu_ctrl,
+		 p->post_ds_los);
 
 	if (IS_ENABLED(CONFIG_DEBUG_FS)) {
 		p->dbg_dir = debugfs_create_dir("rtl9603d-pon", NULL);
@@ -261,6 +321,8 @@ static void rtl9603d_pon_remove(struct platform_device *pdev)
 	struct rtl9603d_pon *p = platform_get_drvdata(pdev);
 
 	debugfs_remove_recursive(p->dbg_dir);
+	if (p->omci)
+		pon_omci_port_remove(p->omci);
 	sds_keep_laser_off(p);
 }
 
