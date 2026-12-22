@@ -3,7 +3,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=baresip-mod-rtkfxs
-PKG_VERSION:=33.0
+PKG_VERSION:=34.0
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 
@@ -17,17 +17,27 @@ define Package/baresip-mod-rtkfxs
   DEPENDS:=+baresip +libre +libpthread
 endef
 
-RTKFXS_UAPI:=$(TOPDIR)/target/linux/realtek/files-6.18/include/uapi/linux
+define Package/baresip-mod-rtkfxs/description
+  Single-line FXS audio source/player and handset event bridge for
+  DIGISOL DG-GR6011 /dev/rtkfxs0 (8 kHz S16LE mono, 10 ms frames).
+  Zero SIP credentials and zero firmware blobs.
+endef
+
+# Staged by scripts/build-local.sh with cmp -s check against target UAPI header.
+RTKFXS_UAPI_H?=$(if $(wildcard $(CURDIR)/src/rtkfxs.h),$(CURDIR)/src/rtkfxs.h,$(TOPDIR)/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h)
 
 define Build/Prepare
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)
-	$(CP) ./src/*.c ./src/*.h $(RTKFXS_UAPI)/rtkfxs.h $(PKG_BUILD_DIR)/
+	$(CP) ./src/*.c ./src/*.h $(PKG_BUILD_DIR)/
+	$(CP) $(RTKFXS_UAPI_H) $(PKG_BUILD_DIR)/rtkfxs.h
 endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) \
-		-std=c11 -fPIC -shared -pthread -I$(PKG_BUILD_DIR) \
+		-std=c11 -Os -Wall -fPIC -shared -pthread \
+		-I$(PKG_BUILD_DIR) \
 		-I$(STAGING_DIR)/usr/include/re \
+		-I$(STAGING_DIR)/usr/include/rem \
 		$(PKG_BUILD_DIR)/rtkfxs_mod.c $(PKG_BUILD_DIR)/rtkfxs_core.c \
 		$(TARGET_LDFLAGS) -lbaresip -lre -o $(PKG_BUILD_DIR)/rtkfxs.so
 endef

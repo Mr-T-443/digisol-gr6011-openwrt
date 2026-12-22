@@ -182,6 +182,28 @@ static bool rtkfxs_pop_event_locked(struct rtkfxs_dev *fxs,
 	return true;
 }
 
+/* Caller holds ioctl_mutex (Level 1 -> Level 3 pcm->lock). */
+static int rtkfxs_ensure_pcm_started(struct rtkfxs_dev *fxs)
+{
+	int ret;
+
+	if (fxs->pcm_started || !fxs->pcm_ops || !fxs->pcm_ops->start)
+		return 0;
+	ret = fxs->pcm_ops->start(fxs->pcm_ctx, false);
+	if (!ret)
+		fxs->pcm_started = true;
+	return ret;
+}
+
+static void rtkfxs_stop_pcm_if_started(struct rtkfxs_dev *fxs)
+{
+	if (!fxs->pcm_started)
+		return;
+	if (fxs->pcm_ops && fxs->pcm_ops->stop)
+		fxs->pcm_ops->stop(fxs->pcm_ctx);
+	fxs->pcm_started = false;
+}
+
 static void rtkfxs_force_ring_off(struct rtkfxs_dev *fxs)
 {
 	struct rtkfxs_ring_req stop;
@@ -198,6 +220,7 @@ static void rtkfxs_enter_fault(struct rtkfxs_dev *fxs,
 	unsigned long flags;
 
 	rtkfxs_force_ring_off(fxs);
+	rtkfxs_stop_pcm_if_started(fxs);
 	if (fxs->dxs_ops && fxs->dxs_ops->set_linefeed)
 		(void)fxs->dxs_ops->set_linefeed(fxs->dxs_ctx,
 						 RTKFXS_LF_DISABLED);
@@ -290,6 +313,7 @@ static void rtkfxs_apply_dxs_event(struct rtkfxs_dev *fxs,
 		if (fxs->dxs_ops && fxs->dxs_ops->set_linefeed)
 			(void)fxs->dxs_ops->set_linefeed(fxs->dxs_ctx,
 							 RTKFXS_LF_ACTIVE);
+		(void)rtkfxs_ensure_pcm_started(fxs);
 	}
 	*wake_ev = true;
 }
@@ -494,10 +518,28 @@ static int rtkfxs_ioc_get_status(struct rtkfxs_dev *fxs, void __user *uarg)
 	return copy_to_user(uarg, &st, sizeof(st)) ? -EFAULT : 0;
 }
 
+static int rtkfxs_set_lf_standby(struct rtkfxs_dev *fxs)
+{
+	unsigned long flags;
+	enum rtkfxs_state st;
+
+	spin_lock_irqsave(&fxs->fsm_lock, flags);
+	st = fxs->fsm.state;
+	if (st == RTKFXS_ST_FAULT)
+		(void)fxs_fsm_step(&fxs->fsm, FXS_EVT_RECOVER,
+				   rtkfxs_now_ms(), 0U);
+	spin_unlock_irqrestore(&fxs->fsm_lock, flags);
+
+	if (st == RTKFXS_ST_DISABLED || st == RTKFXS_ST_FAULT)
+		return rtkfxs_bringup_dxs(fxs);
+	rtkfxs_force_ring_off(fxs);
+	rtkfxs_stop_pcm_if_started(fxs);
+	return fxs->dxs_ops->set_linefeed(fxs->dxs_ctx, RTKFXS_LF_STANDBY);
+}
+
 static int rtkfxs_ioc_set_linefeed(struct rtkfxs_dev *fxs, void __user *uarg)
 {
 	struct rtkfxs_linefeed_req req;
-	unsigned long flags;
 	int ret;
 
 	if (copy_from_user(&req, uarg, sizeof(req)))
@@ -508,7 +550,10 @@ static int rtkfxs_ioc_set_linefeed(struct rtkfxs_dev *fxs, void __user *uarg)
 		return -ENODEV;
 
 	if (req.mode == (u32)RTKFXS_LF_DISABLED) {
+		unsigned long flags;
+
 		rtkfxs_force_ring_off(fxs);
+		rtkfxs_stop_pcm_if_started(fxs);
 		ret = fxs->dxs_ops->set_linefeed(fxs->dxs_ctx,
 						 RTKFXS_LF_DISABLED);
 		spin_lock_irqsave(&fxs->fsm_lock, flags);
@@ -520,22 +565,17 @@ static int rtkfxs_ioc_set_linefeed(struct rtkfxs_dev *fxs, void __user *uarg)
 	if (req.mode == (u32)RTKFXS_LF_RINGING)
 		return -EINVAL; /* must use SET_RING with explicit burst cap */
 
-	if (req.mode == (u32)RTKFXS_LF_STANDBY) {
-		spin_lock_irqsave(&fxs->fsm_lock, flags);
-		if (fxs->fsm.state == RTKFXS_ST_DISABLED) {
-			spin_unlock_irqrestore(&fxs->fsm_lock, flags);
-			return rtkfxs_bringup_dxs(fxs);
-		}
-		if (fxs->fsm.state == RTKFXS_ST_FAULT) {
-			(void)fxs_fsm_step(&fxs->fsm, FXS_EVT_RECOVER,
-					   rtkfxs_now_ms(), 0U);
-			spin_unlock_irqrestore(&fxs->fsm_lock, flags);
-			return rtkfxs_bringup_dxs(fxs);
-		}
-		spin_unlock_irqrestore(&fxs->fsm_lock, flags);
-	}
-	return fxs->dxs_ops->set_linefeed(fxs->dxs_ctx,
-					  (enum rtkfxs_linefeed)req.mode);
+	if (req.mode == (u32)RTKFXS_LF_STANDBY)
+		return rtkfxs_set_lf_standby(fxs);
+
+	/* RTKFXS_LF_ACTIVE: start normal (non-loopback) PCM DMA cleanly. */
+	ret = rtkfxs_ensure_pcm_started(fxs);
+	if (ret)
+		return ret;
+	ret = fxs->dxs_ops->set_linefeed(fxs->dxs_ctx, RTKFXS_LF_ACTIVE);
+	if (ret)
+		rtkfxs_stop_pcm_if_started(fxs);
+	return ret;
 }
 
 static int rtkfxs_stop_ring_hw(struct rtkfxs_dev *fxs, bool to_standby)
@@ -812,6 +852,19 @@ static int rtkfxs_open(struct inode *inode, struct file *file)
 	if (atomic_cmpxchg(&fxs->dev_open, 0, 1) != 0)
 		return -EBUSY;
 
+	mutex_lock(&fxs->ioctl_mutex);
+	if (READ_ONCE(fxs->removing)) {
+		mutex_unlock(&fxs->ioctl_mutex);
+		atomic_set(&fxs->dev_open, 0);
+		return -ENODEV;
+	}
+	if (fxs->pcm_ops && fxs->pcm_ops->start &&
+	    rtkfxs_ensure_pcm_started(fxs) != 0) {
+		mutex_unlock(&fxs->ioctl_mutex);
+		atomic_set(&fxs->dev_open, 0);
+		return -EIO;
+	}
+	mutex_unlock(&fxs->ioctl_mutex);
 	file->private_data = fxs;
 	return 0;
 }
@@ -845,6 +898,7 @@ static int rtkfxs_release(struct inode *inode, struct file *file)
 			(void)fxs->dxs_ops->set_linefeed(fxs->dxs_ctx,
 							 RTKFXS_LF_STANDBY);
 	}
+	rtkfxs_stop_pcm_if_started(fxs);
 	atomic_set(&fxs->dev_open, 0);
 	mutex_unlock(&fxs->ioctl_mutex);
 	return 0;
@@ -980,8 +1034,7 @@ static void __exit rtl9603d_rtkfxs_exit(void)
 	if (fxs->dxs_ops && fxs->dxs_ops->set_linefeed)
 		(void)fxs->dxs_ops->set_linefeed(fxs->dxs_ctx,
 						 RTKFXS_LF_DISABLED);
-	if (fxs->pcm_ops && fxs->pcm_ops->stop)
-		fxs->pcm_ops->stop(fxs->pcm_ctx);
+	rtkfxs_stop_pcm_if_started(fxs);
 	g_rtkfxs = NULL;
 	mutex_unlock(&fxs->ioctl_mutex);
 

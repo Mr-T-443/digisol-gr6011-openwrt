@@ -1,0 +1,135 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+umask 077
+
+die() {
+	echo "$1" >&2
+	exit 1
+}
+
+usage() {
+	echo 'Usage: gr6011-voip-setup [--out-dir DIR] [--lan-test IP_OR_SIP_URI]
+Set SIP_USER, SIP_PASSWORD and SIP_REGISTRAR or enter them at the terminal.
+SIP_DISPLAY_NAME is optional. Use a dedicated directory for config and accounts.
+LAN mode uses the peer host for digit dialing and disables registration.' >&2
+	exit "$1"
+}
+
+out=/etc/baresip
+lan=no
+while [ "$#" -gt 0 ]; do
+	case $1 in
+		--out-dir)
+			[ "$#" -ge 2 ] && [ -n "$2" ] || usage 2
+			out=$2
+			;;
+		--lan-test)
+			[ "$#" -ge 2 ] && [ -n "$2" ] || usage 2
+			lan=yes
+			peer=${2#sip:}
+			;;
+		--help) usage 0 ;;
+		*) usage 2 ;;
+	esac
+	shift 2
+done
+
+# Keep credentials out of child environments and command lines.
+unset user password host display
+user=${SIP_USER-}
+password=${SIP_PASSWORD-}
+host=${SIP_REGISTRAR-}
+display=${SIP_DISPLAY_NAME-}
+if [ "$lan" = yes ]; then
+	display=
+	host=${peer#*@}
+	case $peer in
+		*@*) user=${peer%%@*} ;;
+		*) user=fxs ;;
+	esac
+else
+	if [ "${SIP_USER+x}" != x ]; then
+		[ -t 0 ] || die 'Missing SIP_USER'
+		printf 'SIP user: ' >&2
+		IFS= read -r user
+	fi
+	if [ "${SIP_REGISTRAR+x}" != x ]; then
+		[ -t 0 ] || die 'Missing SIP_REGISTRAR'
+		printf 'SIP registrar (host or host:port): ' >&2
+		IFS= read -r host
+	fi
+	if [ "${SIP_PASSWORD+x}" != x ]; then
+		[ -t 0 ] || die 'Missing SIP_PASSWORD'
+		saved=$(stty -g)
+		trap 'stty "$saved"' EXIT
+		trap 'exit 1' HUP INT TERM
+		stty -echo
+		printf 'SIP password: ' >&2
+		IFS= read -r password
+		stty "$saved"
+		trap - EXIT HUP INT TERM
+		printf '\n' >&2
+	fi
+
+	# libre 4.9.0 ends an unquoted account parameter at whitespace or ';'.
+	case $password in
+		''|*[[:space:][:cntrl:]]*|*';'*|*'"'*|*'<'*|*'>'*) die 'Invalid SIP_PASSWORD' ;;
+	esac
+	case $display in
+		*[[:cntrl:]]*|*'"'*|*\\*|*'<'*|*'>'*) die 'Invalid SIP_DISPLAY_NAME' ;;
+	esac
+fi
+unset SIP_USER SIP_PASSWORD SIP_REGISTRAR SIP_DISPLAY_NAME
+
+case $user in
+	''|*[!a-zA-Z0-9._+-]*) die 'Invalid SIP user' ;;
+esac
+case $host in
+	*:*)
+		port=${host##*:}
+		case $port in ''|*[!0-9]*|??????*) die 'Invalid SIP port' ;; esac
+		[ "$port" -gt 0 ] && [ "$port" -le 65535 ] || die 'Invalid SIP port'
+		;;
+esac
+case ${host%:*} in
+	''|[.-]*|*..*|*[!a-zA-Z0-9.-]*) die 'Invalid SIP host' ;;
+esac
+
+# Use the adjacent template in a checkout or the installed OpenWrt copy.
+template=$(dirname "$0")/config.template
+[ -f "$template" ] || template=/etc/baresip/config.template
+[ -s "$template" ] || die 'Missing config.template'
+
+case $out in -*) out=./$out ;; esac
+[ ! -L "$out" ] || die 'Refusing a symlink output directory'
+mkdir -p "$out"
+chmod 700 "$out"
+for file in config accounts; do
+	[ ! -d "$out/$file" ] || die 'Expected a file in the output directory'
+done
+
+# Replace existing files without ever writing through their old permissions.
+tmp=$(mktemp -d "$out/.setup.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cat "$template" >"$tmp/config"
+: >"$tmp/accounts"
+chmod 600 "$tmp/accounts"
+{
+	if [ -n "$display" ]; then
+		printf '"%s" ' "$display"
+	fi
+	printf '<sip:%s@%s>' "$user" "$host"
+	if [ "$lan" = yes ]; then
+		printf ';regint=0'
+	else
+		printf ';auth_user=%s;auth_pass=%s;regint=3600' "$user" "$password"
+	fi
+	printf ';audio_codecs=PCMA/8000/1,PCMU/8000/1\n'
+} >"$tmp/accounts"
+
+# The 4.9.0 account module reads each line into a 1024-byte buffer.
+[ "$(wc -c <"$tmp/accounts")" -le 1024 ] || die 'SIP account line too long'
+mv -f "$tmp/config" "$out/config"
+mv -f "$tmp/accounts" "$out/accounts"

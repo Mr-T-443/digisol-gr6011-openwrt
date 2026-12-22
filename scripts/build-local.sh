@@ -41,12 +41,27 @@ cp "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux
 cmp -s "${REPO_ROOT}/tools/rtkfxs_selftest.c"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
 cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
 
+# Stage optional baresip-mod-rtkfxs package (opt-in; do not force =y in config).
+rm -rf "${OW}/package/baresip-mod-rtkfxs"
+cp -r "${REPO_ROOT}/openwrt-port/package/baresip-mod-rtkfxs" "${OW}/package/baresip-mod-rtkfxs"
+cp "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/baresip-mod-rtkfxs/src/rtkfxs.h"
+cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/baresip-mod-rtkfxs/src/rtkfxs.h"
+cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"
+
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
 if [ ! -d "${OW}/feeds/packages" ]; then
   (cd "${OW}" && ./scripts/feeds update packages)
 fi
 (cd "${OW}" && ./scripts/feeds install -p packages iperf3 i2c-tools)
+
+# Fetch telephony feed only when a baresip package is opted in.
+if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
+  if [ ! -d "${OW}/feeds/telephony" ]; then
+    (cd "${OW}" && ./scripts/feeds update telephony)
+  fi
+  (cd "${OW}" && ./scripts/feeds install -p telephony baresip)
+fi
 
 cp "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" "${OW}/.config"
 printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> "${OW}/.config"

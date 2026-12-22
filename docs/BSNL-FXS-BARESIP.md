@@ -1,33 +1,56 @@
-# DG-GR6011 Phase 3 FXS VoIP Guide (`baresip` + `/dev/rtkfxs0`)
+# DG-GR6011 Phase 3 FXS VoIP Guide (`baresip` + `baresip-mod-rtkfxs` + `/dev/rtkfxs0`)
 
-Lightweight SIP/VoIP template for the **DIGISOL DG-GR6011** ONU running OpenWrt `Linux 6.18.68` (`v27` live on BSNL FTTH EPON, **`22.9 MiB` free RAM** out of `64 MiB` DDR2 SiP).
+Lightweight SIP/VoIP guide for the **DIGISOL DG-GR6011** ONU running OpenWrt `Linux 6.18.68` (`~22.9 MiB` free RAM idle on `64 MiB` DDR2 SiP).
 
-> **Zero secrets policy:** Do not commit real SIP usernames, passwords, phone numbers, or provider credentials into git. Populate `<SIP_USER>`, `<SIP_PASSWORD>`, and `<SIP_REGISTRAR>` locally on the router (`/etc/baresip/accounts`, `chmod 0600`).
-
----
-
-## 1. RAM Budget on `64 MiB` DDR2 (`v27` Live Baseline)
-- Live `v27` (`oamd` + `pppd` + `dnsmasq` + kernel/EPON): **`~22.9 MiB` free RAM**.
-- **`baresip`** (minimal C SIP UA with `stdio`/`g711`/`sip`/`rtkfxs` modules only, no TLS/video/UI bloat): typically **`~1.5–2.5 MiB` RSS**, leaving **`~20 MiB` free** for page cache and NAT/PPPoE bursts.
-- Optional **Asterisk 22/24 LTS (`chan_pjsip` + `chan_rtkfxs`)**: higher flash (~`1.7–2.5 MiB`) and RAM (~`8–12 MiB` RSS); use only if multi-account dialplans or IVR are required.
+> **Zero secrets policy:** Do not commit real SIP usernames, passwords, phone numbers, or provider credentials into git. Populate `<SIP_USER>`, `<SIP_AUTH_USER>`, `<SIP_PASSWORD>`, `<SIP_REGISTRAR>`, and `<SIP_OUTBOUND_PROXY>` locally on the router (`/etc/baresip/accounts`, `chmod 0600`).
 
 ---
 
-## 2. India / BSNL Tone & Ring Constants (Matches `uapi/linux/rtkfxs.h`)
-| Parameter | Value | Notes |
-|---|---|---|
-| Dial tone | **`400 Hz`** continuous | Matches stock `VOIP_TBL.TONE_OF_COUNTRY=13` |
-| Ringback tone | **`400 Hz`**, `0.4 s ON / 0.2 s OFF / 0.4 s ON / 2.0 s OFF` | Standard India/BSNL cadence |
-| Busy tone | **`400 Hz`**, `0.75 s ON / 0.75 s OFF` | Standard India/BSNL cadence |
-| Ring signal | **`25 Hz`**, `1.0 s ON / 2.0 s OFF` (bench max `<= 10 s` burst!) | Hard-capped in kernel FSM (`RTKFXS_MAX_RING_BURST_MS=10000`) |
-| Preferred codec | **`PCMA` (`G.711 A-law`)**, fallback `PCMU` | Standard in India/BSNL PSTN/IMS |
-| Kernel PCM frame | `8 kHz`, `16-bit` signed linear mono, `160 B` (`10 ms`) | `/dev/rtkfxs0` `read()`/`write()` |
+## 1. RAM Budget on `64 MiB` DDR2 (`v27`–`v33` Baseline)
+- Live base (`oamd` + `pppd` + `dnsmasq` + kernel/EPON): **`~22.9 MiB` free RAM** (`~51 MiB` usable).
+- **`baresip` + `baresip-mod-rtkfxs`** (minimal audio/SIP modules only, no TLS/video/X11/ALSA): typically **`~1.5–2.5 MiB` RSS**, leaving **`~19–20 MiB` free** for page cache and NAT/PPPoE bursts.
+- Optional Asterisk 22/24 LTS (`chan_pjsip` + `chan_rtkfxs`): higher flash and RAM (`~8–12 MiB` RSS); use only if multi-account dialplans or IVR are needed.
 
 ---
 
-## 3. Minimal `baresip` Configuration Template (`/etc/baresip/`)
+## 2. Building (Opt-In — Not Forced in Default `v34` Config)
 
-### `/etc/baresip/config`
+`scripts/build-local.sh` stages `openwrt-port/package/baresip-mod-rtkfxs/` into `openwrt/package/baresip-mod-rtkfxs/` and verifies `rtkfxs.h` matches the kernel UAPI header via `cmp -s`. It fetches the OpenWrt `telephony` feed automatically when a `CONFIG_PACKAGE_baresip` entry is enabled in the selected config file.
+
+To build with `baresip-mod-rtkfxs`, add these lines to your local config copy (do not commit credentials or force into minimal bench builds):
+
+```sh
+CONFIG_REALTEK_RTL9603D_PCM=y
+CONFIG_REALTEK_RTL9603D_DXS=y
+CONFIG_REALTEK_RTL9603D_RTKFXS=y
+CONFIG_PACKAGE_rtkfxs-selftest=y
+CONFIG_PACKAGE_baresip=y
+CONFIG_PACKAGE_baresip-mod-g711=y
+CONFIG_PACKAGE_baresip-mod-account=y
+CONFIG_PACKAGE_baresip-mod-menu=y
+CONFIG_PACKAGE_baresip-mod-stdio=y
+CONFIG_PACKAGE_baresip-mod-rtkfxs=y
+```
+
+See also [`BSNL-FXS-TONES.md`](BSNL-FXS-TONES.md) for the India/BSNL `400 Hz` tone and `25 Hz` ring cadence reference (`ITU-T E.180` / `TEC`).
+
+---
+
+## 3. `baresip-mod-rtkfxs` Behavior & Safety Limits
+
+- **Device access:** Opens **`/dev/rtkfxs0`** (`mode 0600`, **single-open**, must run as `root` with `O_RDWR | O_NONBLOCK | O_CLOEXEC`). Stop `rtkfxs_selftest` before launching `baresip`, or `open()` returns `-EBUSY`.
+- **Single-line handset control (`call_max_calls 1`):**
+  - **Outgoing call:** Lift handset (`OFF_HOOK` → `LF_ACTIVE`), dial digits via DTMF, press **`#`** to place the call.
+  - **Incoming call:** Triggers a bounded **`25 Hz` ring burst** (`RTKFXS_MAX_RING_BURST_MS = 10000 ms` hard cap in both `rtkfxs_core.c` and the kernel FSM).
+  - **Answer:** Lift handset while ringing (kernel performs instant ring-trip to `CONNECTED` / `LF_ACTIVE` before sending `RTKFXS_EV_OFF_HOOK`).
+  - **Hang up:** Replace handset (`ON_HOOK` → `LF_STANDBY`, terminates call and stops ringing).
+  - **Exit / crash:** `rtkfxs_cli_close()` sends `SET_RING(enable=0)` and `SET_LINEFEED(DISABLED)`; kernel `release()` also stops ringing, loopback, and PCM DMA.
+- **Audio format:** `8 kHz`, `16-bit` signed linear mono (`160 B` / `10 ms` kernel frames, `20 ms` / `160`-sample `baresip` packets). Preferred codec: **`PCMA` (`G.711 A-law`)**, fallback `PCMU`.
+
+---
+
+## 4. Minimal `/etc/baresip/config`
+
 ```ini
 # Minimal low-RAM config for DIGISOL DG-GR6011 (64 MiB DDR2)
 poll_method		epoll
@@ -52,56 +75,51 @@ module			rtkfxs.so
 module			account.so
 module			menu.so
 module			stdio.so
-
-# India / BSNL 400 Hz tone hints (when synthesized by baresip/auplay)
-# dial_tone=400, ringback=400 (0.4/0.2/0.4/2.0s), busy=400 (0.75/0.75s)
 ```
 
-### `/etc/baresip/accounts` (keep `chmod 0600`, NEVER commit real values!)
-```ini
-# LAN bench test (zero WAN/IMS dependency):
-# <sip:fxs@192.168.3.1>;regint=0;audio_codecs=PCMA/8000/1,PCMU/8000/1
+---
 
-# BSNL FTTH IMS / SIP template (fill locally on device only):
+## 5. Offline Local LAN SIP Test (No BSNL Laser / WAN Required)
+
+Keep optical `TX_DISABLE` asserted (no fiber needed). Point a LAN softphone (e.g., Linphone / MicroSIP on `192.168.3.x`) directly at the ONU IP using `/etc/baresip/accounts` (`chmod 0600`):
+
+```ini
+# Direct LAN peer-to-peer account (zero registrar, zero credentials):
+<sip:fxs@192.168.3.1>;regint=0;audio_codecs=PCMA/8000/1,PCMU/8000/1;answermode=manual
+```
+
+Run as `root` after `gr6011-fxs-check` and `rtkfxs_selftest --status` confirm `/dev/rtkfxs0` is ready:
+
+```sh
+mkdir -p /etc/baresip && chmod 0700 /etc/baresip
+chmod 0600 /etc/baresip/accounts
+baresip -f /etc/baresip
+```
+
+1. Call `sip:fxs@192.168.3.1` from the LAN softphone → verify bounded `25 Hz` ring burst (`<= 10 s`), lift handset → verify instant ring-trip and two-way `PCMA` audio.
+2. Hang up, then lift handset, dial `<PEER_EXT>#` (or use `baresip` console `d sip:peer@192.168.3.100`) → verify outgoing call and clean hang-up.
+
+---
+
+## 6. Live BSNL FTTH SIP Template (`/etc/baresip/accounts`, `chmod 0600`)
+
+Replace all angle-bracket placeholders **locally on the router only** — never commit real values:
+
+```ini
 <sip:<SIP_USER>@<SIP_REGISTRAR>>;auth_user=<SIP_AUTH_USER>;auth_pass=<SIP_PASSWORD>;outbound="sip:<SIP_OUTBOUND_PROXY>;transport=udp";regint=3600;audio_codecs=PCMA/8000/1,PCMU/8000/1;answermode=manual
 ```
 
 ---
 
-## 4. Health Check & Safety Checklist
-Run before and after every bench test:
-```sh
-gr6011-fxs-check
-```
-Verify:
-1. `i2c_mst1_bit12=1` and `i2cdetect -y -r 0` shows `50: UU` (`0` phantoms).
-2. `sds_cfg_live` remains `0x0000000c` (`epon`) or `0x00000008` (`gpon`) — never `0x04`.
-3. `gpio0-2` belongs to `&pon`, `gpio1-3` to `green:power`, `gpio1-5` to `btn,reset`.
-4. `/lib/firmware/dxs/{fw_dxs-2.1.3.bin,IBB12_R600.BIN}` show `OK` SHA-256 (stored locally, never committed).
-
----
-
-## 5. Minimal `baresip` OpenWrt Package Snippet & `rtkfxs_selftest` (`v31`)
-
-`RTKFXS_IOC_SELF_TEST` now uses `_IOWR` (`sizeof == 16` unchanged, updated in `include/uapi/linux/rtkfxs.h`). Keep `baresip` stripped to audio/SIP essentials for the `64 MiB` DDR2 RAM budget (`~1.5–2.5 MiB` RSS; no video, ALSA, TLS, or SRTP):
-
-```sh
-# In pinned OpenWrt build tree:
-./scripts/feeds update packages
-./scripts/feeds install baresip
-
-# Add to openwrt-port/config/gr6011-squashfs.config:
-#   CONFIG_PACKAGE_rtkfxs-selftest=y
-#   CONFIG_PACKAGE_baresip=y
-#   CONFIG_PACKAGE_baresip-mod-g711=y
-#   CONFIG_PACKAGE_baresip-mod-account=y
-#   CONFIG_PACKAGE_baresip-mod-menu=y
-#   CONFIG_PACKAGE_baresip-mod-stdio=y
-```
-
-Run bench verification before starting `baresip` (zero credentials stored in git):
+## 7. Health Check & Safety Checklist
 ```sh
 gr6011-fxs-check
 rtkfxs_selftest --status
 rtkfxs_selftest --loopback
 ```
+Verify:
+1. `i2c_mst1_bit12=1` and `i2cdetect -y -r 0` shows `50: UU` (`0` phantoms).
+2. `sds_cfg_live` remains `0x0000000c` (`epon`) or `0x00000008` (`gpon`) — never `0x04`.
+3. `gpio0-2` belongs to `&pon`, `gpio1-3` to `green:power`, `gpio1-5` to `btn,reset`.
+4. `/lib/firmware/dxs/{fw_dxs-2.1.3.bin,IBB12_R600.BIN}` show `OK` SHA-256 (user-extracted locally, never committed).
+5. `/dev/rtkfxs0` permissions are `crw-------` (`0600`, `root:root`).

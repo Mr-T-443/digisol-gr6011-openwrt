@@ -622,6 +622,11 @@ static bool dxs_decode_sys_event(const uint8_t *frame, size_t len,
 		*code_out = dxs_ev_tail_byte(frame, len, 0U);
 		return true;
 	}
+	if (raw2 == DXS_EV_CLS_CAP0_RESP || raw2 == DXS_EV_CLS_CAP1_RESP) {
+		*ev_out = DXS_EV_CAP_RESP;
+		*code_out = frame[3];
+		return true;
+	}
 	if (raw2 == DXS_EV_CLS_SDD) {
 		*ev_out = DXS_EV_SDD;
 		*code_out = dxs_ev_tail_byte(frame, len, 0U);

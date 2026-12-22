@@ -1,0 +1,1 @@
+<sip:<SIP_USER>@<SIP_REGISTRAR>>;auth_user=<SIP_USER>;auth_pass=<SIP_PASSWORD>;regint=3600;audio_codecs=PCMA/8000/1,PCMU/8000/1

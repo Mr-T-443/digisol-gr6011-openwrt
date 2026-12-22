@@ -1,0 +1,43 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# rc.common reads the service settings.
+# shellcheck disable=SC2034
+
+START=98
+USE_PROCD=1
+EXTRA_COMMANDS="check"
+EXTRA_HELP="	check	Check FXS device and SIP account readiness"
+
+device=/dev/rtkfxs0
+config_dir=/etc/baresip
+
+check() {
+	if [ ! -c "$device" ]; then
+		echo "FXS character device missing"
+		return 1
+	fi
+
+	accounts=$config_dir/accounts
+	if [ ! -f "$accounts" ] || ! awk '
+		/<SIP_(USER|PASSWORD|REGISTRAR)>/ { bad = 1 }
+		/^[[:space:]]*#/ { next }
+		/sip:[^@[:space:]]+@[^>[:space:]]+/ { found = 1 }
+		END { exit (bad || !found) }
+	' "$accounts"; then
+		echo "SIP accounts missing or unconfigured"
+		return 1
+	fi
+	echo "FXS device and SIP account ready"
+}
+
+start_service() {
+	if ! reason=$(check); then
+		logger -t baresip-rtkfxs "$reason"
+		return 0
+	fi
+
+	procd_open_instance
+	procd_set_param command /usr/bin/baresip -f "$config_dir"
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+}
