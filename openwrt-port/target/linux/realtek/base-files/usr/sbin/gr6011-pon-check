@@ -1,9 +1,12 @@
 #!/bin/sh
-# One-command DG-GR6011 optical / EPON / LAN health summary.
+# One-command DG-GR6011 optical / EPON / PON0 / LAN health summary.
 
 echo "=== NETWORK ==="
 ip -4 addr show br-lan 2>/dev/null | grep -E "br-lan|inet "
-echo "lan1 carrier=$(cat /sys/class/net/lan1/carrier 2>/dev/null) speed=$(cat /sys/class/net/lan1/speed 2>/dev/null)"
+echo "lan1 mac=$(cat /sys/class/net/lan1/address 2>/dev/null) carrier=$(cat /sys/class/net/lan1/carrier 2>/dev/null) speed=$(cat /sys/class/net/lan1/speed 2>/dev/null)"
+if [ -d /sys/class/net/pon0 ]; then
+	echo "pon0 state=$(cat /sys/class/net/pon0/operstate 2>/dev/null) mac=$(cat /sys/class/net/pon0/address 2>/dev/null) mtu=$(cat /sys/class/net/pon0/mtu 2>/dev/null) rx=$(cat /sys/class/net/pon0/statistics/rx_packets 2>/dev/null) tx=$(cat /sys/class/net/pon0/statistics/tx_packets 2>/dev/null) rx_drop=$(cat /sys/class/net/pon0/statistics/rx_dropped 2>/dev/null) tx_drop=$(cat /sys/class/net/pon0/statistics/tx_dropped 2>/dev/null)"
+fi
 irq=$(awk -F: '/eth0$/ {gsub(/ /,"",$1); print $1; exit}' /proc/interrupts)
 [ -n "$irq" ] && echo "eth0 irq=$irq smp_affinity=$(cat /proc/irq/$irq/smp_affinity) eff=$(cat /proc/irq/$irq/effective_affinity)"
 
@@ -18,6 +21,19 @@ a2=$(find /sys/kernel/debug -name a2 2>/dev/null | head -n1)
 
 echo "=== EPON STATUS ==="
 cat /sys/kernel/debug/rtl9603d-pon/epon_status 2>/dev/null || echo "debugfs missing"
+if [ -r /sys/kernel/debug/rtl9603d-pon/oam_dump ]; then
+	echo "hint: inspect OAM hex frames via 'cat /sys/kernel/debug/rtl9603d-pon/oam_dump'"
+fi
+
+echo "=== OAMD STATUS ==="
+if [ -x /usr/sbin/oamd ]; then
+	/usr/sbin/oamd -s 2>/dev/null || echo "oamd not running"
+else
+	echo "oamd not installed"
+fi
+
+echo "=== OAM DUMP ==="
+cat /sys/kernel/debug/rtl9603d-pon/oam_dump 2>/dev/null || echo "oam_dump missing"
 
 echo "=== DMESG PON/BOSA ==="
-dmesg | grep -iE "rtl9603d-pon|gn25l95|bosa" | tail -n 15
+dmesg | grep -iE "rtl9603d-pon|gn25l95|bosa|gr6011" | tail -n 15

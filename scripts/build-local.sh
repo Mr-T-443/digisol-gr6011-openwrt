@@ -26,7 +26,11 @@ else
   git -C "${OW}" clean -fd -q target/linux/realtek/
 fi
 
+cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtl9603d_epon.h" \
+  "${REPO_ROOT}/openwrt-port/package/oamd/src/rtl9603d_epon.h"
 cp -r "${REPO_ROOT}/openwrt-port/target/linux/realtek/"* "${OW}/target/linux/realtek/"
+rm -rf "${OW}/package/oamd"
+cp -r "${REPO_ROOT}/openwrt-port/package/oamd" "${OW}/package/oamd"
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
 if [ ! -d "${OW}/feeds/packages" ]; then

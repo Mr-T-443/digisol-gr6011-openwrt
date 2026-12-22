@@ -34,6 +34,73 @@
 #include <linux/wait.h>
 
 #include "pon_core.h"
+#include <linux/rtl960x_pon_rx.h>
+
+struct rtl960x_pon_rx_hook {
+	rtl960x_pon_rx_fn fn;
+	void *ctx;
+};
+
+static struct rtl960x_pon_rx_hook __rcu *pon_rx_hook;
+static DEFINE_MUTEX(pon_rx_lock);
+
+int rtl960x_pon_rx_register(rtl960x_pon_rx_fn fn, void *ctx)
+{
+	struct rtl960x_pon_rx_hook *new_h, *old_h;
+
+	if (!fn)
+		return -EINVAL;
+	new_h = kzalloc(sizeof(*new_h), GFP_KERNEL);
+	if (!new_h)
+		return -ENOMEM;
+	new_h->fn = fn;
+	new_h->ctx = ctx;
+
+	mutex_lock(&pon_rx_lock);
+	old_h = rcu_replace_pointer(pon_rx_hook, new_h,
+				    lockdep_is_held(&pon_rx_lock));
+	mutex_unlock(&pon_rx_lock);
+	if (old_h) {
+		synchronize_rcu();
+		kfree(old_h);
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(rtl960x_pon_rx_register);
+
+void rtl960x_pon_rx_unregister(rtl960x_pon_rx_fn fn)
+{
+	struct rtl960x_pon_rx_hook *old_h;
+
+	mutex_lock(&pon_rx_lock);
+	old_h = rcu_dereference_protected(pon_rx_hook,
+					  lockdep_is_held(&pon_rx_lock));
+	if (old_h && old_h->fn == fn)
+		rcu_assign_pointer(pon_rx_hook, NULL);
+	else
+		old_h = NULL;
+	mutex_unlock(&pon_rx_lock);
+	if (old_h) {
+		synchronize_rcu();
+		kfree(old_h);
+	}
+}
+EXPORT_SYMBOL_GPL(rtl960x_pon_rx_unregister);
+
+bool rtl960x_pon_rx_dispatch(struct sk_buff *skb, u8 src_port,
+			     u8 stream_id, u8 reason)
+{
+	struct rtl960x_pon_rx_hook *h;
+	bool handled = false;
+
+	rcu_read_lock();
+	h = rcu_dereference(pon_rx_hook);
+	if (h && h->fn)
+		handled = h->fn(h->ctx, skb, src_port, stream_id, reason);
+	rcu_read_unlock();
+	return handled;
+}
+EXPORT_SYMBOL_GPL(rtl960x_pon_rx_dispatch);
 
 /* Minors of the pon_omci region: one per OMCI port, and so per MAC. */
 #define PON_MAX_MINORS		256

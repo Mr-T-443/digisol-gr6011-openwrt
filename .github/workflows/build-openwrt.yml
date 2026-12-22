@@ -47,7 +47,10 @@ jobs:
 
       - name: Apply DG-GR6011 Phase-1 port
         run: |
+          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtl9603d_epon.h openwrt-port/package/oamd/src/rtl9603d_epon.h
           cp -r openwrt-port/target/linux/realtek/* openwrt/target/linux/realtek/
+          rm -rf openwrt/package/oamd
+          cp -r openwrt-port/package/oamd openwrt/package/oamd
           git -C openwrt apply ../openwrt-port/phase1.patch
           (cd openwrt && ./scripts/feeds update packages && ./scripts/feeds install -p packages iperf3 i2c-tools)
           cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
