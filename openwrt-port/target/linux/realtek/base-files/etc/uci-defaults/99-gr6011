@@ -9,7 +9,8 @@ board=$(board_name)
 
 # Default LAN to 192.168.3.1/24 so it never collides with 192.168.1.1 routers.
 uci -q batch <<-EOF
-	set network.lan.ipaddr='192.168.3.1'
+	delete network.lan.ipaddr
+	add_list network.lan.ipaddr='192.168.3.1/24'
 	commit network
 EOF
 
