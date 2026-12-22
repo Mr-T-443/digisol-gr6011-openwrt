@@ -8,7 +8,7 @@
 - Repo: `https://github.com/Mr-T-443/digisol-gr6011-openwrt.git` (latest code commit `347aecf` = `v23`).
 - Target: DIGISOL DG-GR6011 (`RTL9603CVD`, chip id `0x96032000`, `mips_24kc_musl` BE, OpenWrt `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`).
 - Compilation happens on a **separate** friend's server later — **NOT** by you.
-- Do **NOT** touch live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay), `~/routerv1`, or `master`.
+- Do **NOT** touch live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay), `~/routerv1`, or `master`.
 - Write ALL details to **`~/gr6011-workers/w1-audit/REPORT.md`**. Keep chat reply **MAX 3 lines**.
 
 ## Tasks (Static Audit Only — Zero Compilation)

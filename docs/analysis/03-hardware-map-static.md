@@ -1,8 +1,8 @@
 # Static Hardware Map — DIGISOL DG-GR6011 / VSOL HG322G (RTL9607C)
 
 Status: **static analysis of stock firmware `240813` only** (pending live verification on UART/shell).
-Source tree (read-only): `/home/shuhaib/routerv1/firmware/240813/` (`uImage.kernel`, `dtb.dts`, `rootfs_tree/`, `custconf_tree/`).
-Builds on [01-stock-firmware-240813.md](file:///home/shuhaib/routerv1/docs/analysis/01-stock-firmware-240813.md) and [02-boot-bringup.md](file:///home/shuhaib/routerv1/docs/research/02-boot-bringup.md) without repeating flash/boot basics.
+Source tree (read-only): `<REPO_ROOT>/firmware/240813/` (`uImage.kernel`, `dtb.dts`, `rootfs_tree/`, `custconf_tree/`).
+Builds on [01-stock-firmware-240813.md](01-stock-firmware-240813.md) and `02-boot-bringup.md` (local pre-hardware draft) without repeating flash/boot basics.
 
 Verification tags:
 - `[verified]` — directly observed in firmware file, strings, decrypted XML, or MIPS32r2 disassembly (`llvm-objdump`).
@@ -359,4 +359,4 @@ cat /proc/luna_watchdog/registers
 
 ---
 
-*Deliverable: `/home/shuhaib/routerv1/docs/analysis/03-hardware-map-static.md`.*
+*Deliverable: `<REPO_ROOT>/docs/analysis/03-hardware-map-static.md`.*

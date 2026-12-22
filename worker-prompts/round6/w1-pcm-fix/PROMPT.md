@@ -1,14 +1,14 @@
 # Worker 1 (Round 6 — Phase 3 `v29`): Fix `v28` PCM IRQ Storm (`rx_ok=8683`, `tx_ok=0`, `rx_ua=8682`)
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w1-pcm-fix/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w1-pcm-fix/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Full root cause + fix in `~/gr6011-workers/w1-pcm-fix/REPORT.md`. Push to branch **`feat/phase3-v29-pcm-fix`** (branched from `origin/feat/phase3-fxs-pcm @ a83a81c`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
 ## Live `v28` (`a83a81c`) Evidence — Huge Win + Clear Bug!
 - **Stage 0 & Stage 2 PASSED 100%:**
   - Probe zero writes: `ip_en_rst_boot=0xf000ffff` (`bit26=0`, `mmio_readable=0` — zero bus hang!)
-  - `echo iomode > enable`: `io_mode_en: 0x000010d0 -> 0x000050d0` (`i2c_mst1_bit12=1` preserved, `50: UU UU`, `SDS_CFG=0x0c`, `oamd` stayed `state up` + `LLID 0x0033` + `dereg=0`!)
+  - `echo iomode > enable`: `io_mode_en: 0x000010d0 -> 0x000050d0` (`i2c_mst1_bit12=1` preserved, `50: UU UU`, `SDS_CFG=0x0c`, `oamd` stayed `state up` + `LLID <ASSIGNED_LLID>` + `dereg=0`!)
   - `echo pcm_on > enable`: `ip_en_rst_live=0xf400ffff` (`bit26=1`, `mmio_readable=1`!)
 - **Stage 3 (`pcm_on` + `1khz` loopback for 2 s) exposed a clear DMA/ISR bug:**
 ```text

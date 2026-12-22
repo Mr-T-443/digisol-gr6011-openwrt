@@ -1,15 +1,39 @@
-# Large third-party clones / extracted binaries (keep locally, not in git)
+# Large third-party clones / build trees / extracted binaries (keep locally)
 build/
+build-openwrt/
 research/
 research2/
 firmware/
-tools/squashfs-tools-4.6.1/
-tools/*/
-*.tar
-*.bin
-*.uImage
+releases/
 dumps/
 photos/
+tools/squashfs-tools-4.6.1/
+tools/*/
+
+# Archives, images, firmware blobs, and compiled artifacts
+*.tar
+*.tar.gz
+*.tgz
+*.tar.xz
+*.tar.bz2
+*.zip
+*.bin
+*.BIN
+*.uImage
+*.img
+*.dtb
+*.elf
+*.ko
+*.o
+*.so
+
+# Secrets, keys, local overrides, and caches
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+.env
+*.local
 __pycache__/
 *.pyc
-

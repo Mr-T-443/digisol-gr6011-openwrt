@@ -1,12 +1,12 @@
 # Worker 3 (Round 6 — Phase 3 `v29/v30`): `dxs_proto` + `fxs_fsm` + `/dev/rtkfxs0` Integration Spec & Stage 4–7 Harness
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-rtkfxs-plan/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-rtkfxs-plan/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Full report in `~/gr6011-workers/w3-rtkfxs-plan/REPORT.md`. Push to branch **`feat/phase3-v29-rtkfxs-plan`** (branched from `origin/feat/phase3-fxs-pcm @ a83a81c`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
 ## Context
-- `v28` (`a83a81c`) is LIVE on GR6011 alongside BSNL FTTH EPON (`state up`, `LLID 0x0033`, `dereg=0`).
+- `v28` (`a83a81c`) is LIVE on GR6011 alongside BSNL FTTH EPON (`state up`, `LLID <ASSIGNED_LLID>`, `dereg=0`).
 - `w1-pcm-fix` owns `rtl9603d_pcm.c` (fixing the `rx_ok=8683`/`tx_ok=0` PCM IRQ storm).
 - `w2-dxs-hwspi` owns `rtl9603d_dxs.c` (dedicated `0x18009000` VoIP HW SPI master + read-only `DUSLIC XS` ID probe).
 - We need the **glue + userspace self-test tool** ready so the moment `v29` passes PCM loopback + `DUSLIC XS` chip ID, **`v30`** jumps straight to `fw_dxs-2.1.3.bin` + `IBB12_R600.BIN` + hook/dialtone/ring/`baresip`!

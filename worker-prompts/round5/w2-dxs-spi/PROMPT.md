@@ -1,7 +1,7 @@
 # Worker 2 (Round 5 — Phase 3): Reverse-Engineer Stock `DUSLIC XS` SPI Control Bus & Design Clean-Room Loader
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-dxs-spi/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w2-dxs-spi/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Full findings + design in `~/gr6011-workers/w2-dxs-spi/REPORT.md`. Push docs + clean-room C module/headers to branch **`feat/phase3-dxs-spi`** (branched from `origin/feat/phase3-fxs-pcm @ cebf39c`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 

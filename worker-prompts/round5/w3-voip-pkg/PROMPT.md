@@ -1,7 +1,7 @@
 # Worker 3 (Round 5 — Phase 3): `/dev/rtkfxs0` UAPI, Safety FSM & `gr6011-fxs-check` + VoIP Stack Plan
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-voip-pkg/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-voip-pkg/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Full report in `~/gr6011-workers/w3-voip-pkg/REPORT.md`. Push changes to branch **`feat/phase3-fxs-uapi`** (branched from `origin/feat/phase3-fxs-pcm @ cebf39c`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 

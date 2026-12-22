@@ -58,7 +58,7 @@ Use [`docs/BUILD-SERVER.md`](../docs/BUILD-SERVER.md) (`./scripts/build-local.sh
 
 ## Rules for ALL API Workers
 - **NO** OpenWrt cloning or compiling on this machine.
-- Never touch live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+- Never touch live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 - Never touch `~/routerv1` or another worker's folder.
 - Never push to `master`.
 - Never commit calibration blobs, `fw_dxs-2.1.3.bin`, dumps, tokens, or `photos/`.

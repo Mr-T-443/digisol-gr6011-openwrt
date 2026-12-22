@@ -1,6 +1,6 @@
 # Stock Serial Console Login Analysis — DIGISOL DG-GR6011 (V1.0.00-240813)
 
-Static reverse-engineering analysis of `/bin/login`, `/bin/systemd`, `/bin/cli`, `/bin/startup`, `/bin/flash`, `libmib.so.0`, `custconf_tree/config_default.xml`, `etc/autoAgeingConfig.xml`, and `uImage.kernel` from `/home/shuhaib/routerv1/firmware/240813/`.
+Static reverse-engineering analysis of `/bin/login`, `/bin/systemd`, `/bin/cli`, `/bin/startup`, `/bin/flash`, `libmib.so.0`, `custconf_tree/config_default.xml`, `etc/autoAgeingConfig.xml`, and `uImage.kernel` from `<REPO_ROOT>/firmware/240813/`.
 
 ---
 
@@ -8,22 +8,22 @@ Static reverse-engineering analysis of `/bin/login`, `/bin/systemd`, `/bin/cli`,
 
 1. **Why UART silently returned to `login:`:** On serial (`/etc/inittab`: `ttyS0::respawn:/bin/login -p`), `-p` sets `$19 = 1`. On authentication failure, `0x4017e8` explicitly **skips both `"Error!"` and the lockout counter** — it logs to syslog, sleeps 1 s, and loops straight back to `login:`. **There is no serial lockout.**
 2. **Expected credentials in this Digisolver build:** Decrypting `custconf_tree/config_default.xml` (repeating XOR key **`tecomtec`**) gives:
-   - Superuser (`SUSER_NAME` / `SUSER_PASSWORD`): **`admin` / `stdONU101`**
-   - Telnet (`TELNET_USER` / `TELNET_PASSWD`): **`admin` / `stdONU101`**
+   - Superuser (`SUSER_NAME` / `SUSER_PASSWORD`): **`admin` / `<STOCK_DEFAULT_PASSWORD>`**
+   - Telnet (`TELNET_USER` / `TELNET_PASSWD`): **`admin` / `<STOCK_DEFAULT_PASSWORD>`**
    - Normal user (`USER_NAME` / `USER_PASSWORD`): **`user` / `user`** (`CF_USER_NORMAL_ENABLE=1`)
    - `root` has password field **`x`** (locked — cannot log in directly).
-3. **Likely reasons `admin` / `stdONU101` failed on the live UART:**
+3. **Likely reasons `admin` / `<STOCK_DEFAULT_PASSWORD>` failed on the live UART:**
    - **High probability — `\r` line ending bug:** `/bin/login` calls `strchr(buf, '\n')` (`0x401258`) and **never strips `\r`**. If the terminal/script sends `\r\n` and `ICRNL` is off, `"admin\r"` fails `strcmp("admin")`.
-   - **High probability — `SUSER_PASSWORD` differs on the live unit** (e.g., `admin` from `autoAgeingConfig.xml`, `system` from `DEFAULT_SUSER_PASSWORD`, or a value stored in JFFS2 `/var/config`). Note **`user` / `user`** has not been tried yet.
+   - **High probability — `SUSER_PASSWORD` differs on the live unit** (e.g., `admin` from `autoAgeingConfig.xml`, `<STOCK_ALT_SUPER_PASSWORD>` from `DEFAULT_SUSER_PASSWORD`, or a value stored in JFFS2 `/var/config`). Note **`user` / `user`** has not been tried yet.
    - **Medium probability — `/var/passwd` missing `root`:** Even when `SUSER_NAME`/`SUSER_PASSWORD` match on `-p`, `/bin/login` executes `execlp(get_shell("root"), ...)` (`0x40149c`). If `root` is absent from `/var/passwd`, `execlp(NULL, ...)` fails and falls through to `crypt()` (`0x4014d0`), silently looping back to `login:`.
 4. **Best non-credential route:** **Magic SysRq is NOT compiled into `uImage.kernel`.** The cleanest non-destructive root shell is interrupting U-Boot on cold boot (`bootdelay=1`) and booting temporarily with `init=/bin/sh` (without `saveenv`).
-5. **Bonus finding:** `CF_USER_SHELLKEY_STR` (`0x32d3`) = **`N!c$t@0n@u`**, `CF_USER_SHELLKEY_ENABLE` (`0x32d2`) = `0`. And `Authkey_productmode` (or default MAC `80:14:a8:00:00:00` / `00:e0:4c:86:70:01`) bypasses `/bin/cli` and drops `SUSER` straight into `sh`.
+5. **Bonus finding:** `CF_USER_SHELLKEY_STR` (`0x32d3`) = **`<STOCK_SHELL_KEY>`**, `CF_USER_SHELLKEY_ENABLE` (`0x32d2`) = `0`. And `Authkey_productmode` (or default MAC `80:14:a8:00:00:00` / `00:e0:4c:86:70:01`) bypasses `/bin/cli` and drops `SUSER` straight into `sh`.
 
 ---
 
 ## 1. `/bin/login` Program Flow & Authentication Logic
 
-Binary: `/home/shuhaib/routerv1/firmware/240813/rootfs_tree/bin/login` (9.9 KiB, MIPS32r2 BE uClibc, no section headers, base `0x400000`, entry `0x401880`).
+Binary: `<REPO_ROOT>/firmware/240813/rootfs_tree/bin/login` (9.9 KiB, MIPS32r2 BE uClibc, no section headers, base `0x400000`, entry `0x401880`).
 Disassembled with `llvm-objdump -d --mcpu=mips32r2` after adding synthetic section headers in `/tmp/login.elf`; PLT stubs resolved via `DT_JMPREL` (`0x400df4`, 51 entries).
 
 ### 1.1 Argument Parsing (`0x4010e8..0x401140`)
@@ -163,9 +163,9 @@ Also executes `chmod("/tmp", 0775)` (`0x1fd` at `0x40a8cc`).
 <Value Name="USER_NAME" Value="user"/>
 <Value Name="USER_PASSWORD" Value="user"/>
 <Value Name="SUSER_NAME" Value="admin"/>
-<Value Name="SUSER_PASSWORD" Value="stdONU101"/>
+<Value Name="SUSER_PASSWORD" Value="<STOCK_DEFAULT_PASSWORD>"/>
 <Value Name="TELNET_USER" Value="admin"/>
-<Value Name="TELNET_PASSWD" Value="stdONU101"/>
+<Value Name="TELNET_PASSWD" Value="<STOCK_DEFAULT_PASSWORD>"/>
 <Value Name="CF_USER_TELNET_SYNCPW" Value="1"/>
 <Value Name="CF_USER_CHANGEPW_USER" Value="1"/>
 <Value Name="CF_USER_NORMAL_ENABLE" Value="1"/>
@@ -179,16 +179,16 @@ Also executes `chmod("/tmp", 0775)` (`0x1fd` at `0x40a8cc`).
 | `0x0037` | `USER_NAME` | `user` | **`user`** | `user` | High (verified) |
 | `0x0038` | `USER_PASSWORD` | `user` | **`user`** | `user` | High (verified) |
 | `0x00ac` | `SUSER_NAME` | `admin` | **`admin`** | `admin` | High (verified) |
-| `0x00ad` | `SUSER_PASSWORD` | `stdONU101` | **`stdONU101`** | **`admin`** | High (verified) |
-| `0x00af` | `PWD_SALTKEY` | `system` | *(unset)* | *(unset)* | High (verified) |
+| `0x00ad` | `SUSER_PASSWORD` | `<STOCK_DEFAULT_PASSWORD>` | **`<STOCK_DEFAULT_PASSWORD>`** | **`admin`** | High (verified) |
+| `0x00af` | `PWD_SALTKEY` | `<STOCK_ALT_SUPER_PASSWORD>` | *(unset)* | *(unset)* | High (verified) |
 | `0x01cf` | `TELNET_USER` | `admin` | **`admin`** | `admin` | High (verified) |
-| `0x01d0` | `TELNET_PASSWD` | `stdONU101` | **`stdONU101`** | **`admin`** | High (verified) |
+| `0x01d0` | `TELNET_PASSWD` | `<STOCK_DEFAULT_PASSWORD>` | **`<STOCK_DEFAULT_PASSWORD>`** | **`admin`** | High (verified) |
 | `0x01a7` | `E8BDUSER_NAME` | `""` | *(unset)* | `""` | High (verified) |
 | `0x01a8` | `E8BDUSER_PASSWORD` | `""` | *(unset)* | `""` | High (verified) |
-| `0x0a1d` | `DEFAULT_USER_PASSWORD` | `useradmin` | *(unset)* | *(unset)* | High (verified) |
-| `0x0a1e` | `DEFAULT_SUSER_PASSWORD` | `system` | *(unset)* | *(unset)* | High (verified) |
+| `0x0a1d` | `DEFAULT_USER_PASSWORD` | `<ALT_DEFAULT_PASSWORD>` | *(unset)* | *(unset)* | High (verified) |
+| `0x0a1e` | `DEFAULT_SUSER_PASSWORD` | `<STOCK_ALT_SUPER_PASSWORD>` | *(unset)* | *(unset)* | High (verified) |
 | `0x32d2` | `CF_USER_SHELLKEY_ENABLE` | `0` | *(unset)* | *(unset)* | High (verified) |
-| `0x32d3` | `CF_USER_SHELLKEY_STR` | `N!c$t@0n@u` | *(unset)* | *(unset)* | High (verified) |
+| `0x32d3` | `CF_USER_SHELLKEY_STR` | `<STOCK_SHELL_KEY>` | *(unset)* | *(unset)* | High (verified) |
 | `0x32d4` | `CF_USER_SUBADMIN_ENABLE` | `0` | *(unset)* | *(unset)* | High (verified) |
 | `0x32d5` | `CF_USER_SUBADMIN_NAME` | `subadmin` | *(unset)* | *(unset)* | High (verified) |
 | `0x32d6` | `CF_USER_SUBADMIN_PW` | `subadmin` | *(unset)* | *(unset)* | High (verified) |
@@ -199,14 +199,14 @@ Also executes `chmod("/tmp", 0775)` (`0x1fd` at `0x40a8cc`).
 
 ---
 
-## 4. Why `admin` / `stdONU101` & `admin` / `admin123` Failed on UART
+## 4. Why `admin` / `<STOCK_DEFAULT_PASSWORD>` & `admin` / `<ALT_TEST_PASSWORD>` Failed on UART
 
 | Hypothesis | Verdict | Evidence |
 |---|---|---|
 | (a) Serial requires `root` + another password | **Ruled out** | `/var/passwd` sets `root:x:...` (locked), and `SUSER_NAME` is `admin`. |
 | (b) Lockout from previous attempts | **Ruled out** | `0x401b88` returns 0 when `host == NULL` (no `-h`), and `0x4017e8` skips lockout on `-p`. |
 | (c) **Serial driver/script sends `\r\n` instead of `\n`** | **Prime suspect** | `0x401258` only strips `'\n'`; trailing `'\r'` causes `strcmp("admin\r", "admin") != 0` and silently re-prompts `login:`. |
-| (d) **`SUSER_PASSWORD` differs on live unit** | **Prime suspect** | `autoAgeingConfig.xml` uses `admin`/`admin`; `DEFAULT_SUSER_PASSWORD` is `system`; factory/ISP config in JFFS2 `/var/config` may override `stdONU101`. |
+| (d) **`SUSER_PASSWORD` differs on live unit** | **Prime suspect** | `autoAgeingConfig.xml` uses `admin`/`admin`; `DEFAULT_SUSER_PASSWORD` is `<STOCK_ALT_SUPER_PASSWORD>`; factory/ISP config in JFFS2 `/var/config` may override `<STOCK_DEFAULT_PASSWORD>`. |
 | (e) `/var/passwd` missing `root` (or empty) | **Plausible** | On `-p`, if `SUSER` matches and `is_productmode()==0`, `0x40149c` runs `execlp(get_shell("root"), ...)`. If `root` is absent, `execlp(NULL, ...)` fails, falls through to `crypt()` (`0x4014d0`), and silently returns to `login:`! |
 
 ---
@@ -215,15 +215,15 @@ Also executes `chmod("/tmp", 0775)` (`0x1fd` at `0x40a8cc`).
 
 > **Important:** Send bare **`\n`** (or confirm `stty` translates `\r` -> `\n` so no trailing `\r` enters `fgets`). Watch for a ~1 s pause before `login:` returns (confirms you hit `0x4017e0: sleep(1)`). There is **no lockout** on serial.
 
-1. **`admin` / `stdONU101`** *(retry specifically with plain `\r` mapped to `\n` / single LF, verify no extra `\r` or echo artifacts)* — matches `config_default.xml` and `/bin/flash`.
+1. **`admin` / `<STOCK_DEFAULT_PASSWORD>`** *(retry specifically with plain `\r` mapped to `\n` / single LF, verify no extra `\r` or echo artifacts)* — matches `config_default.xml` and `/bin/flash`.
 2. **`user` / `user`** — enabled in `config_default.xml` (`CF_USER_NORMAL_ENABLE=1`), goes straight through `/var/passwd` `crypt()` path and avoids the `get_shell("root")` shortcut bug!
 3. **`admin` / `admin`** — exact value in `etc/autoAgeingConfig.xml`.
-4. **`admin` / `system`** — `DEFAULT_SUSER_PASSWORD` (`0x0a1e`).
-5. **`admin` / `useradmin`** — `DEFAULT_USER_PASSWORD` (`0x0a1d`).
+4. **`admin` / `<STOCK_ALT_SUPER_PASSWORD>`** — `DEFAULT_SUSER_PASSWORD` (`0x0a1e`).
+5. **`admin` / `<ALT_DEFAULT_PASSWORD>`** — `DEFAULT_USER_PASSWORD` (`0x0a1d`).
 6. **`admin` / `""` (empty password)** — passes `0x401528` if `pw_passwd` is empty string.
 7. **`subadmin` / `subadmin`** — only works if `CF_USER_SUBADMIN_ENABLE=1` on the live unit.
-8. **`admin` / `N!c$t@0n@u`** — actually `CF_USER_SHELLKEY_STR` (for `/bin/cli`'s `enterlinuxshell` `"Shell Password: "` prompt if prompted), worth one try.
-9. Once inside `/bin/cli` (`>` prompt): run **`enterlinuxshell`** (if prompted for `"Shell Password: "`, try `N!c$t@0n@u` or `stdONU101`).
+8. **`admin` / `<STOCK_SHELL_KEY>`** — actually `CF_USER_SHELLKEY_STR` (for `/bin/cli`'s `enterlinuxshell` `"Shell Password: "` prompt if prompted), worth one try.
+9. Once inside `/bin/cli` (`>` prompt): run **`enterlinuxshell`** (if prompted for `"Shell Password: "`, try `<STOCK_SHELL_KEY>` or `<STOCK_DEFAULT_PASSWORD>`).
 
 ---
 
@@ -235,7 +235,7 @@ Also executes `chmod("/tmp", 0775)` (`0x1fd` at `0x40a8cc`).
 | **Ctrl-C / Ctrl-D at `login:`** | **NO** | `/etc/inittab` has `ttyS0::respawn:/bin/login -p`; EOF (`Ctrl-D`) exits `login` (`0x401250`), and `init` immediately respawns it. |
 | **U-Boot prompt** (interrupt autoboot) | **YES** (best route) | Power-cycle while spamming Enter/Space on 115200 8N1 UART (Realtek Luna `bootdelay=1`). At `RTK#` prompt you can run read-only `printenv`, `sf probe`, `md.l`, or boot **without saving env** (`saveenv` NOT called): |
 | **Temporary `init=/bin/sh` via U-Boot** | **YES** (if U-Boot uses `bootargs` / non-hardcoded) | Note: stock DTB `chosen/bootargs` has `init=/init`. If stock U-Boot overrides `chosen/bootargs`, run `setenv bootargs console=ttyS0,115200 <exact mtdparts from printenv> init=/bin/sh` then `run b0` (Wait: verify `b0` doesn't overwrite `bootargs`; instead run `bootm ${img0_kernel}` directly! **Do NOT run `saveenv`.**). Reboot restores normal stock boot. |
-| **Telnet via LAN (`192.168.3.1`)** | **Yes** (if enabled via web UI) | `etc/inetd.conf` runs `/bin/telnetd` → `/bin/login -h <ip>` (checks `TELNET_USER`/`TELNET_PASSWD` = `admin`/`stdONU101`, **locks out for 60 s after 5 failures**). Inside `cli`, run `enterlinuxshell`. |
+| **Telnet via LAN (`192.168.3.1`)** | **Yes** (if enabled via web UI) | `etc/inetd.conf` runs `/bin/telnetd` → `/bin/login -h <ip>` (checks `TELNET_USER`/`TELNET_PASSWD` = `admin`/`<STOCK_DEFAULT_PASSWORD>`, **locks out for 60 s after 5 failures**). Inside `cli`, run `enterlinuxshell`. |
 
 ---
 

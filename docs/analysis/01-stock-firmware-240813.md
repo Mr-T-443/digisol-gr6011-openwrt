@@ -1,9 +1,9 @@
 # Stock firmware analysis — `HG322G_all_V1.0.00-240813_Digisolver.tar`
 
 Status: **extracted & analysed statically** (no hardware verification yet).
-Source archive: `C:\Users\shuhaib\routerv1\HG322G_all_V1.0.00-240813_Digisolver.tar`
+Source archive: `<LOCAL_ARCHIVE>/HG322G_all_V1.0.00-240813_Digisolver.tar`
 (8,601,632 bytes, SHA-256 `76d35d91a5f49d992075ec31c527d667db737afd6972aab2a7109ee1a6032e42`).
-Working copy on `archplab`: `~/routerv1/firmware/240813/`.
+Working copy on `<BUILD_HOST>`: `~/routerv1/firmware/240813/`.
 
 ## 1. Identity / version
 

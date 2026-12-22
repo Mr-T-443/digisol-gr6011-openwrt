@@ -4,6 +4,8 @@
 Handles IAC option refusal, login, and command execution.
 """
 import argparse
+import getpass
+import os
 import re
 import socket
 import sys
@@ -106,7 +108,7 @@ class Telnet:
     def sendline(self, line):
         self.send(line + "\r\n")
 
-    def login(self, user="admin", password="stdONU101", timeout=6.0):
+    def login(self, user="admin", password="", timeout=6.0):
         p, out = self.wait_for([b"login: ", b"Login: "], timeout)
         if not p:
             return False, out + b"\n<no login prompt>"
@@ -129,10 +131,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="192.168.3.1")
     ap.add_argument("--user", default="admin")
-    ap.add_argument("--password", default="stdONU101")
+    ap.add_argument("--password", default=None, help="device login password (or set ONT_PASSWORD; prompted if omitted)")
     ap.add_argument("--shell", action="store_true", help="run enterlinuxshell first")
     ap.add_argument("cmd", nargs="*")
     args = ap.parse_args()
+    if args.password is None:
+        args.password = os.environ.get("ONT_PASSWORD") or getpass.getpass(f"Password for {args.user}@{args.host}: ")
     t = Telnet(args.host)
     try:
         ok, out = t.login(args.user, args.password)

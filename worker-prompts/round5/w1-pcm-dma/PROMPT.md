@@ -1,12 +1,12 @@
 # Worker 1 (Round 5 — Phase 3): `rtl9603d_pcm` Active Opt-In PCM DMA + `IO_MODE_EN` RMW + `gpio0-5` Reset
 
 > **Environment:** API-only LLM worker — NO build server. Do **NOT** clone or compile OpenWrt.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w1-pcm-dma/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w1-pcm-dma/`. Never touch `~/routerv1`, other worker folders, or live hardware (`upstream-router`, `192.168.3.1`, `<UPSTREAM_ROUTER_IP>`, `/dev/ttyUSB*`, relay).
 > **Output:** Full report in `~/gr6011-workers/w1-pcm-dma/REPORT.md`. Push changes to branch **`feat/phase3-pcm-dma`** (branched from `origin/feat/phase3-fxs-pcm @ cebf39c`). Never push to `master`.
 > **Chat reply:** MAX 3 lines (`STATUS`, `BRANCH`, `REPORT` path).
 
 ## Context
-- **Phase 1 & Phase 2 are 100% DONE** (`v27` live on BSNL FTTH EPON, `state up`, `oam_complete=1`, `ctc_version 0x30`, `LLID 0x0033`, `101 Mbps` real internet, `ERR: 0`).
+- **Phase 1 & Phase 2 are 100% DONE** (`v27` live on BSNL FTTH EPON, `state up`, `oam_complete=1`, `ctc_version 0x30`, `LLID <ASSIGNED_LLID>`, `101 Mbps` real internet, `ERR: 0`).
 - **Phase 3 target:** MaxLinear **`DUSLIC XS` (`PEF32001`, `IBB12`, standard PCM, GISR `17`)** on DIGISOL DG-GR6011.
 - Base branch `origin/feat/phase3-fxs-pcm @ cebf39c` has:
   - Read-only `rtl9603d_pcm.c` (`lizard` max CCN 7, `cppcheck` clean).
