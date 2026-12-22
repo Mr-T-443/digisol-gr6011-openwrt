@@ -15,7 +15,7 @@ Verified against stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a585c..0x806ad
 | **PBO US tail (`0xf02664..0xf02730`)** | `0xf025fc–0xf026c8` | **`-0x68`** | shifted | Shrunk by `0x68` (16-TCONT / smaller queue table). |
 | **PBO DS (`0xf0a01c..0xf0a0bc`)** | `0xf0a020–0xf0a0c0` | **`10 / 10` @ `+0x04`** | shifted | Exact 1-word shift vs `RTL9607C`. |
 | **PBO DS (`0xf0a0c0..0xf0a128`)** | `0xf0a0c8–0xf0a130` | **`20 / 20` @ `+0x08`** | shifted | Extra 4-byte reg inserted at `0xf0a0c4`. |
-| **PON SerDes** | `0x040000–0x040e7c` | **`228 / 286` (79.7%)** | moved from `0x022000` | Uses `WSDS_ANA_*` / `WSDS_DIG_*` block (`RTL9607C` family). |
+| **PON SerDes** | `0x040000–0x040e7c` | **`228 / 286` (79.7%)**; **`0x040000..0x040100` 0 diffs!** | **`19 / 22` @ `+0x1e000`!** | `0x040000 = 0x022000 + 0x1e000`; `REG46` replaced by `REG32..38`. |
 | **Extra PBO (`0xf12000–0xf15000`)** | `0xf12000–0xf15xxx` | 57 regs | — | Secondary/extended packet buffer. |
 
 ## 2. Verified PBO Register Remapping (`RTL9607C` → `RTL9603CVD`)
@@ -71,7 +71,28 @@ Verified against stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a585c..0x806ad
 
 - **Stock PBO DMA reserved RAM:** `0x02f00000` (1 MiB DL), `0x03f00000` (1 MiB UL).
 
-## 3. Laser Driver / BOSA (`GN25L95`) — LIVE VERIFIED
+## 3. Live-Silicon Verified SerDes, `TX_DISABLE_OPTIC` & MAC Reset State (v12)
+
+Read-only verification on live `v12` (no fiber attached, `TX_DISABLE` asserted, laser safely OFF):
+
+| Register | Name (`RTL9607C` / `RTL9603CVD`) | Live Value | Meaning |
+|---|---|---|---|
+| `0x18000044` | `SYSCTL_SOC_STATE` | `0x0005635F` | `BIT(0)` `READY = 1` |
+| `0x1800063c` | `SYSCTL_BLOCK_EN` | `0x065C07F0` | `BIT(5)` `PKTBUF = 1` (already gated ON) |
+| `0x1b040000` | `WSDS_ANA_00` | `0x00002008` | **`BIT(13)` `TX_DISABLE_OPTIC = 1`** (matches `GN25L95` A2h `0x6e = 0x80`!) |
+| `0x1b040030` | `WSDS_DIG_00` | `0x00000F30` | Analog/GPON/EPON/DIG soft resets deasserted, 125M clk forced |
+| `0x1b040038` | `WSDS_DIG_02` | `0x00000D00` | `REG_BEN_SYNC_SEL=1`, `REG_EN_PDOWN_BEN=1`, `CFG_SILENT_EN_INI=1` |
+| `0x1b040090` | `WSDS_DIG_18` | `0x00000000` | `BEN_OE=0`, `TX_DISABLE_OPTIC_OE=0` (laser safely OFF) |
+| `0x1b0400e4` | `FORCE_BEN` | `0x00000001` | `BEN_FORCE_MODE=1`, `BEN_FORCE_VALUE=0` (burst OFF) |
+| `0x1b040a74` | `SDS_EXT_REG29` | `0x00000000` | `SEP_SIGNOK_REAL=0`, `SEP_LECSYNC_REAL=0` (no fiber) |
+| `0x1b0404c0` | `SDS_WDIG_REG16` | `0x00000000` | `FRC_SDS_MODE_ON=0` |
+| `0x1b701010` / `0x1b701040` | `ONU_CTRL` / `GTC_DS_LOS` | **`0xCA0ECA0F`** | Exact `RTL9602C_GPON_NO_RESPONSE` sentinel (MAC in reset until SerDes mode + `0x70000c`) |
+| `0x1b036000` | EPON MAC base | `0x00150000` | Alive and readable |
+
+- **Key finding:** `GN25L95`'s hard `TX_DISABLE` is wired to the SoC's dedicated **`TX_DISABLE_OPTIC`** pad (`WSDS_ANA_00` bit 13 / `WSDS_DIG_18` bit 11), NOT a general-purpose GPIO.
+- **`RTL9602C` → `RTL9603CVD` SerDes offset shift:** `19 / 22` registers match exactly at **`+0x1e000`** (`0x022xxx → 0x040xxx`). Only `SDS_ANA_{1P25,GPON,EPON}_REG46` (`0x0406b8`/`738`/`7b8`) are absent, replaced by `REG32..38` (`0x040680..698`, `0x040700..718`, `0x040780..798`).
+
+## 4. Laser Driver / BOSA (`GN25L95`) — LIVE VERIFIED
 
 - Stock `config_hs.xml`: `BOSA_VENDOR_NAME=Semtech`, `BOSA_PART_NUMBER=GN25L95`, `PON_MODE=2`.
 - `/var/config/rtkbosa_k.bin` is 1024 bytes of zeros — calibration lives inside `GN25L95` internal EEPROM (`0x50` A0h / `0x51` A2h).
@@ -90,15 +111,15 @@ Verified against stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a585c..0x806ad
     - `/sys/kernel/debug/i2c/*/0-0050/a2` (read-only): `temperature 30.914 C`, `vcc 3.252 V`, `tx bias 0 uA`, `tx power 0.0 uW`, `rx power 0.0 uW`, `table select 0x7f = 0x02`.
     - Zero writes at probe; laser remains safely off (`Status = 0x80`).
 
-## 4. Phase 3 (FXS / VoIP) Early Notes
+## 5. Phase 3 (FXS / VoIP) Early Notes
 
 - Stock kernel uses **Intel/MaxLinear DUSLIC XS** (`drv_dxs_linux`, `duslicxs`, `SLIC_init_dxs`) over **standard PCM** (NOT ZSI/ISI — stock explicitly logs `"ZSI/ISI mode are not supported"`).
 - GISR IRQ: `pcm0` (stock Linux IRQ 32 / `rtkgic 9`).
 - Character devices: `/dev/voip/pcmtx0`, `pcmrx0`, `pcmtx1`, `pcmrx1` (major 253).
 
-## 5. Next Steps
+## 6. Next Steps
 
-1. Verify native Linux `i2c-0` (`i2cdetect -y -r 0` → `0x50`, `0x51`; `i2cdump -y -r 0x60-0x7f 0 0x51 b`) in OpenWrt v8.
-2. Confirm GR6011's actual `TX_DISABLE` and `LOS` GPIOs (never drive `TX_DISABLE` low without fiber/attenuator check).
-3. Port `gn25l95.c` (read-only `hwmon` DDM first, no writes) + `pon_core` + `rtl9602c-gpon` (with `RTL9603CVD` PBO/SerDes remapping above and `reserved-memory` at `0x02f00000`/`0x03f00000`).
+1. ~~Verify native Linux `i2c-0` and `gn25l95` `hwmon` DDM~~ — **DONE in v12!**
+2. ~~Confirm GR6011's `TX_DISABLE` wiring~~ — **DONE:** dedicated `TX_DISABLE_OPTIC` pad (`WSDS_ANA_00` bit 13 / `WSDS_DIG_18` bit 11).
+3. Port `pon_core` + `pon_gem` + `pon_netlink` + `rtl9602c-gpon` (with `RTL9603CVD` `+0x04/+0x08/-0x68` PBO & `+0x1e000` SerDes register deltas, `WSDS_DIG_18` `TX_DISABLE_OPTIC` callback, and `reserved-memory` at `0x02f00000`/`0x03f00000`).
 4. Research clean-room EPON MAC/MPCP/OAM on `0x036000` (69 regs) using `odi-oss` / `rtl9602c-openwrt`.
