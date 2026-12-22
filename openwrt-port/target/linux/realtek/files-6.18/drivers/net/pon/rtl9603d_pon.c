@@ -75,7 +75,10 @@ static inline void sds_keep_laser_off(struct rtl9603d_pon *p)
 
 	v = readl(p->serdes + RTL9603D_WSDS_DIG_18);
 	v &= ~(RTL9603D_WSDS_DIG_18_BURST_OE |
-	       RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE);
+	       RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE |
+	       BIT(8));
+	/* Force TX_DISABLE_OPTIC = 1 (CFG_FRC_TX_DISABLE_OPTIC = 2'b11). */
+	v |= BIT(7) | BIT(6);
 	writel(v, p->serdes + RTL9603D_WSDS_DIG_18);
 
 	writel(RTL9603D_WSDS_FORCE_BEN_MODE, p->serdes + RTL9603D_WSDS_FORCE_BEN);
@@ -89,8 +92,12 @@ static inline void sds_enable_laser(struct rtl9603d_pon *p)
 	writel(0, p->serdes + RTL9603D_WSDS_FORCE_BEN);
 
 	v = readl(p->serdes + RTL9603D_WSDS_DIG_18);
-	v |= RTL9603D_WSDS_DIG_18_BURST_OE |
-	     RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
+	/* Keep TX_DISABLE_OPTIC_OE=1, BEN_OE=1, EPON LOS sel=1, force TX_DISABLE=0 (2'b10). */
+	v &= ~(BIT(8) | BIT(6));
+	v |= BIT(15) |
+	     RTL9603D_WSDS_DIG_18_BURST_OE |
+	     RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE |
+	     BIT(7);
 	writel(v, p->serdes + RTL9603D_WSDS_DIG_18);
 
 	v = readl(p->serdes + RTL9603D_WSDS_ANA_00);
@@ -460,10 +467,10 @@ static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "mode %s\n", p->epon_mode ? "epon" : "gpon");
 	seq_printf(s, "sds_cfg 0x%08x (mode=0x%02lx)\n", pon_ctrl,
 		   (unsigned long)(pon_ctrl & RTL9603D_SERDES_PON_CTRL_MODE));
-	seq_printf(s, "laser %u (tx_dis_optic=%u burst_oe=%u force_ben=0x%08x)\n",
+	seq_printf(s, "laser %u (tx_dis_optic=%u burst_oe=%u dig18=0x%08x force_ben=0x%08x)\n",
 		   p->laser_on,
 		   !!(ana00 & RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC),
-		   !!(dig18 & RTL9603D_WSDS_DIG_18_BURST_OE), fben);
+		   !!(dig18 & RTL9603D_WSDS_DIG_18_BURST_OE), dig18, fben);
 	seq_printf(s, "signal_detect %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SIGNAL));
 	seq_printf(s, "rx_sync %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SYNC_BIT));
 	seq_printf(s, "rx_sync_bit9 %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SYNC));
@@ -678,6 +685,49 @@ static ssize_t rtl9603d_epon_init_write(struct file *file,
 	mutex_unlock(&p->lock);
 	return count;
 }
+
+static ssize_t rtl9603d_txdis_write(struct file *file, const char __user *ubuf,
+				    size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	char buf[16];
+	u32 v;
+
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	mutex_lock(&p->lock);
+	v = readl(p->serdes + RTL9603D_WSDS_DIG_18);
+	if (sysfs_streq(buf, "force0")) {
+		v = (v & ~(BIT(8) | BIT(6))) | BIT(7) |
+		    RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
+	} else if (sysfs_streq(buf, "force0_inv")) {
+		v = (v & ~BIT(6)) | BIT(8) | BIT(7) |
+		    RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
+	} else if (sysfs_streq(buf, "force1")) {
+		v = (v & ~BIT(8)) | BIT(7) | BIT(6) |
+		    RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
+	} else if (sysfs_streq(buf, "auto")) {
+		v &= ~(BIT(8) | BIT(7) | BIT(6) |
+		       RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE);
+	} else {
+		mutex_unlock(&p->lock);
+		return -EINVAL;
+	}
+	writel(v, p->serdes + RTL9603D_WSDS_DIG_18);
+	mutex_unlock(&p->lock);
+	return count;
+}
+
+static const struct file_operations rtl9603d_txdis_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = rtl9603d_txdis_write,
+	.llseek = noop_llseek,
+};
 
 static const struct file_operations rtl9603d_epon_init_fops = {
 	.owner = THIS_MODULE,
@@ -948,6 +998,8 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 					    &rtl9603d_cdr_reset_fops);
 			debugfs_create_file("epon_init", 0200, p->dbg_dir, p,
 					    &rtl9603d_epon_init_fops);
+			debugfs_create_file("tx_dis", 0200, p->dbg_dir, p,
+					    &rtl9603d_txdis_fops);
 			debugfs_create_file("serdes", 0444, p->dbg_dir, p,
 					    &rtl9603d_serdes_fops);
 			debugfs_create_file("epon_reg_req", 0200, p->dbg_dir, p,

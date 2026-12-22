@@ -1,21 +1,12 @@
 name: Build OpenWrt (DG-GR6011)
 
 on:
-  push:
-    branches: [ main, master ]
-    paths:
-      - 'openwrt-port/**'
-      - '.github/workflows/build-openwrt.yml'
-  pull_request:
-    paths:
-      - 'openwrt-port/**'
-      - '.github/workflows/build-openwrt.yml'
   workflow_dispatch:
     inputs:
       config_file:
         description: 'Config fragment under openwrt-port/config/'
         required: false
-        default: 'gr6011-initramfs.config'
+        default: 'gr6011-squashfs.config'
         type: string
 
 env:
