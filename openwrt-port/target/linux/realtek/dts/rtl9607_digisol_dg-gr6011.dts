@@ -61,6 +61,8 @@
 		reg-names = "serdes", "gpon", "pbo";
 		memory-region = <&pbo_us>, <&pbo_ds>;
 		memory-region-names = "pbo-us", "pbo-ds";
+		/* Stock CONFIG_TX_DISABLE_GPIO_PIN=2 (gpio0-2, HIGH = laser OFF) */
+		tx-disable-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;
 	};
 
 	aliases {
@@ -243,6 +245,14 @@
  *   4    PON
  *   5    CPU port (GMAC0)
  */
+/*
+ * RTL9603CVD places IO_GPIO_EN at switch offset 0x3c (REG[20]), not 0x38 as on
+ * RTL9607C. Use realtek,rtl9603d-pinctrl so gpio0..gpio2 mux the right word.
+ */
+&pinmux {
+	compatible = "realtek,rtl9603d-pinctrl";
+};
+
 &switch0 {
 	compatible = "realtek,rtl9603d-switch", "syscon", "simple-mfd";
 
@@ -294,7 +304,7 @@
 		#size-cells = <0>;
 
 		/* Semtech GN25L95 BOSA: read-only hwmon DDM at probe, zero writes.
-		 * tx-disable-gpios intentionally omitted until GR6011 pin verified. */
+		 * Hard TX_DISABLE (gpio0-2) is owned by &pon (rtl9603d-pon). */
 		bosa@50 {
 			compatible = "semtech,gn25l95";
 			reg = <0x50>;

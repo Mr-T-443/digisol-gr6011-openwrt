@@ -942,3 +942,115 @@ index 85100e3..796ed10 100644
  CONFIG_POWER_RESET=y
  CONFIG_POWER_RESET_SYSCON=y
  CONFIG_PTP_1588_CLOCK_OPTIONAL=y
+diff --git a/target/linux/realtek/files-6.18/drivers/pinctrl/realtek/pinctrl-rtl9607c.c b/target/linux/realtek/files-6.18/drivers/pinctrl/realtek/pinctrl-rtl9607c.c
+index b6457a7..d489152 100644
+--- a/target/linux/realtek/files-6.18/drivers/pinctrl/realtek/pinctrl-rtl9607c.c
++++ b/target/linux/realtek/files-6.18/drivers/pinctrl/realtek/pinctrl-rtl9607c.c
+@@ -9,11 +9,13 @@
+ #include <linux/pinctrl/pinctrl.h>
+ #include <linux/pinctrl/pinmux.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
+ 
+ #define RTL9607C_GPIO_PINS_NUM	96
+ 
+ #define RTL9607C_IO_GPIO_EN	0x38
++#define RTL9603D_IO_GPIO_EN	0x3c
+ /*
+  * Bits 0-17 - LEDs 0-17
+  */
+@@ -75,6 +77,7 @@ struct rtl9607c_pinctrl {
+ 	struct device *dev;
+ 	struct pinctrl_dev *pctrldev;
+ 	struct regmap *regmap;
++	u32 io_gpio_en;
+ 	/*
+ 	 * Keep track of set groups to unset it later
+ 	 */
+@@ -243,7 +246,7 @@ static int rtl9607c_get_groups(struct pinctrl_dev *pctldev, unsigned int func,
+ 	return 0;
+ }
+ 
+-static int set_gpio_pin(struct regmap *regmap, int pin, bool enable)
++static int set_gpio_pin(struct rtl9607c_pinctrl *pctrl, int pin, bool enable)
+ {
+ 	unsigned int reg_offset = pin / 32 * 4;
+ 	unsigned int bit = BIT(pin % 32);
+@@ -251,10 +254,10 @@ static int set_gpio_pin(struct regmap *regmap, int pin, bool enable)
+ 	if (IS_DUMMY_PIN(pin))
+ 		return 0;
+ 
+-	return regmap_assign_bits(regmap, RTL9607C_IO_GPIO_EN + reg_offset, bit, enable);
++	return regmap_assign_bits(pctrl->regmap, pctrl->io_gpio_en + reg_offset, bit, enable);
+ }
+ 
+-static int get_gpio_pin(struct regmap *regmap, int pin)
++static int get_gpio_pin(struct rtl9607c_pinctrl *pctrl, int pin)
+ {
+ 	unsigned int reg_offset = pin / 32 * 4;
+ 	unsigned int bit = BIT(pin % 32);
+@@ -262,7 +265,7 @@ static int get_gpio_pin(struct regmap *regmap, int pin)
+ 	if (IS_DUMMY_PIN(pin))
+ 		return 0;
+ 
+-	return regmap_test_bits(regmap, RTL9607C_IO_GPIO_EN + reg_offset, bit);
++	return regmap_test_bits(pctrl->regmap, pctrl->io_gpio_en + reg_offset, bit);
+ }
+ 
+ static int free_pin_group(struct rtl9607c_pinctrl *pctrl, const struct rtl9607c_function *pgroup,
+@@ -313,14 +316,14 @@ static int rtl9607c_set_mux(struct pinctrl_dev *pctldev, unsigned int func,
+ 		int pin = pgroup->pins[i];
+ 		int pin_gpio;
+ 
+-		pin_gpio = get_gpio_pin(pctrl->regmap, pin);
++		pin_gpio = get_gpio_pin(pctrl, pin);
+ 		if (pin_gpio < 0) {
+ 			ret = pin_gpio;
+ 			break;
+ 		}
+ 		if (pin_gpio) {
+ 			dev_warn(pctrl->dev, "Pin %d was set as GPIO; might be leftovers from bootloader\n", pin);
+-			ret = set_gpio_pin(pctrl->regmap, pin, false);
++			ret = set_gpio_pin(pctrl, pin, false);
+ 			if (ret)
+ 				break;
+ 		}
+@@ -355,7 +358,7 @@ static int rtl9607c_gpio_request_enable(struct pinctrl_dev *pctldev,
+ 					unsigned int offset)
+ {
+ 	struct rtl9607c_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctldev);
+-	return set_gpio_pin(pctrl->regmap, offset, true);
++	return set_gpio_pin(pctrl, offset, true);
+ }
+ 
+ static void rtl9607c_gpio_disable_free(struct pinctrl_dev *pctldev,
+@@ -363,7 +366,7 @@ static void rtl9607c_gpio_disable_free(struct pinctrl_dev *pctldev,
+ 				       unsigned int offset)
+ {
+ 	struct rtl9607c_pinctrl *pctrl = pinctrl_dev_get_drvdata(pctldev);
+-	set_gpio_pin(pctrl->regmap, offset, false);
++	set_gpio_pin(pctrl, offset, false);
+ }
+ 
+ static struct pinmux_ops rtl9607c_pmxops = {
+@@ -395,6 +398,7 @@ static int rtl9607c_pinctrl_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	pctrl->dev = dev;
++	pctrl->io_gpio_en = (uintptr_t)device_get_match_data(dev) ?: RTL9607C_IO_GPIO_EN;
+ 	mutex_init(&pctrl->pin_states_lock);
+ 
+ 	pctrl->regmap = syscon_node_to_regmap(dev->parent->of_node);
+@@ -415,6 +419,11 @@ static int rtl9607c_pinctrl_probe(struct platform_device *pdev)
+ static const struct of_device_id rtl9607c_pinctrl_of_match[] = {
+ 	{
+ 		.compatible = "realtek,rtl9607c-pinctrl",
++		.data = (void *)(uintptr_t)RTL9607C_IO_GPIO_EN,
++	},
++	{
++		.compatible = "realtek,rtl9603d-pinctrl",
++		.data = (void *)(uintptr_t)RTL9603D_IO_GPIO_EN,
+ 	},
+ 	{},
+ };

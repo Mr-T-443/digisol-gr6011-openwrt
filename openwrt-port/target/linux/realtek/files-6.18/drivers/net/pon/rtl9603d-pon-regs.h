@@ -23,6 +23,20 @@
 #define RTL9603D_PORT_PON			4
 #define RTL9603D_PORT_CPU			5
 
+/* SoC GPIO bank 0 registers (base 0x18003300, native BE 32-bit, BIT(pin)) */
+#define RTL9603D_GPIO0_PHYS			0x18003300UL
+#define RTL9603D_GPIO0_SIZE			0x1cU
+#define RTL9603D_GPIO_CNR			0x00
+#define RTL9603D_GPIO_RSV			0x04
+#define RTL9603D_GPIO_DIR			0x08
+#define RTL9603D_GPIO_DAT			0x0c
+#define RTL9603D_TX_DIS_GPIO_PIN		2U
+
+/* Switch pinmux/GPIO enable offsets (base 0x1b000000, verified stock REG[18..20]) */
+#define RTL9603D_IO_REG_0x38			0x000038
+#define RTL9603D_IO_GPIO_EN			0x00003c	/* pins 0..31 (+4/bank) */
+#define RTL9603D_IO_MODE_EN			0x023014
+
 /* System controller offsets (base 0x18000000) */
 #define RTL9603D_SYSCTL_SOC_STATE		0x044
 #define RTL9603D_SYSCTL_SOC_STATE_READY		BIT(0)
