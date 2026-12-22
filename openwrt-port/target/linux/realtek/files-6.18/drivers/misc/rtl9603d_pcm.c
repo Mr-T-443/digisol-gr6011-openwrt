@@ -5,11 +5,18 @@
  * Clean-room Phase 3 driver for the DIGISOL DG-GR6011 FXS port
  * (MaxLinear DUSLIC XS / PEF32001 over standard PCM, GISR IRQ 17).
  *
- * Hard non-clobber & safety contract:
+ * Stock-verified register semantics (v31):
  *   - ZERO active writes at probe(): no PCM/ip_en_rst MMIO writes, no regmap
  *     writes, no GPIO requests/toggles, no IRQ registration, no DMA allocs.
  *   - PCMISR03 ch0: [31:30] TX OK, [29:28] RX OK, [27:26] TX UA, [25:24] RX UA.
- *   - PCMCHCNR03 ch0: BIT(27) 16-bit linear, BIT(26) ch0 int loopback, [25:24] en.
+ *   - PCMCR (0x00): 0x1800 base; BIT(13) = 16-bit linear mode (0 = G.711
+ *     companded, NOT loopback; stock 0x803ea044 cases 0/3 vs 1/2/4/5).
+ *   - PCMCHCNR03 ch0: BIT(27) = wideband 16 kHz (320 B/10 ms; 0 = narrowband
+ *     8 kHz, 160 B/10 ms; stock 0x803e9110/0x803e9408); BIT(26) = A-law select
+ *     when PCMCR BIT(13)=0 (1 = A-law, 0 = u-law; confirmed by live v30 0xea80
+ *     == alaw2lin(0x00) = -5504); [25:24] = TX/RX enable.
+ *   - Stock 0x803ea044 uses no internal PCM TX->RX loopback bit; Stage 3 1 kHz
+ *     loopback requires DUSLIC XS digital loop (or an external PCM jumper).
  *   - ip_en_rst (0x18000600) is read BEFORE accessing 0x18008000..0x180080e0
  *     so a gated PCM block can never hang the bus. Stock 0x801beb5c enables
  *     PCM via BIT(26) | 0x1805; only explicit "pcm_on" ungates those bits.
@@ -34,6 +41,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/math64.h>
 #include <linux/mfd/syscon.h>
 #include <linux/mod_devicetable.h>
@@ -148,15 +156,22 @@
 #define RTL9603D_PCM_WTSR47		0xdcU
 #define RTL9603D_PCM_BUFOWCHK		0xe0U
 
-/* Verified stock PCMCR/TSR/BSIZE/CHCNR/ISR bitfields (ch0 = MSB byte). */
+/*
+ * Verified stock PCMCR / PCMCHCNR03 / TSR / BSIZE / ISR bitfields:
+ *   - 0x803e73a0 writes PCMCR = 0x1800 -> 0 -> 0x1800.
+ *   - 0x803ea044 sets PCMCR BIT(13) for linear (cases 0/3), clears BIT(13)
+ *     and toggles PCMCHCNR03 BIT(26) for A-law (1/4) vs u-law (2/5).
+ *   - 0x803e9408/0x803e9110 sets page size = 160 * mode and BIT(27) iff
+ *     mode == 2 (16 kHz wideband). Mode 1 (8 kHz NB linear) uses BIT(27)=0.
+ */
 #define RTL9603D_PCMCR_INIT_VAL		0x00001800U
-#define RTL9603D_PCMCR_INT_LOOPBACK	BIT(13)	/* stock 0x803ea0b8: case 0/3 */
+#define RTL9603D_PCMCR_LINEAR_MODE	BIT(13)
 #define RTL9603D_PCMTSR_DEFAULT		0x00020406U
-#define RTL9603D_PCMCHCNR_CH0_LINEAR	BIT(27)	/* stock 0x803e9110: 16-bit */
-#define RTL9603D_PCMCHCNR_CH0_LB	BIT(26)	/* stock 0x803ea184: ch0 int LB */
+#define RTL9603D_PCMCHCNR_CH0_WB	BIT(27)
+#define RTL9603D_PCMCHCNR_CH0_ALAW	BIT(26)
 #define RTL9603D_PCMCHCNR_CH0_EN	(BIT(25) | BIT(24))
-#define RTL9603D_PCMCHCNR_CH0_ALL	(RTL9603D_PCMCHCNR_CH0_LINEAR | \
-					 RTL9603D_PCMCHCNR_CH0_LB | \
+#define RTL9603D_PCMCHCNR_CH0_ALL	(RTL9603D_PCMCHCNR_CH0_WB | \
+					 RTL9603D_PCMCHCNR_CH0_ALAW | \
 					 RTL9603D_PCMCHCNR_CH0_EN)
 #define RTL9603D_PCM_DMA_ADDR_MASK	0x1fffffffU
 #define RTL9603D_PCM_BSA_OWN_P0		BIT(0)	/* stock 0x803e71a8 / 0x803e723c */
@@ -167,10 +182,11 @@
 
 /*
  * Verified from stock tables 0x80716790 (TX_OK) / 0x807167b0 (RX_OK),
- * IMR setup 0x803e77cc..0x803e79a4, and UA dispatch 0x803e87ec/0x803e8888:
+ * IMR setup 0x803e77cc..0x803e79a4 (0x3f000000), and UA dispatch 0x803e87ec:
  *   [31:30] TX P0/P1 OK | [29:28] RX P0/P1 OK | [27:26] TX P0/P1 UA | [25:24] RX P0/P1 UA
  */
 #define RTL9603D_PCMISR_CH0_MASK	0xff000000U
+#define RTL9603D_PCMIMR_CH0_STOCK	0x3f000000U
 #define RTL9603D_PCMISR_CH0_TX_P0_OK	BIT(31)
 #define RTL9603D_PCMISR_CH0_TX_P1_OK	BIT(30)
 #define RTL9603D_PCMISR_CH0_RX_P0_OK	BIT(29)
@@ -278,12 +294,14 @@ static_assert(RTL9603D_PCM_BSIZE_CH0_VAL == 0x27000000U,
 	      "160 B PCM page must encode PCMBSIZE03 ch0 = 0x27");
 static_assert(RTL9603D_PCM_BSA_OWN_BOTH == 0x3U,
 	      "PCM page OWN bits must occupy BSA[1:0]");
-static_assert(RTL9603D_PCMCR_INT_LOOPBACK == 0x2000U,
-	      "PCMCR internal loopback must match stock BIT(13)");
-static_assert(RTL9603D_PCMCHCNR_CH0_LINEAR == 0x08000000U,
-	      "CH0 linear mode must match stock 0x803e9110 BIT(27)");
-static_assert(RTL9603D_PCMCHCNR_CH0_LB == 0x04000000U,
-	      "CH0 internal loopback must match stock 0x803ea184 BIT(26)");
+static_assert(RTL9603D_PCMCR_LINEAR_MODE == 0x2000U,
+	      "PCMCR linear mode must match stock 0x803ea0b8 BIT(13)");
+static_assert(RTL9603D_PCMCHCNR_CH0_WB == 0x08000000U,
+	      "CH0 wideband mode must match stock 0x803e9110 BIT(27)");
+static_assert(RTL9603D_PCMCHCNR_CH0_ALAW == 0x04000000U,
+	      "CH0 A-law select must match stock 0x803ea184 BIT(26)");
+static_assert(RTL9603D_PCMIMR_CH0_STOCK == 0x3f000000U,
+	      "Stock PCMIMR03 mask must match 0x803e7c54");
 static_assert(RTL9603D_PCMISR_CH0_RX_P0_OK == 0x20000000U &&
 	      RTL9603D_PCMISR_CH0_RX_P1_OK == 0x10000000U &&
 	      RTL9603D_PCMISR_CH0_TX_P0_UA == 0x08000000U &&
@@ -302,6 +320,34 @@ struct rtl9603d_pcm_loop_stats {
 	u32 frames_captured;
 	struct rtl9603d_pcm_tone_metrics raw;
 	struct rtl9603d_pcm_tone_metrics swapped;
+};
+
+struct rtl9603d_pcm_mode_cmd {
+	const char *name;
+	bool linear_mode;
+	bool alaw_mode;
+	bool wideband;
+};
+
+/* Mode presets (default at pcm_on: narrowband 8 kHz 16-bit linear). */
+static const struct rtl9603d_pcm_mode_cmd rtl9603d_pcm_loop_modes[] = {
+	{ "1khz_int",     true,  false, false },
+	{ "1khz_nb_lin",  true,  false, false },
+	{ "1khz_cr_lb",   true,  false, false },
+	{ "1khz_both_lb", true,  true,  false },
+	{ "1khz_alaw",    false, true,  false },
+	{ "1khz_ulaw",    false, false, false },
+	{ "1khz_wb",      true,  false, true  },
+};
+
+struct rtl9603d_pcm_fmt_snap {
+	u32 cr;
+	u32 chcnr;
+	u32 tsr;
+	u32 bsize;
+	u32 imr;
+	u32 wtsr;
+	u32 bufow;
 };
 
 struct rtl9603d_pcm {
@@ -325,8 +371,10 @@ struct rtl9603d_pcm {
 	bool irq_requested;
 	bool dma_active;
 	bool tone_1khz;
-	bool internal_loopback;	/* PCMCHCNR03 BIT(26), stock case 1 */
-	bool cr_loopback;	/* PCMCR BIT(13), stock case 0 */
+	bool linear_mode;	/* PCMCR BIT(13): 1=16-bit linear, 0=G.711 */
+	bool alaw_mode;		/* PCMCHCNR03 BIT(26): 1=A-law, 0=u-law */
+	bool wideband;		/* PCMCHCNR03 BIT(27): 1=WB 16kHz, 0=NB 8kHz */
+	bool imr_stock;		/* true: 0x3f000000; false: 0xff000000 */
 	bool has_active_snap;
 
 	u32 ip_en_rst_boot;
@@ -337,6 +385,7 @@ struct rtl9603d_pcm {
 	u32 isr_after_stop;
 	u32 tx_bsa_active;
 	u32 rx_bsa_active;
+	struct rtl9603d_pcm_fmt_snap active_fmt;
 	u32 boot_regs[RTL9603D_PCM_DUMP_COUNT];
 	u32 active_regs[RTL9603D_PCM_DUMP_COUNT];
 
@@ -345,11 +394,14 @@ struct rtl9603d_pcm {
 	dma_addr_t tx_dma;
 	dma_addr_t rx_dma;
 
+	unsigned long run_start_jiffies;
+	u32 run_elapsed_ms;
 	u32 irq_cnt;
 	u32 tx_ok[RTL9603D_PCM_PAGES];
 	u32 rx_ok[RTL9603D_PCM_PAGES];
 	u32 tx_ua;
 	u32 rx_ua;
+	s16 tx_snap[RTL9603D_PCM_LOOP_PERIOD];
 	s16 rx_snap[RTL9603D_PCM_SAMPLES];
 	struct rtl9603d_pcm_loop_stats loop;
 };
@@ -369,6 +421,25 @@ static bool rtl9603d_pcm_block_powered(u32 ip_en_val)
 {
 	return ip_en_val != 0xffffffffU &&
 	       (ip_en_val & RTL9603D_IP_EN_PCM_MASK) == RTL9603D_IP_EN_PCM_MASK;
+}
+
+static u32 rtl9603d_pcm_cr_val(const struct rtl9603d_pcm *pcm)
+{
+	return (u32)RTL9603D_PCMCR_INIT_VAL |
+	       (pcm->linear_mode ? (u32)RTL9603D_PCMCR_LINEAR_MODE : 0U);
+}
+
+static u32 rtl9603d_pcm_chcnr_bits(const struct rtl9603d_pcm *pcm)
+{
+	return (u32)RTL9603D_PCMCHCNR_CH0_EN |
+	       (pcm->wideband ? (u32)RTL9603D_PCMCHCNR_CH0_WB : 0U) |
+	       (pcm->alaw_mode ? (u32)RTL9603D_PCMCHCNR_CH0_ALAW : 0U);
+}
+
+static u32 rtl9603d_pcm_imr_val(const struct rtl9603d_pcm *pcm)
+{
+	return pcm->imr_stock ? (u32)RTL9603D_PCMIMR_CH0_STOCK :
+				(u32)RTL9603D_PCMISR_CH0_MASK;
 }
 
 static const char *rtl9603d_pcm_sds_mode_name(u32 mode)
@@ -454,6 +525,13 @@ static void rtl9603d_pcm_snapshot_active(struct rtl9603d_pcm *pcm)
 	rtl9603d_pcm_snapshot_array(pcm, pcm->active_regs);
 	pcm->tx_bsa_active = rtl9603d_pcm_read(pcm, RTL9603D_PCM_CH0_TXBSA);
 	pcm->rx_bsa_active = rtl9603d_pcm_read(pcm, RTL9603D_PCM_CH0_RXBSA);
+	pcm->active_fmt.cr = rtl9603d_pcm_read(pcm, RTL9603D_PCM_CR);
+	pcm->active_fmt.chcnr = rtl9603d_pcm_read(pcm, RTL9603D_PCM_CHCNR03);
+	pcm->active_fmt.tsr = rtl9603d_pcm_read(pcm, RTL9603D_PCM_TSR03);
+	pcm->active_fmt.bsize = rtl9603d_pcm_read(pcm, RTL9603D_PCM_BSIZE03);
+	pcm->active_fmt.imr = rtl9603d_pcm_read(pcm, RTL9603D_PCM_IMR03);
+	pcm->active_fmt.wtsr = rtl9603d_pcm_read(pcm, RTL9603D_PCM_WTSR03);
+	pcm->active_fmt.bufow = rtl9603d_pcm_read(pcm, RTL9603D_PCM_BUFOWCHK);
 	pcm->has_active_snap = true;
 }
 
@@ -805,9 +883,25 @@ static void rtl9603d_pcm_clear_isr(struct rtl9603d_pcm *pcm)
 	pcm->isr_after_stop = rtl9603d_pcm_read(pcm, RTL9603D_PCM_ISR03);
 }
 
+static void rtl9603d_pcm_reset_counters(struct rtl9603d_pcm *pcm)
+{
+	pcm->run_start_jiffies = jiffies;
+	pcm->run_elapsed_ms = 0U;
+	pcm->irq_cnt = 0U;
+	pcm->tx_ok[0] = 0U;
+	pcm->tx_ok[1] = 0U;
+	pcm->rx_ok[0] = 0U;
+	pcm->rx_ok[1] = 0U;
+	pcm->tx_ua = 0U;
+	pcm->rx_ua = 0U;
+	pcm->isr_after_stop = 0U;
+}
+
 static void rtl9603d_pcm_stop_hw(struct rtl9603d_pcm *pcm)
 {
 	if (pcm->dma_active && pcm->mmio_readable) {
+		pcm->run_elapsed_ms = jiffies_to_msecs(jiffies -
+						       pcm->run_start_jiffies);
 		rtl9603d_pcm_snapshot_active(pcm);
 		rtl9603d_pcm_write(pcm, RTL9603D_PCM_CHCNR03,
 				   rtl9603d_pcm_read(pcm, RTL9603D_PCM_CHCNR03) &
@@ -824,8 +918,6 @@ static void rtl9603d_pcm_stop_hw(struct rtl9603d_pcm *pcm)
 	}
 	rtl9603d_pcm_free_dma(pcm);
 	pcm->tone_1khz = false;
-	pcm->internal_loopback = false;
-	pcm->cr_loopback = false;
 	pcm->dma_active = false;
 }
 
@@ -845,23 +937,14 @@ static int rtl9603d_pcm_start_dma(struct rtl9603d_pcm *pcm)
 	if (ret)
 		goto err_restore_ip;
 
-	/* Reset counters for this DMA run. */
-	pcm->irq_cnt = 0U;
-	pcm->tx_ok[0] = 0U;
-	pcm->tx_ok[1] = 0U;
-	pcm->rx_ok[0] = 0U;
-	pcm->rx_ok[1] = 0U;
-	pcm->tx_ua = 0U;
-	pcm->rx_ua = 0U;
-	pcm->isr_after_stop = 0U;
+	rtl9603d_pcm_reset_counters(pcm);
 
-	/* Stock PCMCR reset pulse: 0x1800 -> 0 -> 0x1800 (optional BIT(13) loopback). */
+	/* Stock PCMCR reset pulse: 0x1800 -> 0 -> 0x1800 (| BIT(13) for linear). */
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, (u32)RTL9603D_PCMCR_INIT_VAL);
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, 0U);
-	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR,
-			   (u32)RTL9603D_PCMCR_INIT_VAL |
-			   (pcm->cr_loopback ? (u32)RTL9603D_PCMCR_INT_LOOPBACK : 0U));
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, rtl9603d_pcm_cr_val(pcm));
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_TSR03, (u32)RTL9603D_PCMTSR_DEFAULT);
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_WTSR03, 0U);
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_BSIZE03, (u32)RTL9603D_PCM_BSIZE_CH0_VAL);
 
 	/* Stock 0x803e9450..0x803e9498: set BSA base, then arm OWN bits [1:0]. */
@@ -883,18 +966,15 @@ static int rtl9603d_pcm_start_dma(struct rtl9603d_pcm *pcm)
 	irq_set_affinity_hint(pcm->irq, cpumask_of(0));
 
 	pcm->dma_active = true;
-	rtl9603d_pcm_write(pcm, RTL9603D_PCM_IMR03, (u32)RTL9603D_PCMISR_CH0_MASK);
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_IMR03, rtl9603d_pcm_imr_val(pcm));
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CHCNR03,
 			   (rtl9603d_pcm_read(pcm, RTL9603D_PCM_CHCNR03) &
 			    ~(u32)RTL9603D_PCMCHCNR_CH0_ALL) |
-			   (u32)(RTL9603D_PCMCHCNR_CH0_EN |
-				 RTL9603D_PCMCHCNR_CH0_LINEAR |
-				 (pcm->internal_loopback ?
-				  RTL9603D_PCMCHCNR_CH0_LB : 0U)));
+			   rtl9603d_pcm_chcnr_bits(pcm));
 	rtl9603d_pcm_snapshot_active(pcm);
-	dev_info(pcm->dev, "PCM ch0 DMA active (160B lin, irq=%d CPU0, ch0_lb=%u cr_lb=%u, txbsa=0x%08x rxbsa=0x%08x)\n",
-		 pcm->irq, pcm->internal_loopback, pcm->cr_loopback,
-		 (u32)pcm->tx_bsa_active, (u32)pcm->rx_bsa_active);
+	dev_info(pcm->dev, "PCM ch0 DMA active (lin=%u alaw=%u wb=%u imr=0x%08x irq=%d CPU0)\n",
+		 pcm->linear_mode, pcm->alaw_mode, pcm->wideband,
+		 (u32)pcm->active_fmt.imr, pcm->irq);
 	return 0;
 
 err_stop:
@@ -905,29 +985,30 @@ err_restore_ip:
 	return ret;
 }
 
-static void rtl9603d_pcm_set_lb_mode(struct rtl9603d_pcm *pcm, bool ch_lb,
-				     bool cr_lb)
+static void rtl9603d_pcm_apply_fmt(struct rtl9603d_pcm *pcm, bool linear,
+				   bool alaw, bool wb)
 {
-	u32 cr, chcnr;
-
-	pcm->internal_loopback = ch_lb;
-	pcm->cr_loopback = cr_lb;
+	pcm->linear_mode = linear;
+	pcm->alaw_mode = alaw;
+	pcm->wideband = wb;
 	if (!pcm->dma_active || !pcm->mmio_readable)
 		return;
 
-	cr = rtl9603d_pcm_read(pcm, RTL9603D_PCM_CR);
-	if (cr_lb)
-		cr |= (u32)RTL9603D_PCMCR_INT_LOOPBACK;
-	else
-		cr &= ~(u32)RTL9603D_PCMCR_INT_LOOPBACK;
-	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, cr);
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, rtl9603d_pcm_cr_val(pcm));
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CHCNR03,
+			   (rtl9603d_pcm_read(pcm, RTL9603D_PCM_CHCNR03) &
+			    ~(u32)RTL9603D_PCMCHCNR_CH0_ALL) |
+			   rtl9603d_pcm_chcnr_bits(pcm));
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_IMR03, rtl9603d_pcm_imr_val(pcm));
+	rtl9603d_pcm_snapshot_active(pcm);
+}
 
-	chcnr = rtl9603d_pcm_read(pcm, RTL9603D_PCM_CHCNR03);
-	if (ch_lb)
-		chcnr |= (u32)RTL9603D_PCMCHCNR_CH0_LB;
-	else
-		chcnr &= ~(u32)RTL9603D_PCMCHCNR_CH0_LB;
-	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CHCNR03, chcnr);
+static void rtl9603d_pcm_set_imr_mode(struct rtl9603d_pcm *pcm, bool stock)
+{
+	pcm->imr_stock = stock;
+	if (!pcm->dma_active || !pcm->mmio_readable)
+		return;
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_IMR03, rtl9603d_pcm_imr_val(pcm));
 	rtl9603d_pcm_snapshot_active(pcm);
 }
 
@@ -942,6 +1023,8 @@ static int rtl9603d_pcm_run_loopback_1khz(struct rtl9603d_pcm *pcm)
 	spin_lock_irqsave(&pcm->dma_lock, flags);
 	rtl9603d_pcm_fill_sine(pcm->tx_buf);
 	rtl9603d_pcm_fill_sine((s16 *)pcm->tx_buf + RTL9603D_PCM_SAMPLES);
+	dma_wmb();
+	memcpy(pcm->tx_snap, pcm->tx_buf, sizeof(pcm->tx_snap));
 	memset(pcm->rx_snap, 0, sizeof(pcm->rx_snap));
 	rx_before = pcm->rx_ok[0] + pcm->rx_ok[1];
 	pcm->tone_1khz = true;
@@ -967,8 +1050,11 @@ static void rtl9603d_pcm_stop_loopback(struct rtl9603d_pcm *pcm)
 
 	spin_lock_irqsave(&pcm->dma_lock, flags);
 	pcm->tone_1khz = false;
-	if (pcm->tx_buf)
+	if (pcm->tx_buf) {
 		memset(pcm->tx_buf, 0, RTL9603D_PCM_DMA_BYTES);
+		dma_wmb();
+	}
+	memset(pcm->tx_snap, 0, sizeof(pcm->tx_snap));
 	spin_unlock_irqrestore(&pcm->dma_lock, flags);
 	rtl9603d_pcm_snapshot_active(pcm);
 }
@@ -1048,24 +1134,41 @@ static void rtl9603d_pcm_show_loop(struct seq_file *s,
 		   l->swapped.peak, l->swapped.energy_1khz_pm);
 }
 
-static void rtl9603d_pcm_show_rx_hex(struct seq_file *s, const s16 *snap)
+static void rtl9603d_pcm_show_samples(struct seq_file *s, const char *label,
+				      const s16 *snap)
 {
 	unsigned int i;
 
-	seq_puts(s, "rx_sample_hex=");
+	seq_printf(s, "%s=", label);
 	for (i = 0; i < RTL9603D_PCM_LOOP_PERIOD; i++)
 		seq_printf(s, "%s%04x", i ? " " : "", (unsigned int)(u16)snap[i]);
 	seq_puts(s, "\n");
+}
+
+static void rtl9603d_pcm_show_active_fmt(struct seq_file *s,
+					 const struct rtl9603d_pcm *pcm)
+{
+	const struct rtl9603d_pcm_fmt_snap *f = &pcm->active_fmt;
+
+	seq_printf(s, "tx_bsa_active=0x%08x rx_bsa_active=0x%08x isr_after_stop=0x%08x\n",
+		   (u32)pcm->tx_bsa_active, (u32)pcm->rx_bsa_active,
+		   (u32)pcm->isr_after_stop);
+	if (!pcm->has_active_snap)
+		return;
+	seq_printf(s, "active_fmt cr=0x%08x chcnr=0x%08x tsr=0x%08x bsize=0x%08x imr=0x%08x wtsr=0x%08x bufow=0x%08x\n",
+		   (u32)f->cr, (u32)f->chcnr, (u32)f->tsr, (u32)f->bsize,
+		   (u32)f->imr, (u32)f->wtsr, (u32)f->bufow);
 }
 
 static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
 {
 	struct rtl9603d_pcm *pcm = s->private;
 	struct rtl9603d_pcm_loop_stats loop_snap;
+	s16 tx_head[RTL9603D_PCM_LOOP_PERIOD];
+	s16 rx_head[RTL9603D_PCM_LOOP_PERIOD];
 	unsigned long flags;
 	u32 ip_live = pcm->has_ip_en ? readl(pcm->ip_en_rst) : 0U;
-	u32 irq_cnt, tx0, tx1, rx0, rx1, tx_ua, rx_ua;
-	s16 rx_head[RTL9603D_PCM_LOOP_PERIOD];
+	u32 irq_cnt, tx0, tx1, rx0, rx1, tx_ua, rx_ua, ms, tx_hz, rx_hz;
 
 	(void)unused;
 	spin_lock_irqsave(&pcm->dma_lock, flags);
@@ -1077,8 +1180,15 @@ static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
 	tx_ua = pcm->tx_ua;
 	rx_ua = pcm->rx_ua;
 	loop_snap = pcm->loop;
+	memcpy(tx_head, pcm->tx_snap, sizeof(tx_head));
 	memcpy(rx_head, pcm->rx_snap, sizeof(rx_head));
 	spin_unlock_irqrestore(&pcm->dma_lock, flags);
+
+	ms = pcm->dma_active ?
+		jiffies_to_msecs(jiffies - pcm->run_start_jiffies) :
+		pcm->run_elapsed_ms;
+	tx_hz = ms ? (u32)div_u64((u64)(tx0 + tx1) * 1000ULL, ms) : 0U;
+	rx_hz = ms ? (u32)div_u64((u64)(rx0 + rx1) * 1000ULL, ms) : 0U;
 
 	seq_printf(s, "mode=%s mmio_span=0x%zx irq=%d irq_active=%u\n",
 		   pcm->dma_active ? "active-dma" : "read-only-idle",
@@ -1088,19 +1198,20 @@ static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
 		   !!(ip_live & RTL9603D_IP_EN_PCM_BIT26),
 		   (ip_live & RTL9603D_IP_EN_PCM_BASE) == RTL9603D_IP_EN_PCM_BASE,
 		   pcm->mmio_readable);
-	seq_printf(s, "reset_pulsed=%u dma_active=%u tone_1khz=%u ch0_lb=%u cr_lb=%u\n",
+	seq_printf(s, "reset_pulsed=%u dma_active=%u tone_1khz=%u lin=%u alaw=%u wb=%u imr_stock=%u\n",
 		   pcm->reset_pulsed, pcm->dma_active, pcm->tone_1khz,
-		   pcm->internal_loopback, pcm->cr_loopback);
-	seq_printf(s, "irq_cnt=%u tx_ok=%u/%u rx_ok=%u/%u tx_ua=%u rx_ua=%u\n",
+		   pcm->linear_mode, pcm->alaw_mode, pcm->wideband,
+		   pcm->imr_stock);
+	seq_printf(s, "irq_cnt=%u tx_ok=%u/%u rx_ok=%u/%u tx_ua=%u rx_ua=%u run_ms=%u tx_hz=%u rx_hz=%u\n",
 		   (u32)irq_cnt, (u32)tx0, (u32)tx1, (u32)rx0, (u32)rx1,
-		   (u32)tx_ua, (u32)rx_ua);
-	seq_printf(s, "tx_bsa_active=0x%08x rx_bsa_active=0x%08x isr_after_stop=0x%08x\n",
-		   (u32)pcm->tx_bsa_active, (u32)pcm->rx_bsa_active,
-		   (u32)pcm->isr_after_stop);
+		   (u32)tx_ua, (u32)rx_ua, (u32)ms, (u32)tx_hz, (u32)rx_hz);
+	rtl9603d_pcm_show_active_fmt(s, pcm);
 	rtl9603d_pcm_show_switch_status(s, pcm);
 	rtl9603d_pcm_show_loop(s, &loop_snap);
-	if (loop_snap.valid)
-		rtl9603d_pcm_show_rx_hex(s, rx_head);
+	if (loop_snap.valid) {
+		rtl9603d_pcm_show_samples(s, "tx_sample_hex", tx_head);
+		rtl9603d_pcm_show_samples(s, "rx_sample_hex", rx_head);
+	}
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pcm_status);
@@ -1109,16 +1220,36 @@ static ssize_t rtl9603d_pcm_enable_read(struct file *file, char __user *ubuf,
 					size_t count, loff_t *ppos)
 {
 	struct rtl9603d_pcm *pcm = file->private_data;
-	char buf[64];
+	char buf[80];
 	int len;
 
 	mutex_lock(&pcm->lock);
-	len = scnprintf(buf, sizeof(buf), "iomode=%u reset=%u pcm=%u ch0_lb=%u cr_lb=%u\n",
-			pcm->iomode_applied, pcm->reset_pulsed,
-			pcm->dma_active, pcm->internal_loopback,
-			pcm->cr_loopback);
+	len = scnprintf(buf, sizeof(buf),
+			"iomode=%u reset=%u pcm=%u lin=%u alaw=%u wb=%u imr_stock=%u\n",
+			pcm->iomode_applied, pcm->reset_pulsed, pcm->dma_active,
+			pcm->linear_mode, pcm->alaw_mode, pcm->wideband,
+			pcm->imr_stock);
 	mutex_unlock(&pcm->lock);
 	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
+}
+
+static int rtl9603d_pcm_fmt_cmd(struct rtl9603d_pcm *pcm, const char *buf)
+{
+	if (sysfs_streq(buf, "nb_lin") || sysfs_streq(buf, "int_lb_off"))
+		rtl9603d_pcm_apply_fmt(pcm, true, false, false);
+	else if (sysfs_streq(buf, "nb_alaw"))
+		rtl9603d_pcm_apply_fmt(pcm, false, true, false);
+	else if (sysfs_streq(buf, "nb_ulaw"))
+		rtl9603d_pcm_apply_fmt(pcm, false, false, false);
+	else if (sysfs_streq(buf, "wb_lin"))
+		rtl9603d_pcm_apply_fmt(pcm, true, false, true);
+	else if (sysfs_streq(buf, "imr_stock"))
+		rtl9603d_pcm_set_imr_mode(pcm, true);
+	else if (sysfs_streq(buf, "imr_all"))
+		rtl9603d_pcm_set_imr_mode(pcm, false);
+	else
+		return -EINVAL;
+	return 0;
 }
 
 static int rtl9603d_pcm_enable_cmd(struct rtl9603d_pcm *pcm, const char *buf)
@@ -1127,33 +1258,13 @@ static int rtl9603d_pcm_enable_cmd(struct rtl9603d_pcm *pcm, const char *buf)
 		return rtl9603d_pcm_apply_iomode(pcm);
 	if (sysfs_streq(buf, "reset"))
 		return rtl9603d_pcm_pulse_reset(pcm);
-	if (sysfs_streq(buf, "pcm_on"))
+	if (sysfs_streq(buf, "pcm_on") || sysfs_streq(buf, "pcm_on_lb"))
 		return rtl9603d_pcm_start_dma(pcm);
-	if (sysfs_streq(buf, "pcm_on_lb")) {
-		pcm->internal_loopback = true;
-		return rtl9603d_pcm_start_dma(pcm);
-	}
-	if (sysfs_streq(buf, "int_lb_on")) {
-		rtl9603d_pcm_set_lb_mode(pcm, true, false);
-		return 0;
-	}
-	if (sysfs_streq(buf, "cr_lb_on")) {
-		rtl9603d_pcm_set_lb_mode(pcm, false, true);
-		return 0;
-	}
-	if (sysfs_streq(buf, "both_lb_on")) {
-		rtl9603d_pcm_set_lb_mode(pcm, true, true);
-		return 0;
-	}
-	if (sysfs_streq(buf, "int_lb_off")) {
-		rtl9603d_pcm_set_lb_mode(pcm, false, false);
-		return 0;
-	}
 	if (sysfs_streq(buf, "pcm_off")) {
 		rtl9603d_pcm_stop_hw(pcm);
 		return 0;
 	}
-	return -EINVAL;
+	return rtl9603d_pcm_fmt_cmd(pcm, buf);
 }
 
 static ssize_t rtl9603d_pcm_enable_write(struct file *file,
@@ -1189,23 +1300,50 @@ static int rtl9603d_pcm_loop_show(struct seq_file *s, void *unused)
 {
 	struct rtl9603d_pcm *pcm = s->private;
 	struct rtl9603d_pcm_loop_stats snap;
+	s16 tx_head[RTL9603D_PCM_LOOP_PERIOD];
 	s16 rx_head[RTL9603D_PCM_LOOP_PERIOD];
 	unsigned long flags;
 
 	(void)unused;
 	spin_lock_irqsave(&pcm->dma_lock, flags);
 	snap = pcm->loop;
+	memcpy(tx_head, pcm->tx_snap, sizeof(tx_head));
 	memcpy(rx_head, pcm->rx_snap, sizeof(rx_head));
 	spin_unlock_irqrestore(&pcm->dma_lock, flags);
+	rtl9603d_pcm_show_active_fmt(s, pcm);
 	rtl9603d_pcm_show_loop(s, &snap);
-	if (snap.valid)
-		rtl9603d_pcm_show_rx_hex(s, rx_head);
+	if (snap.valid) {
+		rtl9603d_pcm_show_samples(s, "tx_sample_hex", tx_head);
+		rtl9603d_pcm_show_samples(s, "rx_sample_hex", rx_head);
+	}
 	return 0;
 }
 
 static int rtl9603d_pcm_loop_open(struct inode *inode, struct file *file)
 {
 	return single_open(file, rtl9603d_pcm_loop_show, inode->i_private);
+}
+
+static int rtl9603d_pcm_loop_cmd(struct rtl9603d_pcm *pcm, const char *buf)
+{
+	size_t i;
+
+	if (sysfs_streq(buf, "1khz"))
+		return rtl9603d_pcm_run_loopback_1khz(pcm);
+	if (sysfs_streq(buf, "off")) {
+		rtl9603d_pcm_stop_loopback(pcm);
+		return 0;
+	}
+	for (i = 0; i < ARRAY_SIZE(rtl9603d_pcm_loop_modes); i++) {
+		const struct rtl9603d_pcm_mode_cmd *m = &rtl9603d_pcm_loop_modes[i];
+
+		if (!sysfs_streq(buf, m->name))
+			continue;
+		rtl9603d_pcm_apply_fmt(pcm, m->linear_mode, m->alaw_mode,
+				       m->wideband);
+		return rtl9603d_pcm_run_loopback_1khz(pcm);
+	}
+	return -EINVAL;
 }
 
 static ssize_t rtl9603d_pcm_loop_write(struct file *file,
@@ -1225,24 +1363,7 @@ static ssize_t rtl9603d_pcm_loop_write(struct file *file,
 	buf[count] = '\0';
 
 	mutex_lock(&pcm->lock);
-	if (sysfs_streq(buf, "1khz")) {
-		ret = rtl9603d_pcm_run_loopback_1khz(pcm);
-	} else if (sysfs_streq(buf, "1khz_int")) {
-		rtl9603d_pcm_set_lb_mode(pcm, true, false);
-		ret = rtl9603d_pcm_run_loopback_1khz(pcm);
-	} else if (sysfs_streq(buf, "1khz_cr_lb")) {
-		rtl9603d_pcm_set_lb_mode(pcm, false, true);
-		ret = rtl9603d_pcm_run_loopback_1khz(pcm);
-	} else if (sysfs_streq(buf, "1khz_both_lb")) {
-		rtl9603d_pcm_set_lb_mode(pcm, true, true);
-		ret = rtl9603d_pcm_run_loopback_1khz(pcm);
-	} else if (sysfs_streq(buf, "off")) {
-		rtl9603d_pcm_set_lb_mode(pcm, false, false);
-		rtl9603d_pcm_stop_loopback(pcm);
-		ret = 0;
-	} else {
-		ret = -EINVAL;
-	}
+	ret = rtl9603d_pcm_loop_cmd(pcm, buf);
 	mutex_unlock(&pcm->lock);
 	return ret ?: (ssize_t)count;
 }
@@ -1282,6 +1403,7 @@ static int rtl9603d_pcm_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	pcm->dev = dev;
+	pcm->linear_mode = true;
 	mutex_init(&pcm->lock);
 	spin_lock_init(&pcm->dma_lock);
 
