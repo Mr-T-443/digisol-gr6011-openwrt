@@ -262,5 +262,14 @@
 
 	i2c0: i2c@0 {
 		reg = <0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Semtech GN25L95 BOSA: read-only hwmon DDM at probe, zero writes.
+		 * tx-disable-gpios intentionally omitted until GR6011 pin verified. */
+		bosa@50 {
+			compatible = "semtech,gn25l95";
+			reg = <0x50>;
+		};
 	};
 };

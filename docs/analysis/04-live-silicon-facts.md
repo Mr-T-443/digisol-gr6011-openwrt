@@ -126,14 +126,14 @@ Cross-verified from stock `Linux-4.4.140` (`rtk_reg_t` table @ `0x806a5860..0x80
 ## 7. Verified OpenWrt v6/v7 Benchmarks, I2C Pinmux & L2 Cache Routine
 
 ### `iperf3` Throughput (no L2 cache, `nosmp`, 1000 Mbps full-duplex `br-lan`)
-| Test | v6 Baseline | v7 (`xmit_more` + cached `io_cmd` + `writel`) | v9 (+ direct `readw`/`writew` ISR/IMR) |
-|---|---|---|---|
-| Host → GR6011 (1-stream) | 389 Mbps (383 rx, 0 retr) | 391 Mbps (386 rx, 0 retr) | **391 Mbps** (388 rx, 0 retr) |
-| GR6011 → Host (1-stream) | 304 Mbps (0 retr) | **317 Mbps** (0 retr) | 316 Mbps (0 retr) |
-| Host → GR6011 (4-stream) | 401 Mbps (378 rx, 319 retr) | 401 Mbps (377 rx, 327 retr) | **397 Mbps** (382 rx, 537 retr) |
-| GR6011 → Host (4-stream) | 302 Mbps (0 retr) | **318 Mbps** (0 retr) | 313 Mbps (0 retr) |
-| Bidir (1+1) | 352 Mbps (235 + 117) | 350 Mbps (231 + 119) | **362 Mbps** (236 + 126) |
-| Interrupt batching | 5.84 pkts/IRQ | **6.77 pkts/IRQ** | 6.29 pkts/IRQ |
+| Test | v6 Baseline | v7 (`xmit_more` + `writel`) | v9 (+ direct `readw`/`writew`) | **v10 (`+ RX_INT_12PKTS`)** |
+|---|---|---|---|---|
+| Host → GR6011 (1-stream) | 389 Mbps (383 rx) | 391 Mbps (386 rx) | 391 Mbps (388 rx) | **`418 Mbps` (414 rx, 0 retr)** |
+| GR6011 → Host (1-stream) | 304 Mbps | 317 Mbps | 316 Mbps | **`317 Mbps` (0 retr)** |
+| Host → GR6011 (4-stream) | 401 Mbps (378 rx) | 401 Mbps (377 rx) | 397 Mbps (382 rx) | **`420 Mbps` (404 rx)** |
+| GR6011 → Host (4-stream) | 302 Mbps | 318 Mbps | 313 Mbps | **`316 Mbps` (0 retr)** |
+| Bidir (1+1) | 352 Mbps | 350 Mbps | 362 Mbps | **`376 Mbps` (`253 + 123`)** |
+| Interrupt batching | 5.84 pkts/IRQ | 6.77 pkts/IRQ | 6.29 pkts/IRQ | **`7.19 pkts/IRQ`** |
 
 > **Non-coherent DMA lesson (v8 → v9):** Switching `rtl960x_gmac_rx()` from `netdev_alloc_skb()` to `napi_alloc_skb()` caused 66× `non-realtek ethertype 0x04cc` corruptions and stalled `iperf3` because shared page fragments collide on non-coherent MIPS DMA cachelines. Reverting to `netdev_alloc_skb()` in v9 restored **0** `non-realtek` messages and **0** drops/errors across 1.25M+ packets (1.4+ GB).
 
