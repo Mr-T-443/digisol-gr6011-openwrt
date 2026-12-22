@@ -155,12 +155,26 @@ Automated audit against all 1,391 entries of stock `rtk_reg_t` (`0x806a585c..0x8
     - **`0x1bf0a0d8` (`PBO_DS_STAT`):** **`0x00000001` (`INIT_DONE = 1`)**, `POOL_USED = 0x03`.
 - **Laser safety verified throughout:** `wsds_ana_00 = 0x00002808` (`TX_DIS_OPTIC = 1`), `wsds_dig_18 = 0x00000000` (`BURST_OE = 0`), `force_ben = 0x00000001`.
 
-## 8. Next Steps
+## 8. Live-Verified Phase 2b (`v18`, `f5b4b69`, 2026-12-22 — Laser strictly OFF)
+
+- Booted cleanly from RAM in 60s with **zero regressions** alongside 128 KiB L2 cache, 2-TC MIPS MT SMP, and `hwmon0 (gn25l95)`.
+- `dmesg`:
+  - `OF: reserved mem: 0x02f00000..0x02ffffff (1024 KiB) nomap non-reusable pbo-us@2f00000`
+  - `OF: reserved mem: 0x03f00000..0x03ffffff (1024 KiB) nomap non-reusable pbo-ds@3f00000`
+  - `pon pon0: OMCI port pon0omci0 attached`
+  - `rtl9603d-pon 1b040000.pon: rtl9603d-pon: awake=1 pbo=1 omci=1 rev=0x11110320 selftest=0x00000007 onu=0xca0eca0f->0x0000ff01 los=0x00000100 (laser OFF)`
+- Userspace nodes live: **`/sys/class/pon/pon0`**, **`/sys/class/pon/pon0omci0`**, **`/dev/pon0omci0`** (`253:0`), **`/sys/kernel/debug/rtl9603d-pon/status`**.
+- `0x1b0001d0` untouched (`0x004CE000`); `SDS_CFG` (`0x1b000200`) = `0x08` (`MODE_GPON`); both PBO US/DS `INIT_DONE = 1` (`POOL_USED = 0x03`).
+- `IFLA_GEM_*` UAPI attributes placed cleanly under `#ifndef IFLA_GEM_MAX` in `include/uapi/linux/pon.h` (zero core kernel header patches).
+
+## 9. Next Steps
 
 1. ~~Verify native Linux `i2c-0` and `gn25l95` `hwmon` DDM~~ — **DONE in v12!**
 2. ~~Confirm GR6011's `TX_DISABLE` wiring~~ — **DONE:** dedicated `TX_DISABLE_OPTIC` pad (`WSDS_ANA_00` bit 13 / `WSDS_DIG_18` bit 11).
 3. ~~Audit all 112 `RTL9602C` PON registers against stock `rtk_reg_t`~~ — **DONE!**
 4. ~~Wake GPON MAC out of `0xCA0ECA0F` and achieve PBO US/DS `INIT_DONE=1`~~ — **DONE in v16!**
-5. Fix `RTL9603D_SERDES_PON_CTRL` (`0x0001d0` → `0x000200`) + bake PBO init into `rtl9603d_pon.c` + integrate `pon_core`/`pon_gem`/`pon_netlink`/`pon_nl` (`v17`, exposing `pon0`, `/dev/pon0omci0`, and `pon` genl family).
-6. Wire `rtl9602c-gpon` activation state machine + `rtl960x_dsa.c` port 4 (`PON`) + `rtkbosa_k.bin` cold-boot loader in `gn25l95`.
-7. Research clean-room EPON MAC/MPCP/OAM on `0x036000` (69 regs) using `odi-oss` / `rtl9602c-openwrt`.
+5. ~~Fix `SDS_CFG=0x000200`, bake PBO init into `rtl9603d_pon.c`, expose `pon0` + `/dev/pon0omci0` + `pon` genl family~~ — **DONE in v18!**
+6. Wire `v18` persistent squashfs flash once CI finishes.
+7. Phase 2c (fiber-ready): wire full `rtl9602c-gpon` activation state machine + `rtl960x_dsa.c` port 4 (`PON`) + `rtkbosa_k.bin` cold-boot loader in `gn25l95` (keep `TX_DISABLE_OPTIC` opt-in!).
+8. Phase 2d: clean-room EPON MAC/MPCP/OAM on `0x036000` (69 regs, `PON_MODE=2`).
+9. Phase 3: FXS / MaxLinear DUSLIC XS (`0x18008000..0x180080e0`, GISR `17`, `fw_dxs-2.1.3.bin`).
