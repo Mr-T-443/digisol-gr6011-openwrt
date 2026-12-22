@@ -782,11 +782,6 @@ static int rtl9603d_dxs_regs_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_dxs_regs);
 
-static int rtl9603d_dxs_status_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, rtl9603d_dxs_status_show, inode->i_private);
-}
-
 static ssize_t rtl9603d_dxs_cmd_write(struct file *file,
 				      const char __user *ubuf,
 				      size_t count, loff_t *ppos,
