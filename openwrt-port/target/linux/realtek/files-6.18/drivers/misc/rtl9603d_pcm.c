@@ -5,16 +5,21 @@
  * Clean-room Phase 3 prep driver for the DIGISOL DG-GR6011 FXS port
  * (MaxLinear DUSLIC XS / PEF32001 over standard PCM, GISR IRQ 17).
  *
- * Safety contract:
- *   - Strictly READ-ONLY at probe and remove: zero MMIO writes, zero GPIO
- *     toggles, zero IRQ registration, zero DMA allocations.
- *   - Disabled by default; do not wire into active DTS or Kconfig until
- *     live-board IO_MODE_EN (0x1b023014), 0x1b000200, SPI CS, and reset GPIO
- *     verification passes (see docs/analysis/08-phase3-fxs-pcm-map.md).
- *   - Never bundle or embed vendor blobs. Future active bring-up must load
- *     user-extracted "dxs/fw_dxs-2.1.3.bin" (optional PRAM patch) and
- *     "dxs/IBB12_R600.BIN" (required IBB12 BBD coefficients) via
- *     request_firmware().
+ * Safety contract (Round 2 blockers resolved read-only):
+ *   - Strictly READ-ONLY at probe and remove: zero MMIO writes, zero regmap
+ *     writes, zero GPIO toggles, zero IRQ registration, zero DMA allocations.
+ *   - Blocker A (SDS_CFG 0x1b000200): read-only telemetry only. Never write
+ *     CFG_SDS_MODE=0x04 (stock aipc_module_voip_clock(0)) because it clobbers
+ *     active EPON (0x0c) / GPON (0x08) optical mode.
+ *   - Blocker B (reset GPIO): never touch global GPIO 35 (gpio1-3 = led_power).
+ *     Stock active SLIC reset is global GPIO 5 (gpio0-5); keep unrequested
+ *     until PCB continuity is verified live.
+ *   - Blocker C (IO_MODE_EN 0x1b023014): RTL9603CVD uses bits [14:13] -> BIT(14)
+ *     (0x4000), disjoint from BIT(12) (i2c_mst1 / GN25L95). Future active RMW
+ *     must strictly use regmap_update_bits() on GENMASK(14, 13) only.
+ *   - Never embed vendor blobs. Future active bring-up loads user-extracted
+ *     "dxs/fw_dxs-2.1.3.bin" (optional PRAM patch) and "dxs/IBB12_R600.BIN"
+ *     (required IBB12 BBD coefficients) via request_firmware().
  */
 
 #include <linux/build_bug.h>
@@ -32,10 +37,18 @@
 #define RTL9603D_PCM_MMIO_SPAN		0x100U
 #define RTL9603D_PCM_MAX_REG_OFFSET	0xe0U
 
-/* Switch syscon pinmux register (RTL9603CVD layout differs from RTL9607C). */
+/* Switch syscon registers (base 0x1b000000, read-only in skeleton). */
+#define RTL9603D_SW_SDS_CFG		0x00200U
+#define RTL9603D_SW_SDS_MODE_MASK	0x1fU
+#define RTL9603D_SW_SDS_MODE_FIBER_1G	0x04U
+#define RTL9603D_SW_SDS_MODE_GPON	0x08U
+#define RTL9603D_SW_SDS_MODE_EPON	0x0cU
+#define RTL9603D_SW_SDS_MODE_OFF	0x1fU
+
 #define RTL9603D_SW_IO_MODE_EN		0x23014U
 #define RTL9603D_SW_IO_MODE_I2C_MST1	BIT(12)
 #define RTL9603D_SW_IO_MODE_SLIC_9603D	BIT(14)
+#define RTL9603D_SW_IO_MODE_9603D_MASK	(BIT(14) | BIT(13))
 #define RTL9603D_SW_IO_MODE_SLIC_ZSI	BIT(16)
 #define RTL9603D_SW_IO_MODE_SLIC_PCM	BIT(17)
 
@@ -171,6 +184,8 @@ static const struct rtl9603d_pcm_reg_desc rtl9603d_pcm_reg_table[] = {
 
 static_assert(ARRAY_SIZE(rtl9603d_pcm_reg_table) == RTL9603D_PCM_DUMP_COUNT,
 	      "PCM register table count mismatch");
+static_assert((RTL9603D_SW_IO_MODE_9603D_MASK & RTL9603D_SW_IO_MODE_I2C_MST1) == 0U,
+	      "RTL9603CVD SLIC IO_MODE_EN mask must not overlap I2C_MST1 bit 12");
 
 struct rtl9603d_pcm {
 	struct device *dev;
@@ -179,8 +194,9 @@ struct rtl9603d_pcm {
 	struct regmap *switch_regmap;
 	struct dentry *dbg_dir;
 	int irq;
-	bool has_io_mode_en;
+	bool has_switch_snap;
 	u32 io_mode_en_boot;
+	u32 sds_cfg_boot;
 	u32 boot_regs[RTL9603D_PCM_DUMP_COUNT];
 };
 
@@ -189,29 +205,53 @@ static inline u32 rtl9603d_pcm_read(const struct rtl9603d_pcm *pcm, u16 offset)
 	return readl((const u8 __iomem *)pcm->base + offset);
 }
 
-static int rtl9603d_pcm_read_io_mode(struct rtl9603d_pcm *pcm)
+static const char *rtl9603d_pcm_sds_mode_name(u32 mode)
+{
+	switch (mode & RTL9603D_SW_SDS_MODE_MASK) {
+	case RTL9603D_SW_SDS_MODE_OFF:
+		return "off";
+	case RTL9603D_SW_SDS_MODE_FIBER_1G:
+		return "fiber-1g-voip-clk";
+	case RTL9603D_SW_SDS_MODE_GPON:
+		return "gpon";
+	case RTL9603D_SW_SDS_MODE_EPON:
+		return "epon";
+	default:
+		return "other";
+	}
+}
+
+static int rtl9603d_pcm_read_switch_snap(struct rtl9603d_pcm *pcm)
 {
 	struct regmap *rm;
-	u32 val = 0U;
+	u32 io_val = 0U;
+	u32 sds_val = 0U;
 	int ret;
 
 	rm = syscon_regmap_lookup_by_phandle(pcm->dev->of_node,
 					     "realtek,switch");
 	if (IS_ERR(rm)) {
 		pcm->switch_regmap = NULL;
-		pcm->has_io_mode_en = false;
+		pcm->has_switch_snap = false;
 		return 0;
 	}
 
 	pcm->switch_regmap = rm;
-	ret = regmap_read(rm, RTL9603D_SW_IO_MODE_EN, &val);
+	ret = regmap_read(rm, RTL9603D_SW_IO_MODE_EN, &io_val);
 	if (ret) {
-		pcm->has_io_mode_en = false;
+		pcm->has_switch_snap = false;
 		return ret;
 	}
 
-	pcm->io_mode_en_boot = val;
-	pcm->has_io_mode_en = true;
+	ret = regmap_read(rm, RTL9603D_SW_SDS_CFG, &sds_val);
+	if (ret) {
+		pcm->has_switch_snap = false;
+		return ret;
+	}
+
+	pcm->io_mode_en_boot = io_val;
+	pcm->sds_cfg_boot = sds_val;
+	pcm->has_switch_snap = true;
 	return 0;
 }
 
@@ -250,27 +290,28 @@ static int rtl9603d_pcm_regs_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pcm_regs);
 
-static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
+static void rtl9603d_pcm_show_switch_status(struct seq_file *s,
+					    const struct rtl9603d_pcm *pcm)
 {
-	struct rtl9603d_pcm *pcm = s->private;
 	u32 io_live = 0U;
+	u32 sds_live = 0U;
 	int ret;
 
-	seq_puts(s, "mode=read-only-skeleton\n");
-	seq_printf(s, "mmio_span=0x%zx\n", (size_t)pcm->span);
-	seq_printf(s, "irq=%d (unrequested)\n", pcm->irq);
-	seq_puts(s, "fw_patch=dxs/fw_dxs-2.1.3.bin (not loaded)\n");
-	seq_puts(s, "fw_bbd=dxs/IBB12_R600.BIN (not loaded)\n");
-
-	if (!pcm->has_io_mode_en || !pcm->switch_regmap) {
-		seq_puts(s, "io_mode_en=unavailable\n");
-		return 0;
+	if (!pcm->has_switch_snap || !pcm->switch_regmap) {
+		seq_puts(s, "switch_syscon=unavailable\n");
+		return;
 	}
 
 	ret = regmap_read(pcm->switch_regmap, RTL9603D_SW_IO_MODE_EN, &io_live);
 	if (ret) {
 		seq_printf(s, "io_mode_en=read_err(%d)\n", ret);
-		return 0;
+		return;
+	}
+
+	ret = regmap_read(pcm->switch_regmap, RTL9603D_SW_SDS_CFG, &sds_live);
+	if (ret) {
+		seq_printf(s, "sds_cfg=read_err(%d)\n", ret);
+		return;
 	}
 
 	seq_printf(s, "io_mode_en_boot=0x%08x\n", pcm->io_mode_en_boot);
@@ -279,10 +320,28 @@ static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
 		   !!(io_live & RTL9603D_SW_IO_MODE_I2C_MST1));
 	seq_printf(s, "slic_9603d_bit14=%u\n",
 		   !!(io_live & RTL9603D_SW_IO_MODE_SLIC_9603D));
+	seq_printf(s, "slic_9603d_bit13=%u\n", !!(io_live & BIT(13)));
 	seq_printf(s, "slic_zsi_bit16=%u\n",
 		   !!(io_live & RTL9603D_SW_IO_MODE_SLIC_ZSI));
 	seq_printf(s, "slic_pcm_bit17=%u\n",
 		   !!(io_live & RTL9603D_SW_IO_MODE_SLIC_PCM));
+	seq_printf(s, "sds_cfg_boot=0x%08x (%s)\n", pcm->sds_cfg_boot,
+		   rtl9603d_pcm_sds_mode_name(pcm->sds_cfg_boot));
+	seq_printf(s, "sds_cfg_live=0x%08x (%s)\n", sds_live,
+		   rtl9603d_pcm_sds_mode_name(sds_live));
+}
+
+static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
+{
+	struct rtl9603d_pcm *pcm = s->private;
+
+	seq_puts(s, "mode=read-only-skeleton\n");
+	seq_printf(s, "mmio_span=0x%zx\n", (size_t)pcm->span);
+	seq_printf(s, "irq=%d (unrequested)\n", pcm->irq);
+	seq_puts(s, "reset_gpio_expected=gpio0-5 (unrequested; never gpio1-3)\n");
+	seq_puts(s, "fw_patch=dxs/fw_dxs-2.1.3.bin (not loaded)\n");
+	seq_puts(s, "fw_bbd=dxs/IBB12_R600.BIN (not loaded)\n");
+	rtl9603d_pcm_show_switch_status(s, pcm);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pcm_status);
@@ -327,11 +386,11 @@ static int rtl9603d_pcm_probe(struct platform_device *pdev)
 	if (pcm->irq < 0 && pcm->irq != -ENXIO)
 		return dev_err_probe(dev, pcm->irq, "failed to get PCM IRQ\n");
 
-	ret = rtl9603d_pcm_read_io_mode(pcm);
+	ret = rtl9603d_pcm_read_switch_snap(pcm);
 	if (ret)
-		dev_warn(dev, "IO_MODE_EN read failed: %d\n", ret);
+		dev_warn(dev, "switch syscon read failed: %d\n", ret);
 
-	/* Read-only snapshot only; never write PCMCR/PCMIMR/GPIO at probe. */
+	/* Read-only snapshot only; never write PCMCR/PCMIMR/SDS_CFG/GPIO. */
 	rtl9603d_pcm_snapshot_regs(pcm);
 	rtl9603d_pcm_debugfs_init(pcm);
 	platform_set_drvdata(pdev, pcm);
