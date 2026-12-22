@@ -46,8 +46,81 @@ struct rtl9603d_pon {
 	u32 gpon_rev;
 	u32 gpon_selftest;
 	struct pon_omci_port *omci;
+	struct pon_device *pondev;
 	struct dentry *dbg_dir;
 };
+
+static bool rtl9603d_owns_netdev(struct pon_device *pon,
+				 const struct net_device *dev)
+{
+	return false;
+}
+
+static int rtl9603d_gem_add(struct pon_device *pon,
+			    const struct pon_gem_config *cfg,
+			    unsigned int *flow,
+			    struct netlink_ext_ack *extack)
+{
+	return -EOPNOTSUPP;
+}
+
+static void rtl9603d_gem_del(struct pon_device *pon, unsigned int flow)
+{
+}
+
+static int rtl9603d_gem_xmit(struct pon_device *pon, struct sk_buff *skb)
+{
+	kfree_skb(skb);
+	return NET_XMIT_DROP;
+}
+
+static int rtl9603d_dev_status(struct pon_device *pon,
+			       struct pon_dev_status *st)
+{
+	struct rtl9603d_pon *p = pon_device_get_drvdata(pon);
+	u32 onu_ctrl, ds_los;
+
+	if (!p->gpon_awake)
+		return -ENODEV;
+
+	onu_ctrl = readl(p->gpon + RTL9603D_ONU_CTRL);
+	ds_los = readl(p->gpon + RTL9603D_GTC_DS_LOS);
+
+	st->type = PON_TYPE_GPON;
+	st->onu_state = onu_ctrl & 0xf;
+	if (st->onu_state < PON_ONU_STATE_O1 ||
+	    st->onu_state > PON_ONU_STATE_O7)
+		st->onu_state = PON_ONU_STATE_O1;
+	st->onu_id = ((onu_ctrl >> 8) & 0xff) == 0xff ?
+		     -1 : (int)((onu_ctrl >> 8) & 0xff);
+	st->have_alarms = true;
+	st->alarms = (ds_los & BIT(8)) ? PON_ALARM_LOS : 0;
+	return 0;
+}
+
+static const struct pon_device_ops rtl9603d_pon_ops = {
+	.owns_netdev	= rtl9603d_owns_netdev,
+	.gem_add	= rtl9603d_gem_add,
+	.gem_del	= rtl9603d_gem_del,
+	.gem_xmit	= rtl9603d_gem_xmit,
+	.dev_status	= rtl9603d_dev_status,
+};
+
+static int rtl9603d_pon_epon_show(struct seq_file *s, void *unused)
+{
+	struct rtl9603d_pon *p = s->private;
+	unsigned int off;
+	u32 v;
+
+	for (off = 0; off <= 0x1b4; off += 4) {
+		if (!regmap_read(p->switch_regmap,
+				 RTL9603D_EPON_CTRL + off, &v))
+			seq_printf(s, "0x%06x: 0x%08x\n",
+				   RTL9603D_EPON_CTRL + off, v);
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rtl9603d_pon_epon);
 
 static int rtl9603d_omci_tx(struct pon_omci_port *port, struct sk_buff *skb)
 {
@@ -299,17 +372,26 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 		p->omci = NULL;
 	}
 
+	p->pondev = pon_device_register(dev, &rtl9603d_pon_ops, 64, 8, 8, p);
+	if (IS_ERR(p->pondev)) {
+		dev_warn(dev, "pon_device_register failed: %pe\n", p->pondev);
+		p->pondev = NULL;
+	}
+
 	dev_info(dev,
-		 "rtl9603d-pon: awake=%u pbo=%u omci=%u rev=0x%08x selftest=0x%08x onu=0x%08x->0x%08x los=0x%08x (laser OFF)\n",
-		 p->gpon_awake, p->pbo_ready, !!p->omci, p->gpon_rev,
-		 p->gpon_selftest, p->pre_onu_ctrl, p->post_onu_ctrl,
-		 p->post_ds_los);
+		 "rtl9603d-pon: awake=%u pbo=%u omci=%u pondev=%u rev=0x%08x selftest=0x%08x onu=0x%08x->0x%08x los=0x%08x (laser OFF)\n",
+		 p->gpon_awake, p->pbo_ready, !!p->omci, !!p->pondev,
+		 p->gpon_rev, p->gpon_selftest, p->pre_onu_ctrl,
+		 p->post_onu_ctrl, p->post_ds_los);
 
 	if (IS_ENABLED(CONFIG_DEBUG_FS)) {
 		p->dbg_dir = debugfs_create_dir("rtl9603d-pon", NULL);
-		if (!IS_ERR_OR_NULL(p->dbg_dir))
+		if (!IS_ERR_OR_NULL(p->dbg_dir)) {
 			debugfs_create_file("status", 0444, p->dbg_dir, p,
 					    &rtl9603d_pon_status_fops);
+			debugfs_create_file("epon", 0444, p->dbg_dir, p,
+					    &rtl9603d_pon_epon_fops);
+		}
 	}
 
 	platform_set_drvdata(pdev, p);
@@ -321,6 +403,8 @@ static void rtl9603d_pon_remove(struct platform_device *pdev)
 	struct rtl9603d_pon *p = platform_get_drvdata(pdev);
 
 	debugfs_remove_recursive(p->dbg_dir);
+	if (p->pondev)
+		pon_device_unregister(p->pondev);
 	if (p->omci)
 		pon_omci_port_remove(p->omci);
 	sds_keep_laser_off(p);
