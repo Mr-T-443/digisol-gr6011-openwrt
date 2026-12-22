@@ -26,6 +26,7 @@
 
 #include <linux/build_bug.h>
 #include <linux/cpumask.h>
+#include <linux/ctype.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -362,6 +363,8 @@ struct rtl9603d_pcm {
 	bool alaw_mode;		/* PCMCHCNR03 BIT(26): 1=A-law, 0=u-law */
 	bool wideband;		/* PCMCHCNR03 BIT(27): 1=WB 16kHz, 0=NB 8kHz */
 	bool imr_stock;		/* true: 0x3f000000; false: 0xff000000 */
+	bool has_tsr_override;
+	u32 tsr_override;
 	bool rx_byteswap;
 	bool has_active_snap;
 	bool rtkfxs_bound;
@@ -1009,6 +1012,22 @@ static void rtl9603d_pcm_stop_hw(struct rtl9603d_pcm *pcm)
 	pcm->dma_active = false;
 }
 
+static u32 rtl9603d_pcm_tsr_val(const struct rtl9603d_pcm *pcm)
+{
+	return pcm->has_tsr_override ? pcm->tsr_override :
+	       (u32)RTL9603D_PCMTSR_DEFAULT;
+}
+
+static void rtl9603d_pcm_set_tsr(struct rtl9603d_pcm *pcm, u32 val)
+{
+	pcm->has_tsr_override = true;
+	pcm->tsr_override = val;
+	if (!pcm->dma_active || !pcm->mmio_readable)
+		return;
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_TSR03, val);
+	rtl9603d_pcm_snapshot_active(pcm);
+}
+
 static int rtl9603d_pcm_start_dma(struct rtl9603d_pcm *pcm)
 {
 	int ret;
@@ -1030,7 +1049,7 @@ static int rtl9603d_pcm_start_dma(struct rtl9603d_pcm *pcm)
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, (u32)RTL9603D_PCMCR_INIT_VAL);
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, 0U);
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, rtl9603d_pcm_cr_val(pcm));
-	rtl9603d_pcm_write(pcm, RTL9603D_PCM_TSR03, (u32)RTL9603D_PCMTSR_DEFAULT);
+	rtl9603d_pcm_write(pcm, RTL9603D_PCM_TSR03, rtl9603d_pcm_tsr_val(pcm));
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_WTSR03, 0U);
 	rtl9603d_pcm_write(pcm, RTL9603D_PCM_BSIZE03, (u32)RTL9603D_PCM_BSIZE_CH0_VAL);
 
@@ -1383,6 +1402,8 @@ static void rtl9603d_pcm_show_active_fmt(struct seq_file *s,
 	seq_printf(s, "active_fmt cr=0x%08x chcnr=0x%08x tsr=0x%08x bsize=0x%08x imr=0x%08x wtsr=0x%08x bufow=0x%08x\n",
 		   (u32)f->cr, (u32)f->chcnr, (u32)f->tsr, (u32)f->bsize,
 		   (u32)f->imr, (u32)f->wtsr, (u32)f->bufow);
+	seq_printf(s, "active_tsr=0x%08x active_cr=0x%08x active_chcnr=0x%08x tsr_ovr=%u\n",
+		   (u32)f->tsr, (u32)f->cr, (u32)f->chcnr, pcm->has_tsr_override);
 }
 
 static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
@@ -1427,6 +1448,8 @@ static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
 		   pcm->dma_active ? "active-dma" : "read-only-idle",
 		   (size_t)pcm->span, pcm->irq, pcm->irq_requested,
 		   pcm->rtkfxs_bound);
+	seq_printf(s, "pcm_off_gates_ip_en=0 tsr_cfg=0x%08x\n",
+		   (u32)rtl9603d_pcm_tsr_val(pcm));
 	seq_printf(s, "ip_en_rst_boot=0x%08x ip_en_rst_live=0x%08x bit26=%u base_1805=%u mmio_readable=%u\n",
 		   (u32)pcm->ip_en_rst_boot, (u32)ip_live,
 		   !!(ip_live & RTL9603D_IP_EN_PCM_BIT26),
@@ -1489,8 +1512,32 @@ static int rtl9603d_pcm_fmt_cmd(struct rtl9603d_pcm *pcm, const char *buf)
 	return 0;
 }
 
+static int rtl9603d_pcm_parse_ts_cmd(const char *buf, u32 *val_out)
+{
+	char hex[9];
+	size_t i;
+
+	if (strncmp(buf, "ts ", 3) != 0 || strlen(buf + 3) < 8U)
+		return -EINVAL;
+	if (buf[11] != '\0' && buf[11] != '\n')
+		return -EINVAL;
+	for (i = 0U; i < 8U; i++) {
+		if (!isxdigit((unsigned char)buf[3U + i]))
+			return -EINVAL;
+		hex[i] = buf[3U + i];
+	}
+	hex[8] = '\0';
+	return kstrtou32(hex, 16, val_out);
+}
+
 static int rtl9603d_pcm_enable_cmd(struct rtl9603d_pcm *pcm, const char *buf)
 {
+	u32 ts_val = 0U;
+
+	if (rtl9603d_pcm_parse_ts_cmd(buf, &ts_val) == 0) {
+		rtl9603d_pcm_set_tsr(pcm, ts_val);
+		return 0;
+	}
 	if (sysfs_streq(buf, "iomode"))
 		return rtl9603d_pcm_apply_iomode(pcm);
 	if (sysfs_streq(buf, "reset"))

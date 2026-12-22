@@ -212,10 +212,10 @@ int dxs_parse_bbd_header(const uint8_t *buf, size_t len,
 		return DXS_ERR_BADFMT;
 
 	out->magic_offset = base;
-	out->body_offset = base + DXS_BBD_MAGIC_LEN;
-	out->body_len = len - out->body_offset;
+	out->body_offset = base + DXS_BBD_MAGIC_LEN + DXS_BBD_HDR_FMT_LEN;
+	out->body_len = (len > out->body_offset) ? (len - out->body_offset) : 0U;
 	out->has_end_marker =
-		dxs_has_bbd_end_marker(buf, out->body_offset, len);
+		dxs_has_bbd_end_marker(buf, base + DXS_BBD_MAGIC_LEN, len);
 	return out->has_end_marker ? DXS_OK : DXS_ERR_BADFMT;
 }
 
@@ -223,26 +223,130 @@ int dxs_bbd_iter_next(const uint8_t *buf, size_t len, size_t cursor,
 		      struct dxs_bbd_tlv *out, size_t *next_cursor)
 {
 	uint16_t tag;
-	uint16_t tlen;
+	uint16_t w1;
+	uint32_t tlen;
 	size_t val_off;
 
 	if (!buf || !out || !next_cursor || cursor + 4U > len)
 		return DXS_ERR_BADFMT;
 
 	tag = dxs_be16(buf + cursor);
-	tlen = dxs_be16(buf + cursor + 2U);
-	if (tag == DXS_BBD_TAG_END_MARKER && tlen == DXS_BBD_TAG_END_MARKER2) {
+	w1 = dxs_be16(buf + cursor + 2U);
+	if (tag == DXS_BBD_TAG_END_MARKER && w1 == DXS_BBD_TAG_END_MARKER2) {
 		*next_cursor = len;
 		return DXS_OK;
 	}
-	val_off = cursor + 4U;
-	if (tlen > len - val_off)
+	if (cursor + DXS_BBD_TLV_HDR_LEN > len)
+		return DXS_ERR_BADFMT;
+
+	tlen = dxs_be32(buf + cursor + 4U);
+	val_off = cursor + DXS_BBD_TLV_HDR_LEN;
+	if ((size_t)tlen > len - val_off)
 		return DXS_ERR_BADFMT;
 
 	out->tag = tag;
+	out->w1 = w1;
 	out->len = tlen;
 	out->val_offset = val_off;
 	*next_cursor = val_off + (size_t)tlen;
+	return DXS_OK;
+}
+
+/* Stock 0x80417130: pack 0x1001 (is_ext=0) / 0x1020 (is_ext=1) coeff chunk. */
+static bool dxs_bbd_coeff_args_ok(const uint8_t *payload, size_t plen,
+				  const uint16_t *hw_cursor,
+				  const uint8_t *out, const size_t *out_len)
+{
+	return payload && hw_cursor && out && out_len && plen >= 6U;
+}
+
+int dxs_bbd_coeff_next(const uint8_t *payload, size_t plen, bool is_ext,
+		       uint16_t *hw_cursor, uint8_t out[DXS_MBX_MAX_FRAME],
+		       size_t *out_len)
+{
+	uint16_t addr;
+	size_t total_hw, rem_hw, chunk_b, hw_cnt;
+
+	if (!dxs_bbd_coeff_args_ok(payload, plen, hw_cursor, out, out_len))
+		return DXS_ERR_INVAL;
+	total_hw = (plen - 4U) >> 1;
+	if ((size_t)(*hw_cursor) >= total_hw) {
+		*out_len = 0U;
+		return DXS_OK;
+	}
+	rem_hw = total_hw - (size_t)(*hw_cursor);
+	chunk_b = (rem_hw >= 14U) ? 28U : (((rem_hw + 1U) << 1) & ~(size_t)3U);
+	hw_cnt = (chunk_b >> 1) - 1U;
+	if (hw_cnt == 0U || 2U + ((size_t)(*hw_cursor) + hw_cnt) * 2U > plen)
+		return DXS_ERR_BADFMT;
+
+	memset(out, 0, DXS_MBX_MAX_FRAME);
+	addr = (uint16_t)(dxs_be16(payload) + *hw_cursor);
+	out[0] = 0x01U;
+	out[2] = 0x0dU;
+	out[3] = (uint8_t)chunk_b;
+	out[4] = (uint8_t)((is_ext ? 0x80U : 0x00U) | ((addr >> 3) & 0x7fU));
+	out[5] = (uint8_t)((hw_cnt & 0x1fU) | ((addr & 0x07U) << 5));
+	memcpy(out + 6U, payload + 2U + (size_t)(*hw_cursor) * 2U, hw_cnt * 2U);
+	*hw_cursor = (uint16_t)(*hw_cursor + hw_cnt);
+	*out_len = DXS_MBX_HDR_LEN + chunk_b;
+	return DXS_OK;
+}
+
+/* Stock 0x804173ac..0x80417558: tag 0x1003 -> 0x01000514 (24 B). */
+int dxs_bbd_build_1003(const uint8_t *p, size_t plen, uint8_t out[24])
+{
+	if (!p || !out || plen < 20U)
+		return DXS_ERR_BADFMT;
+	memset(out, 0, 24U);
+	out[0] = 0x01U;
+	out[1] = 0x00U;
+	out[2] = 0x05U;
+	out[3] = 0x14U;
+	out[4] = (uint8_t)(p[0] & 0x3fU);
+	memcpy(out + 6U, p + 2U, 18U);
+	return DXS_OK;
+}
+
+/* Stock 0x80417578..0x8041775c: tag 0x1005 -> 0x01000314 (24 B). */
+int dxs_bbd_build_1005(const uint8_t *p, size_t plen, uint8_t out[24])
+{
+	if (!p || !out || plen < 20U)
+		return DXS_ERR_BADFMT;
+	memset(out, 0, 24U);
+	out[0] = 0x01U;
+	out[1] = 0x00U;
+	out[2] = 0x03U;
+	out[3] = 0x14U;
+	memcpy(out + 4U, p, 20U);
+	return DXS_OK;
+}
+
+/* Stock 0x80417bb8..0x80417c5c: tag 0x1008 -> 0x01000608 (12 B). */
+int dxs_bbd_build_1008(const uint8_t *p, size_t plen, uint8_t out[12])
+{
+	if (!p || !out || plen < 8U)
+		return DXS_ERR_BADFMT;
+	out[0] = 0x01U;
+	out[1] = 0x00U;
+	out[2] = 0x06U;
+	out[3] = 0x08U;
+	memcpy(out + 4U, p, 8U);
+	return DXS_OK;
+}
+
+/* Stock 0x80417928..0x80417a2c: tag 0x1009 -> 0x01000c08 (12 B). */
+int dxs_bbd_build_1009(const uint8_t *p, size_t plen, uint8_t out[12])
+{
+	if (!p || !out || plen < 8U)
+		return DXS_ERR_BADFMT;
+	out[0] = 0x01U;
+	out[1] = 0x00U;
+	out[2] = 0x0cU;
+	out[3] = 0x08U;
+	out[4] = (uint8_t)(p[0] & 0xffU);
+	out[5] = (uint8_t)(p[1] & 0xf7U);
+	memcpy(out + 6U, p + 2U, 6U);
 	return DXS_OK;
 }
 
