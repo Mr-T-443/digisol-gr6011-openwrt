@@ -9,6 +9,7 @@ tools/*/
 *.bin
 *.uImage
 dumps/
+photos/
 __pycache__/
 *.pyc
 

@@ -29,6 +29,7 @@ From-scratch OpenWrt (`Linux 6.18.68`, `realtek/rtl960x`) port for the **DIGISOL
 > **Safety:** Always preserve the full 16 MiB SPI NOR backup (`boot`, `env`, `env2`, `config`, `opt3`). Never deassert `TX_DISABLE_OPTIC` without optical fiber or an attenuator attached.
 
 ## Docs
+- [CHANGELOG-AND-NEXT-STEPS.md](docs/CHANGELOG-AND-NEXT-STEPS.md) — Full `v1`→`v19` changelog, recovery guide & prioritized next steps
 - [04-live-silicon-facts.md](docs/analysis/04-live-silicon-facts.md) — Silicon facts, switch map, benchmarks (v6→v15)
 - [05-phase2-pon-map.md](docs/analysis/05-phase2-pon-map.md) — GPON/PBO/SerDes register audit & live v16/v18 bring-up
 - [06-phase2d-epon-and-phase3-fxs.md](docs/analysis/06-phase2d-epon-and-phase3-fxs.md) — EPON `0x036000` map, `rtkbosa_k.bin` loader sequence, and Phase 3 DUSLIC XS notes
