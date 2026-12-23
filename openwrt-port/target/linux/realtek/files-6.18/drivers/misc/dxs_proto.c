@@ -352,18 +352,48 @@ int dxs_bbd_build_1009(const uint8_t *p, size_t plen, uint8_t out[12])
 
 int dxs_build_pcm_ch_frame(uint8_t ch, bool enable, uint8_t out[8])
 {
-	/* Stock 0x8041e014..0x8041e060: [06, ch&0f, 01, 04, en?0x20:0x00, 0, 0, 0]. */
+	/* Stock 0x8041e014 / 0x8041d820: [06, ch&0f, 01, 04, bit7=EN (NB lin16=0), 0, 0, 0]. */
 	if (!out || ch > 15U)
 		return DXS_ERR_INVAL;
 	out[0] = 0x06U;
 	out[1] = (uint8_t)(ch & 0x0fU);
 	out[2] = 0x01U;
 	out[3] = 0x04U;
-	out[4] = enable ? 0x20U : 0x00U;
+	out[4] = enable ? 0x80U : 0x00U;
 	out[5] = 0x00U;
 	out[6] = 0x00U;
 	out[7] = 0x00U;
 	return DXS_OK;
+}
+
+int dxs_build_sys_cfg_frame(bool dcdc_en, uint8_t step, uint8_t out[8])
+{
+	/* Stock 0x804167c4 / 0x80417b70: [06, 00, e8, 04, 0, 0, 0, 0x40|(step<<2)|dcdc]. */
+	if (!out || step > 7U)
+		return DXS_ERR_INVAL;
+	out[0] = 0x06U;
+	out[1] = 0x00U;
+	out[2] = 0xe8U;
+	out[3] = 0x04U;
+	out[4] = 0x00U;
+	out[5] = 0x00U;
+	out[6] = 0x00U;
+	out[7] = (uint8_t)(0x40U | ((step & 0x07U) << 2) | (dcdc_en ? 0x02U : 0x00U));
+	return DXS_OK;
+}
+
+uint8_t dxs_lf_to_opmode(enum dxs_linefeed lf)
+{
+	switch (lf) {
+	case DXS_LF_RINGING:
+		return DXS_OPMODE_RING;
+	case DXS_LF_STANDBY:
+		return DXS_OPMODE_STANDBY;
+	case DXS_LF_ACTIVE:
+		return DXS_OPMODE_ACTIVE;
+	default:
+		return DXS_OPMODE_POWER_DOWN;
+	}
 }
 
 int dxs_init(struct dxs_dev *dev, const struct dxs_ops *ops)
@@ -761,6 +791,27 @@ static uint8_t dxs_ev_tail_byte(const uint8_t *frame, size_t len, uint8_t dflt)
 	return (len >= 8U) ? frame[7] : dflt;
 }
 
+static void dxs_decode_sdd_event(const uint8_t *frame, size_t len,
+				 enum dxs_event_type *ev_out, uint8_t *code_out)
+{
+	uint8_t raw = dxs_ev_tail_byte(frame, len, 0U);
+	uint8_t sc = (uint8_t)(raw & 0x1fU);
+
+	if (sc == DXS_SDD_CODE_OFF_HOOK) {
+		*ev_out = DXS_EV_OFF_HOOK;
+		*code_out = sc;
+	} else if (sc == DXS_SDD_CODE_ON_HOOK) {
+		*ev_out = DXS_EV_ON_HOOK;
+		*code_out = sc;
+	} else if (sc == DXS_SDD_CODE_FLASH) {
+		*ev_out = DXS_EV_HOOK_FLASH;
+		*code_out = sc;
+	} else {
+		*ev_out = DXS_EV_SDD;
+		*code_out = raw;
+	}
+}
+
 static bool dxs_decode_sys_event(const uint8_t *frame, size_t len,
 				 enum dxs_event_type *ev_out, uint8_t *code_out)
 {
@@ -778,8 +829,7 @@ static bool dxs_decode_sys_event(const uint8_t *frame, size_t len,
 		return true;
 	}
 	if (raw2 == DXS_EV_CLS_SDD) {
-		*ev_out = DXS_EV_SDD;
-		*code_out = dxs_ev_tail_byte(frame, len, 0U);
+		dxs_decode_sdd_event(frame, len, ev_out, code_out);
 		return true;
 	}
 	if (raw2 == DXS_EV_CLS_SYS) {
@@ -822,45 +872,60 @@ static bool dxs_pcm_cfg_valid(const struct dxs_pcm_cfg *cfg)
 	return cfg->rx_slot <= 63U && cfg->tx_slot <= 63U;
 }
 
+int dxs_build_pcm_if_frame(const struct dxs_pcm_cfg *cfg, uint8_t tx_off,
+			   uint8_t rx_off, uint8_t out[8])
+{
+	/* Stock 0x8041da44..0x8041db30 & 0x803f786c..0x803f789c (GR6011: c7 01 00 00). */
+	if (!out || !dxs_pcm_cfg_valid(cfg) || tx_off > 7U || rx_off > 7U)
+		return DXS_ERR_INVAL;
+	out[0] = 0x06U;
+	out[1] = 0x00U;
+	out[2] = 0x00U;
+	out[3] = 0x04U;
+	out[4] = (uint8_t)(0xc0U | (tx_off & 0x07U));
+	out[5] = (uint8_t)((cfg->tx_rising ? 0x00U : 0x40U) |
+			   (cfg->rx_falling ? 0x00U : 0x20U) |
+			   (rx_off & 0x07U));
+	out[6] = 0x00U;
+	out[7] = 0x00U;
+	return DXS_OK;
+}
+
 int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
 			uint8_t out[8])
 {
-	struct dxs_mbx_hdr h;
-	uint8_t p[4];
-	size_t n = 0U;
+	uint8_t mode_bits;
 
+	/* Stock 0x8041d788..0x8041d838: [06, ch, 01, 04, 0x80|coding, 0, rx_ts, tx_ts]. */
 	if (!out || ch > 1U || !dxs_pcm_cfg_valid(cfg))
 		return DXS_ERR_INVAL;
 
-	h.read = false;
-	h.cmd = DXS_MBX_CMD_SYS;
-	h.ch = ch;
-	h.mod = DXS_MBX_MOD_PCM;
-	h.ecmd = DXS_MBX_ECMD_PCM_CFG;
-	h.len = 4U;
+	if (cfg->coding == DXS_PCM_ALAW)
+		mode_bits = 0x20U;
+	else if (cfg->coding == DXS_PCM_ULAW)
+		mode_bits = 0x30U;
+	else
+		mode_bits = 0x00U;	/* NB 16-bit linear (stock coding=2) */
 
-	/* Stock 0x8041d788..0x8041d824: bit7=en, [6:4]=2(linear16)/3(G.711), [6]=rx, [7]=tx slots. */
-	{
-		uint8_t mode_bits = (cfg->coding == DXS_PCM_LINEAR_16) ? 0x20U : 0x30U;
-
-		p[0] = (uint8_t)(0x80U | mode_bits |
-				 (cfg->tx_rising ? 0x08U : 0U) |
-				 (cfg->rx_falling ? 0x04U : 0U));
-	}
-	p[1] = (cfg->dcl_khz == 4096U) ? 0x01U : 0x00U;
-	p[2] = (uint8_t)(cfg->rx_slot & 0x7fU);
-	p[3] = (uint8_t)(cfg->tx_slot & 0x7fU);
-	return dxs_mbx_pack_frame(&h, p, out, 8U, &n);
+	out[0] = 0x06U;
+	out[1] = (uint8_t)(ch & 0x0fU);
+	out[2] = 0x01U;
+	out[3] = 0x04U;
+	out[4] = (uint8_t)(0x80U | mode_bits);
+	out[5] = 0x00U;
+	out[6] = (uint8_t)(cfg->rx_slot & 0x7fU);
+	out[7] = (uint8_t)(cfg->tx_slot & 0x7fU);
+	return DXS_OK;
 }
 
 int dxs_build_pcm_loop_frame(uint8_t tx_slot, uint8_t rx_slot, bool enable,
 			     uint8_t out[8])
 {
-	/* Stock 0x8041e078..0x8041e0a8 / 0x8041e1d0: [tx&1f, rx&0f, 4, 4, 0, 0, 0, en]. */
+	/* Stock 0x8041e078..0x8041e0a8 / 0x8041e1d0: [06, ch=0, 04, 04, 0, 0, 0, en]. */
 	if (!out || tx_slot > 31U || rx_slot > 15U)
 		return DXS_ERR_INVAL;
-	out[0] = (uint8_t)(tx_slot & 0x1fU);
-	out[1] = (uint8_t)(rx_slot & 0x0fU);
+	out[0] = 0x06U;
+	out[1] = 0x00U;
 	out[2] = 0x04U;
 	out[3] = 0x04U;
 	out[4] = 0x00U;
@@ -873,10 +938,7 @@ int dxs_build_pcm_loop_frame(uint8_t tx_slot, uint8_t rx_slot, bool enable,
 int dxs_build_lf_frame(uint8_t ch, enum dxs_linefeed lf, bool allow_ring,
 		       uint8_t out[8])
 {
-	struct dxs_mbx_hdr h;
-	uint8_t p[4] = { 0U, 0U, 0U, 0U };
-	size_t n = 0U;
-
+	/* Stock 0x8041918c..0x804191cc / 0x804196e4: [01, ch, 07, 04, 0, opmode, 0, 0]. */
 	if (!out || ch > 1U)
 		return DXS_ERR_INVAL;
 	if (lf == DXS_LF_RINGING && !allow_ring)
@@ -884,33 +946,30 @@ int dxs_build_lf_frame(uint8_t ch, enum dxs_linefeed lf, bool allow_ring,
 	if ((unsigned int)lf > (unsigned int)DXS_LF_RINGING)
 		return DXS_ERR_INVAL;
 
-	h.read = false;
-	h.cmd = DXS_MBX_CMD_SYS;
-	h.ch = ch;
-	h.mod = DXS_MBX_MOD_ALM;
-	h.ecmd = DXS_MBX_ECMD_LF_CTRL;
-	h.len = 4U;
-
-	/* Bit 31 enables non-power-down modes (stock 0x8041a7d0). */
-	p[0] = (lf == DXS_LF_DISABLED) ? 0x00U : 0x80U;
-	p[3] = (uint8_t)lf;
-	return dxs_mbx_pack_frame(&h, p, out, 8U, &n);
+	out[0] = 0x01U;
+	out[1] = (uint8_t)(ch & 0x0fU);
+	out[2] = 0x07U;
+	out[3] = 0x04U;
+	out[4] = 0x00U;
+	out[5] = dxs_lf_to_opmode(lf);
+	out[6] = 0x00U;
+	out[7] = 0x00U;
+	return DXS_OK;
 }
 
 int dxs_build_cal_frame(uint8_t ch, bool start, uint8_t out[8])
 {
-	struct dxs_mbx_hdr h;
-	const uint8_t p[4] = { 0U, 0U, 0U, start ? 1U : 0U };
-	size_t n = 0U;
-
+	/* Stock 0x80419a98: calibration enters SDD opmode=6 via [01, ch, 07, 04, 0, 6, 0, 0]. */
 	if (!out || ch > 1U)
 		return DXS_ERR_INVAL;
 
-	h.read = false;
-	h.cmd = DXS_MBX_CMD_SYS;
-	h.ch = ch;
-	h.mod = DXS_MBX_MOD_ALM;
-	h.ecmd = DXS_MBX_ECMD_CAL_CTRL;
-	h.len = 4U;
-	return dxs_mbx_pack_frame(&h, p, out, 8U, &n);
+	out[0] = 0x01U;
+	out[1] = (uint8_t)(ch & 0x0fU);
+	out[2] = 0x07U;
+	out[3] = 0x04U;
+	out[4] = 0x00U;
+	out[5] = start ? DXS_OPMODE_CALIBRATE : DXS_OPMODE_POWER_DOWN;
+	out[6] = 0x00U;
+	out[7] = 0x00U;
+	return DXS_OK;
 }

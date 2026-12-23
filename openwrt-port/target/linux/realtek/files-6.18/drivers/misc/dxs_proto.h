@@ -89,14 +89,35 @@
 #define DXS_MBX_HDR_CAP0_RD		0x86000204U	/* 0x80415f84: cap/ver 0 */
 #define DXS_MBX_HDR_CAP1_RD		0x86000304U	/* 0x80415f94: cap/rev 1 */
 #define DXS_MBX_HDR_FW_MODE_RD		0x8600e60cU	/* 0x80415a18 / 0x80416110: 12 B */
+#define DXS_MBX_HDR_DEV_CAP_RD		0x8600e704U	/* 0x804152d8 / 0x80416540: 4 B */
+#define DXS_MBX_HDR_SYS_CFG_WR		0x0600e804U	/* 0x8041530c / 0x804167c4: 4 B */
 #define DXS_MBX_HDR_CH_STATUS_RD	0x81000414U	/* 0x80417820: 20 B */
 #define DXS_MBX_HDR_INIT_WR		0x01000704U	/* 0x80415bd0: ch0 PRAM init */
 #define DXS_MBX_HDR_INIT_CH1_WR		0x01010704U	/* 0x80415c24: ch1 PRAM init */
+#define DXS_MBX_HDR_LF_WR		0x01000704U	/* 0x8041918c: SDD opmode */
 #define DXS_MBX_HDR_TELEM_RD		0x8000091cU	/* 0x8041afe0: 28 B */
 
-/* Stock 0x8041e000..0x8041e260 PCM internal loop header (ch/slot=0). */
-#define DXS_MBX_HDR_PCM_LOOP		0x00000404U
-#define DXS_MBX_HDR_PCM_CH_EN		0x06000104U	/* stock 0x8041e014..60 */
+/* Stock drv_dxs_pcm.c (0x8041da44 / 0x8041e014 / 0x8041e078) headers. */
+#define DXS_MBX_HDR_PCM_IF_CFG		0x06000004U	/* 0x8041da44: PCM IF cfg */
+#define DXS_MBX_HDR_PCM_CH_EN		0x06000104U	/* 0x8041d788 / 0x8041e014 */
+#define DXS_MBX_HDR_PCM_LOOP		0x06000404U	/* 0x8041e078 / 0x8041e1d0 */
+
+/* Stock SDD linefeed opmodes (0x804196e4..0x80419848 & 0x80419a98). */
+#define DXS_OPMODE_POWER_DOWN		0x00U
+#define DXS_OPMODE_RING			0x01U
+#define DXS_OPMODE_STANDBY		0x02U
+#define DXS_OPMODE_ACTIVE		0x03U
+#define DXS_OPMODE_CALIBRATE		0x06U
+
+/* Stock GR6011 PCM_IF offsets (0x803f786c..0x803f789c): XOF=7, ROF=1. */
+#define DXS_PCM_IF_TX_OFF_STOCK		7U
+#define DXS_PCM_IF_RX_OFF_STOCK		1U
+
+/* Stock SDD event codes in 09 00 24 04 (0x80414674..0x804148cc). */
+#define DXS_SDD_CODE_OFF_HOOK		0x01U
+#define DXS_SDD_CODE_OPMODE		0x05U
+#define DXS_SDD_CODE_ON_HOOK		0x09U
+#define DXS_SDD_CODE_FLASH		0x0aU
 
 /* Stock dxs_bbd_BlockHandler (0x805e23cc) TLV block tags. */
 #define DXS_BBD_TAG_END_MARKER		0x5555U
@@ -353,6 +374,10 @@ int dxs_mbx_decode_caps(const uint8_t *cap0_be4, const uint8_t *cap1_be4,
 size_t dxs_mbx_event_len(const uint8_t *frame, size_t avail);
 int dxs_mbx_decode_event(const uint8_t *frame, size_t len,
 			 enum dxs_event_type *ev_out, uint8_t *code_out);
+int dxs_build_sys_cfg_frame(bool dcdc_en, uint8_t step, uint8_t out[8]);
+int dxs_build_pcm_if_frame(const struct dxs_pcm_cfg *cfg, uint8_t tx_off,
+			   uint8_t rx_off, uint8_t out[8]);
+uint8_t dxs_lf_to_opmode(enum dxs_linefeed lf);
 int dxs_build_pcm_frame(uint8_t ch, const struct dxs_pcm_cfg *cfg,
 			uint8_t out[8]);
 int dxs_build_pcm_loop_frame(uint8_t tx_slot, uint8_t rx_slot, bool enable,

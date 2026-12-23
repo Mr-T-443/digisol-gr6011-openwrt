@@ -255,7 +255,8 @@ int main(void)
 		assert(ev4 == DXS_EV_NONE);
 		assert(dxs_build_pcm_ch_frame(0U, true, ch_en) == DXS_OK);
 		assert(dxs_build_pcm_loop_frame(0U, 0U, true, lp) == DXS_OK);
-		assert(ch_en[0] == 0x06U && ch_en[4] == 0x20U && lp[2] == 0x04U && lp[7] == 0x01U);
+		assert(ch_en[0] == 0x06U && ch_en[2] == 0x01U && ch_en[4] == 0x80U &&
+		       lp[0] == 0x06U && lp[2] == 0x04U && lp[7] == 0x01U);
 		{
 			static const uint8_t z8[8] = { 0 };
 			uint8_t b8[12];

@@ -230,6 +230,76 @@ static void test_live_v32_boot_events(void)
 	assert(dxs_mbx_event_len(stream, 3U) == 0U);
 }
 
+static void test_v37_stock_frames(void)
+{
+	struct dxs_pcm_cfg pcfg;
+	uint8_t ev_buf[8];
+	enum dxs_event_type ev = DXS_EV_NONE;
+	uint8_t code = 0U;
+
+	memset(ev_buf, 0, sizeof(ev_buf));
+	ev_buf[2] = DXS_EV_CLS_SIG;
+	ev_buf[7] = DXS_EV_SIG_OFF_HOOK;
+	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_OFF_HOOK);
+
+	ev_buf[6] = (uint8_t)'9';
+	ev_buf[7] = DXS_EV_SIG_DTMF;
+	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_DTMF);
+	assert(code == (uint8_t)'9');
+
+	ev_buf[0] = 0x09U;
+	ev_buf[2] = DXS_EV_CLS_SYS;
+	ev_buf[3] = 0x04U;
+	ev_buf[7] = 0x42U;
+	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_FAULT);
+	assert(code == 0x42U);
+
+	/* Stock SDD hook events (0x01=off-hook, 0x09=on-hook, 0x0a=flash). */
+	ev_buf[2] = DXS_EV_CLS_SDD;
+	ev_buf[7] = DXS_SDD_CODE_OFF_HOOK;
+	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_OFF_HOOK);
+	ev_buf[7] = DXS_SDD_CODE_ON_HOOK;
+	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
+	assert(ev == DXS_EV_ON_HOOK);
+
+	pcfg.dcl_khz = 2048U;
+	pcfg.rx_slot = 0U;
+	pcfg.tx_slot = 0U;
+	pcfg.coding = DXS_PCM_LINEAR_16;
+	pcfg.tx_rising = true;
+	pcfg.rx_falling = true;
+	assert(dxs_build_sys_cfg_frame(false, 3U, ev_buf) == DXS_OK);
+	assert(ev_buf[0] == 0x06U);
+	assert(ev_buf[2] == 0xe8U);
+	assert(ev_buf[7] == 0x4cU);
+	assert(dxs_build_pcm_if_frame(&pcfg, DXS_PCM_IF_TX_OFF_STOCK,
+				      DXS_PCM_IF_RX_OFF_STOCK, ev_buf) == DXS_OK);
+	assert(ev_buf[4] == 0xc7U);
+	assert(ev_buf[5] == 0x01U);
+	assert(dxs_build_pcm_frame(0U, &pcfg, ev_buf) == DXS_OK);
+	assert(ev_buf[2] == 0x01U);
+	assert(ev_buf[4] == 0x80U);
+	assert(dxs_build_pcm_loop_frame(0U, 0U, true, ev_buf) == DXS_OK);
+	assert(ev_buf[0] == 0x06U);
+	assert(ev_buf[2] == 0x04U);
+	assert(ev_buf[7] == 0x01U);
+	assert(dxs_build_lf_frame(0U, DXS_LF_RINGING, false, ev_buf) == DXS_ERR_PERM);
+	assert(dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, ev_buf) == DXS_OK);
+	assert(ev_buf[0] == 0x01U);
+	assert(ev_buf[2] == 0x07U);
+	assert(ev_buf[5] == 0x00U);
+	assert(dxs_build_lf_frame(0U, DXS_LF_STANDBY, false, ev_buf) == DXS_OK);
+	assert(ev_buf[5] == DXS_OPMODE_STANDBY);
+	assert(dxs_build_lf_frame(0U, DXS_LF_ACTIVE, false, ev_buf) == DXS_OK);
+	assert(ev_buf[5] == DXS_OPMODE_ACTIVE);
+	assert(dxs_build_cal_frame(0U, true, ev_buf) == DXS_OK);
+	assert(ev_buf[5] == DXS_OPMODE_CALIBRATE);
+}
+
 static void test_mailbox_framing_and_events(void)
 {
 	struct dxs_mbx_hdr h = {
@@ -237,22 +307,23 @@ static void test_mailbox_framing_and_events(void)
 		.mod = 0U, .ecmd = 0x02U, .len = 4U,
 	};
 	struct dxs_mbx_caps caps;
-	struct dxs_pcm_cfg pcfg;
 	uint8_t frame[32];
 	const uint8_t c0[4] = { 0x32U, 0x01U, 0x00U, 0x0cU };
 	const uint8_t c1[4] = { 0x02U, 0x01U, 0x03U, 0x00U };
 	const uint8_t wedge[4] = { 0xf1U, 0xf1U, 0xf1U, 0xf1U };
 	const uint8_t bad0[4] = { 0U, 0U, 0U, 0U };
 	const uint8_t bad1[4] = { 0U, 0U, 0U, 0U };
-	uint8_t ev_buf[8];
 	size_t flen = 0U;
 	enum dxs_event_type ev = DXS_EV_NONE;
 	uint8_t code = 0U;
 
-	assert(DXS_FW_CTRL_RUN == 0x0000U && DXS_FW_CTRL_DL == 0x0003U);
+	assert(DXS_FW_CTRL_RUN == 0x0000U);
+	assert(DXS_FW_CTRL_DL == 0x0003U);
 	assert(DXS_ACCESS_MBX_INIT == 0x0084U);
-	assert(DXS_IEN0_INIT == 0x0801U && DXS_IEN1_INIT == 0x0300U);
-	assert(dxs_word_is_wedged(0xf1f1U) && dxs_word_is_wedged(0xffffU));
+	assert(DXS_IEN0_INIT == 0x0801U);
+	assert(DXS_IEN1_INIT == 0x0300U);
+	assert(dxs_word_is_wedged(0xf1f1U));
+	assert(dxs_word_is_wedged(0xffffU));
 	assert(!dxs_word_is_wedged(0x0610U));
 	assert(dxs_mbx_outbox_bytes(0x0610U) == 12U);
 	assert(dxs_mbx_inbox_free_bytes(0x0610U) == 32U);
@@ -269,7 +340,8 @@ static void test_mailbox_framing_and_events(void)
 	assert(dxs_mbx_pack_frame(&h, c0, frame, sizeof(frame), &flen) ==
 	       DXS_ERR_INVAL);
 	assert(dxs_mbx_decode_caps(c0, c1, &caps) == DXS_OK);
-	assert(caps.prod_id == 0x3201U && caps.hw_rev == 0x000cU);
+	assert(caps.prod_id == 0x3201U);
+	assert(caps.hw_rev == 0x000cU);
 	assert(caps.fw_ver == 0x02010300U);
 	assert(dxs_mbx_decode_caps(bad0, bad1, &caps) == DXS_ERR_IO);
 	assert(dxs_mbx_decode_caps(wedge, c1, &caps) == DXS_ERR_IO);
@@ -285,42 +357,14 @@ static void test_mailbox_framing_and_events(void)
 
 		assert(dxs_mbx_event_len(cap0_ev, sizeof(cap0_ev)) == 12U);
 		assert(dxs_mbx_decode_event(cap0_ev, sizeof(cap0_ev), &ev, &code) == DXS_OK);
-		assert(ev == DXS_EV_CAP_RESP && code == 8U);
+		assert(ev == DXS_EV_CAP_RESP);
+		assert(code == 8U);
 		assert(dxs_mbx_event_len(cap1_ev, sizeof(cap1_ev)) == 8U);
 		assert(dxs_mbx_decode_event(cap1_ev, sizeof(cap1_ev), &ev, &code) == DXS_OK);
-		assert(ev == DXS_EV_CAP_RESP && code == 4U);
+		assert(ev == DXS_EV_CAP_RESP);
+		assert(code == 4U);
 	}
-	memset(ev_buf, 0, sizeof(ev_buf));
-	ev_buf[2] = DXS_EV_CLS_SIG;
-	ev_buf[7] = DXS_EV_SIG_OFF_HOOK;
-	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
-	assert(ev == DXS_EV_OFF_HOOK);
-
-	ev_buf[6] = (uint8_t)'9';
-	ev_buf[7] = DXS_EV_SIG_DTMF;
-	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
-	assert(ev == DXS_EV_DTMF && code == (uint8_t)'9');
-
-	ev_buf[0] = 0x09U;
-	ev_buf[2] = DXS_EV_CLS_SYS;
-	ev_buf[3] = 0x04U;
-	ev_buf[7] = 0x42U;
-	assert(dxs_mbx_decode_event(ev_buf, 8U, &ev, &code) == DXS_OK);
-	assert(ev == DXS_EV_FAULT && code == 0x42U);
-
-	pcfg.dcl_khz = 2048U;
-	pcfg.rx_slot = 0U;
-	pcfg.tx_slot = 0U;
-	pcfg.coding = DXS_PCM_LINEAR_16;
-	pcfg.tx_rising = true;
-	pcfg.rx_falling = true;
-	assert(dxs_build_pcm_frame(0U, &pcfg, ev_buf) == DXS_OK);
-	assert(dxs_build_pcm_loop_frame(0U, 0U, true, ev_buf) == DXS_OK);
-	assert(ev_buf[7] == 0x01U);
-	assert(dxs_build_lf_frame(0U, DXS_LF_RINGING, false, ev_buf) ==
-	       DXS_ERR_PERM);
-	assert(dxs_build_lf_frame(0U, DXS_LF_DISABLED, false, ev_buf) == DXS_OK);
-	assert(dxs_build_cal_frame(0U, true, ev_buf) == DXS_OK);
+	test_v37_stock_frames();
 }
 
 static void init_mock_ops(struct mock_hw *hw, struct dxs_ops *ops)
@@ -526,9 +570,14 @@ static void test_v36_bbd6_and_events(void)
 	assert(next == sizeof(bbd6));
 	assert(dxs_bbd_iter_next(bbd6, 0x20U, 0x14U, &tlv, &next) == DXS_ERR_BADFMT);
 	assert(dxs_build_pcm_ch_frame(0U, true, ch_en) == DXS_OK);
-	assert(ch_en[0] == 0x06U && ch_en[4] == 0x20U);
+	assert(ch_en[0] == 0x06U);
+	assert(ch_en[2] == 0x01U);
+	assert(ch_en[4] == 0x80U);
 	assert(dxs_build_pcm_loop_frame(2U, 4U, true, lp) == DXS_OK);
-	assert(lp[0] == 2U && lp[1] == 4U && lp[7] == 1U);
+	assert(lp[0] == 0x06U);
+	assert(lp[1] == 0x00U);
+	assert(lp[2] == 0x04U);
+	assert(lp[7] == 1U);
 }
 
 int main(void)
