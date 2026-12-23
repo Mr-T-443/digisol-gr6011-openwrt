@@ -141,3 +141,18 @@ Plug a standard analog RJ11 telephone handset into the GR6011 FXS port (keep opt
 5. **`<= 3 s` `25 Hz` ring test & ring-trip:** With handset **on-hook**, run `rtkfxs_selftest --ring-test` (`<= 3000 ms` burst, India cadence `400/200/400/2000 ms`). Lift handset mid-ring to confirm instant ring-trip stops AC ringing.
 6. **Offline LAN SIP call:** Run `gr6011-voip-setup --lan-test` (no BSNL fiber/credentials needed) and place a 2-way `PCMA` test call from a LAN softphone on `192.168.3.x`.
 7. **Final `laser=1` coexistence check:** Re-enable optical TX (`gr6011.pon.laser='1'`), confirm EPON `state up`, `i2cdetect -y -r 0` (`50: UU`, `0` phantoms), `sds_cfg` preserved, and `0` deregs/FEC errors alongside active FXS.
+
+---
+
+## 9. Live Silicon Verification (`feat/phase3-voip` @ `0807f89`, GH `51374424863`, 2026-12-23)
+
+- **Artifact:** `gr6011-full-fxs-voip` **`7,983,375 B` (`7.61 MiB`)**, SHA-256 `9bedae8b5b042880b9430b9dab0a47e40941b3fb30a0ef0c4a1a30024bfa3ba8`.
+  - Manifest confirmed: `baresip 4.9.0-r1`, `baresip-mod-g711 4.9.0-r1`, `baresip-mod-rtkfxs 34.0-r1`, `baresip-mod-stdio 4.9.0-r1`, `libre2 4.9.0-r1`, `libopenssl3 3.5.10-r1`, `libpthread 1.2.6-r5`, `luci-app-onu 1.0.0-r4`, `oamd 24.0-r1`, `rtkfxs-selftest 32.0-r1`. Zero `firewall`/`firewall4`/`ustp`/netfilter/`python`/`ubi-utils`.
+  - Size note: `libre2` pulled `libcrypto.so.3` (`3,573 KiB`) + `libssl.so.3` (`875 KiB`), accounting for the `+2.07 MiB` image jump vs Pass 2 `full-fxs` (`5.54 MiB`).
+- **First-boot safety:** Upstream `/etc/init.d/baresip` (non-root `UID 374`) disabled; `S98baresip-rtkfxs` refused start until `/etc/baresip/accounts` is configured; `/dev/rtkfxs0` `crw------- root:root`; `/overlay` `6.9M` total / `6.5M` free; clean RAM `MemFree 28,672 kB` / `MemAvailable 31,248 kB` (`MemTotal 52,500 kB`).
+- **Live `baresip` + `rtkfxs.so` (`--lan-test 127.0.0.1`):**
+  - Loaded `ausrc: rtkfxs`, `auplay: rtkfxs`, `PCMU/8000/1`, `PCMA/8000/1`, opened FD `12 -> /dev/rtkfxs0`, reached `baresip is ready.`
+  - Footprints with `oamd` (`laser=1`, `state up`) + `baresip` running: **`VmSize 7,528 kB`, `VmRSS 5,376 kB` (`VmData 1,000 kB`, `6` threads)**, **`MemFree 21,860 kB`**, **`MemAvailable 30,032 kB`**.
+  - On clean exit: returned `/dev/rtkfxs0` to `IDLE (3) / STANDBY (1) / on-hook / NONE (0)`, `0/0/0` DMA errors, `pcm0` IRQ freed (`0`), `oamd state up` (`deregistered 0`, `los 0`, `driver_errors 0`).
+  - Minor log note: under non-interactive `</dev/null` stdin, `stdio.so` prints `epoll_ctl: EPOLL_CTL_ADD: fd=0 (Operation not permitted [1])` (benign under `procd`).
+- **FXS loopback + `pcm_idle`:** `1khz_nb_lin` **`pass=1` (`997/1000`, `byteswap_rec=0`)**, `rtkfxs_selftest --loopback` **`PASS` (`997/1000`)**, `pcm_idle` freed `pcm0` IRQ (`0`), `echo_test` OK after idle.

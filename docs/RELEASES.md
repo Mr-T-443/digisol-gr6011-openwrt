@@ -15,12 +15,17 @@ Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editi
   ```kconfig
   CONFIG_PACKAGE_baresip=y
   CONFIG_PACKAGE_baresip-mod-g711=y
-  CONFIG_PACKAGE_baresip-mod-account=y
-  CONFIG_PACKAGE_baresip-mod-menu=y
   CONFIG_PACKAGE_baresip-mod-stdio=y
   CONFIG_PACKAGE_baresip-mod-rtkfxs=y
   ```
   See [`BSNL-FXS-BARESIP.md`](BSNL-FXS-BARESIP.md) and [`BSNL-FXS-TONES.md`](BSNL-FXS-TONES.md).
+
+
+## Edition 3 — Full + VoIP (`gr6011-full-fxs-voip.config`)
+- **Artifact:** `openwrt-realtek-rtl960x-digisol_dg-gr6011-squashfs-sysupgrade.bin`
+- **Verified Build (`feat/phase3-voip` @ `0807f89`, GH Actions `51374424863`):** **`7.61 MiB` (`7,983,375 B`)**, SHA-256 `9bedae8b5b042880b9430b9dab0a47e40941b3fb30a0ef0c4a1a30024bfa3ba8`.
+- **Included:** Everything in `full-fxs` Pass 2 plus `baresip 4.9.0`, `baresip-mod-g711`, `baresip-mod-stdio`, and `baresip-mod-rtkfxs` (`account`/`menu` are built into `baresip 4.9.0` core). Upstream non-root `baresip` init is disabled so root `S98baresip-rtkfxs` owns `/dev/rtkfxs0` (`0600`).
+- **Live Silicon RAM:** `MemFree 28,672 kB` / `MemAvailable 31,248 kB` idle; **`MemFree 21,860 kB` / `MemAvailable 30,032 kB`** with `oamd` (`laser=1`) + `baresip` (`VmRSS 5,376 kB`) running. Note: `libre2` pulls `libopenssl3` (`~4.4 MiB` unpacked).
 
 ## Edition 2 — PON-Only (`gr6011-pon-only.config`)
 - **Artifact:** `openwrt-realtek-rtl960x-digisol_dg-gr6011-pon-only-squashfs-sysupgrade.bin`
@@ -50,3 +55,8 @@ Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editi
 - **`laser=1` Phase 2 + Phase 3 coexistence PASS** (2026-12-23): EPON `state up`, VLAN `202` PPPoE IPv4+IPv6 DHCPv6 PD, VLAN `1831` VoIP DHCP lease, FXS `IDLE/STANDBY/on-hook/0/0/0` under 4-stream HTTP load.
 - **Branch policy:** Stay on OpenWrt snapshot (`b4e9ce1`, `Linux 6.18.68`) until an OpenWrt stable release includes `realtek/rtl960x`.
 - **Next:** Optimization Pass 1 tracked in [`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md) (including stripping legacy `firewall3` / `25` netfilter modules dragged in by `luci-app-firewall`, disabling unused init scripts, idle `pcm0` IRQ gating, `config-6.18` pruning, and GMAC ring sizing).
+
+## Pass 2 Baseline (`master` @ `4d9f224`, GH `51365688072` / `51365696528`)
+- **`full-fxs`:** **`5,808,399 B` (`5.54 MiB`)**, SHA-256 `ce19c6e5f3bf8f143e94d8e9cd038435e5865dcf869624f8d243cda533ef2b65` (`-10.0%` vs initial `6,451,471 B`).
+- **`pon-only`:** **`5,804,303 B` (`5.54 MiB`)**, SHA-256 `5416cf9e1c9da2880b0798aecd70584d95276692842f7140672e156a02c4a7be`.
+- Zero `firewall`/`firewall4`/`ustp`/netfilter/`python`/`ubi-utils`. `MemTotal 52,500 kB`, `MemFree 29,212–29,748 kB`, `MemAvailable 31,244–32,268 kB`, `RX ring 256 / TX ring 512`, `eth0` IRQ `26` auto-pinned `2/2` (`CPU1`).

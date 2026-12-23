@@ -79,7 +79,9 @@
 ### Active / Remaining
 1. **Phase 3 (`v28`–`v42` + Round 20, FXS / `DUSLIC XS` & LuCI):**
    - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v42` silicon results (**`/dev/rtkfxs0` `loopback=PASS 998/1000`**, **real phone `hook_events: 0->2->15`**, **`--tone dial 400 Hz DONE`**, **`2500 ms` ring burst**) and Round 20 `full-fxs`/`pon-only` (`6.2M`) live LuCI results (`17.2 MiB` free RAM, `gn25l95` DDM, `pon0 up`, FXS `0/0/0`).
-   - **Round 21 `luci-app-onu` `5496a79` UI overhaul + `laser=1` coexistence PASS** (`full-fxs` `51329324418`, `pon-only` `51337157706`). Merged to `master` (removes `tools/squashfs-tools.tar.gz`, activates Monday `weekly-release.yml` cron). Next: **Optimization Pass 1** ([`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md)), staying on OpenWrt snapshot `b4e9ce1` until stable supports `realtek/rtl960x`.
+   - **Round 21 `luci-app-onu` `5496a79` UI overhaul + `laser=1` coexistence PASS** (`full-fxs` `51329324418`, `pon-only` `51337157706`).
+   - **Optimization Pass 1 (`e393d61`) & Pass 2 (`4d9f224`) merged & verified live:** dropped `fw3`/25 netfilter kmods/`ustp`/`ubi-utils`, pruned `config-6.18`, added `NO_HZ_IDLE` + `pcm_idle` (`0` idle `pcm0` IRQs/s), `RX 256 / TX 512` rings, `eth0` IRQ1 hotplug (`2/2` warm reboot), `5.54 MiB` `.bin` (`-10.0%`), **`MemAvailable 31.2–32.3 MiB`**.
+   - **Phase 3 VoIP (`0807f89`, GH `51374424863`, `7.61 MiB`) verified live:** `baresip 4.9.0` + `rtkfxs.so` opened `/dev/rtkfxs0`, `VmRSS 5,376 kB`, `MemFree 21,860 kB` / `MemAvailable 30,032 kB` alongside `oamd` `laser=1` `state up`, `1 kHz` loopback **`PASS` (`997/1000`)**. Staying on OpenWrt snapshot `b4e9ce1` until stable supports `realtek/rtl960x`.
 2. **Release hardening & UX:**
    - Test `sysupgrade -n` end-to-end with SHA-256 readback.
    - Map remaining front-panel LEDs (`pon`, `los`, `phone`) and verify `btn,reset` (`gpio1-5`).
