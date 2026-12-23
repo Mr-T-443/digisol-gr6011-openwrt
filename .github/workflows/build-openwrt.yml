@@ -85,7 +85,9 @@ jobs:
       - name: Cache OpenWrt packages feed
         uses: actions/cache@v6
         with:
-          path: openwrt/feeds/packages
+          path: |
+            openwrt/feeds/packages
+            openwrt/feeds/luci
           key: openwrt-feeds-${{ env.OPENWRT_COMMIT }}
           restore-keys: |
             openwrt-feeds-
@@ -141,6 +143,13 @@ jobs:
             openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
 
           git -C openwrt apply ../openwrt-port/phase1.patch
+          if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+            sed -i \
+              -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
+              -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
+              -e 's/^CONFIG_REALTEK_RTL9603D_RTKFXS=y$/# CONFIG_REALTEK_RTL9603D_RTKFXS is not set/' \
+              openwrt/target/linux/realtek/rtl960x/config-6.18
+          fi
           if [ ! -f openwrt/feeds/packages/utils/i2c-tools/Makefile ]; then
             (cd openwrt && ./scripts/feeds update packages)
           else
@@ -149,6 +158,16 @@ jobs:
           (cd openwrt && ./scripts/feeds install -p packages iperf3 i2c-tools)
           python3 openwrt-port/package/utils/i2c-tools-min/strip-python.py \
             openwrt/feeds/packages/utils/i2c-tools/Makefile
+          if grep -q '^CONFIG_PACKAGE_luci' "openwrt-port/config/${CONFIG_FILE}"; then
+            git clone --depth 1 https://github.com/Mr-T-443/luci-app-onu.git openwrt/luci-app-onu-src
+            rm -rf openwrt/package/luci-app-onu && mkdir -p openwrt/package/luci-app-onu
+            cp -a openwrt/luci-app-onu-src/openwrt openwrt/luci-app-onu-src/src \
+              openwrt/luci-app-onu-src/root openwrt/luci-app-onu-src/htdocs openwrt/package/luci-app-onu/
+            if [ ! -f openwrt/feeds/luci/collections/luci-light/Makefile ]; then
+              (cd openwrt && ./scripts/feeds update luci)
+            fi
+            (cd openwrt && ./scripts/feeds install -p luci luci-light)
+          fi
           if grep -q '^CONFIG_PACKAGE_baresip' "openwrt-port/config/${CONFIG_FILE}"; then
             (cd openwrt && ./scripts/feeds update telephony && ./scripts/feeds install -p telephony baresip)
           fi
@@ -165,7 +184,7 @@ jobs:
           cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_KERNEL_DEBUG_INFO|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs)=)' openwrt/.config || true
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_KERNEL_DEBUG_INFO|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs|luci-light|luci-app-onu|onud)=)' openwrt/.config || true
 
       - name: Download sources
         run: make -C openwrt download -j"$(nproc)"

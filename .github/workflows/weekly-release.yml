@@ -1,0 +1,315 @@
+name: Weekly Release (DG-GR6011 Editions)
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release (weekly-YYYY-MM-DD)'
+        required: false
+        default: true
+        type: boolean
+      openwrt_ref:
+        description: 'OpenWrt commit or tag to build against'
+        required: false
+        default: 'b4e9ce1383970bbc50b59e082eefb453ff5f34e3'
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: weekly-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENWRT_COMMIT: ${{ github.event.inputs.openwrt_ref || 'b4e9ce1383970bbc50b59e082eefb453ff5f34e3' }}
+  CCACHE_DIR: ${{ github.workspace }}/openwrt/.ccache
+  CCACHE_MAXSIZE: 5G
+  CCACHE_COMPRESS: '1'
+  CCACHE_COMPRESSLEVEL: '1'
+  CCACHE_SLOPPINESS: time_macros,file_macro
+  CCACHE_NOHASHDIR: 'true'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: full-fxs
+            config_file: gr6011-full-fxs.config
+          - edition: pon-only
+            config_file: gr6011-pon-only.config
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check runner disk space (prune only if < 25 GB free)
+        run: |
+          FREE_GB=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')
+          echo "Free disk on /: ${FREE_GB} GB"
+          if [ "${FREE_GB}" -lt 25 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          fi
+          nproc
+          free -h
+          df -h /
+
+      - name: Install OpenWrt build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang ccache flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3-setuptools rsync swig \
+            unzip zlib1g-dev file wget xz-utils cpio zstd
+
+      - name: Fetch OpenWrt source
+        run: |
+          mkdir -p openwrt
+          cd openwrt
+          git init -q
+          git remote add origin https://github.com/openwrt/openwrt.git
+          git fetch --depth 1 origin "${OPENWRT_COMMIT}"
+          git checkout -q FETCH_HEAD
+          git log -n 1 --oneline
+
+      - name: Cache OpenWrt downloads
+        uses: actions/cache@v6
+        with:
+          path: openwrt/dl
+          key: openwrt-dl-v2-${{ env.OPENWRT_COMMIT }}
+          restore-keys: |
+            openwrt-dl-v2-
+            openwrt-dl-
+
+      - name: Cache OpenWrt packages and luci feeds
+        uses: actions/cache@v6
+        with:
+          path: |
+            openwrt/feeds/packages
+            openwrt/feeds/luci
+          key: openwrt-feeds-${{ env.OPENWRT_COMMIT }}
+          restore-keys: |
+            openwrt-feeds-
+
+      - name: Cache OpenWrt host tools and toolchain
+        uses: actions/cache@v6
+        with:
+          path: |
+            openwrt/staging_dir/host
+            openwrt/staging_dir/hostpkg
+            openwrt/staging_dir/toolchain-*
+            openwrt/build_dir/host
+            openwrt/build_dir/hostpkg
+          key: openwrt-tc-v3-${{ env.OPENWRT_COMMIT }}
+          restore-keys: |
+            openwrt-tc-v3-
+            openwrt-tc-
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: openwrt/.ccache
+          key: openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-${{ github.sha }}
+          restore-keys: |
+            openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-
+            openwrt-ccache-${{ env.OPENWRT_COMMIT }}-
+
+      - name: Apply DG-GR6011 port and stage luci-app-onu
+        run: |
+          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtl9603d_epon.h \
+            openwrt-port/package/oamd/src/rtl9603d_epon.h
+          cp -r openwrt-port/target/linux/realtek/* openwrt/target/linux/realtek/
+          rm -rf openwrt/package/oamd
+          cp -r openwrt-port/package/oamd openwrt/package/oamd
+
+          # Stage optional rtkfxs-selftest package
+          rm -rf openwrt/package/utils/rtkfxs-selftest
+          mkdir -p openwrt/package/utils/rtkfxs-selftest/src
+          cp -r openwrt-port/package/utils/rtkfxs-selftest/* openwrt/package/utils/rtkfxs-selftest/
+          cp tools/rtkfxs_selftest.c openwrt/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c
+          cp openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/utils/rtkfxs-selftest/src/rtkfxs.h
+          cmp -s tools/rtkfxs_selftest.c openwrt/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c
+          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/utils/rtkfxs-selftest/src/rtkfxs.h
+
+          # Stage optional baresip-mod-rtkfxs package
+          rm -rf openwrt/package/baresip-mod-rtkfxs
+          cp -r openwrt-port/package/baresip-mod-rtkfxs openwrt/package/baresip-mod-rtkfxs
+          cp openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
+          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
+
+          # Stage dual-mode native/SFP luci-app-onu outside top-level plain Makefile
+          git clone --depth 1 https://github.com/Mr-T-443/luci-app-onu.git openwrt/luci-app-onu-src
+          rm -rf openwrt/package/luci-app-onu && mkdir -p openwrt/package/luci-app-onu
+          cp -a openwrt/luci-app-onu-src/openwrt openwrt/luci-app-onu-src/src \
+            openwrt/luci-app-onu-src/root openwrt/luci-app-onu-src/htdocs openwrt/package/luci-app-onu/
+
+          git -C openwrt apply ../openwrt-port/phase1.patch
+          if [ "${{ matrix.edition }}" = "pon-only" ]; then
+            sed -i \
+              -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
+              -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
+              -e 's/^CONFIG_REALTEK_RTL9603D_RTKFXS=y$/# CONFIG_REALTEK_RTL9603D_RTKFXS is not set/' \
+              openwrt/target/linux/realtek/rtl960x/config-6.18
+          fi
+
+          if [ ! -f openwrt/feeds/packages/utils/i2c-tools/Makefile ]; then
+            (cd openwrt && ./scripts/feeds update packages)
+          else
+            (cd openwrt && ./scripts/feeds update -i)
+          fi
+          (cd openwrt && ./scripts/feeds install -p packages iperf3 i2c-tools)
+          python3 openwrt-port/package/utils/i2c-tools-min/strip-python.py \
+            openwrt/feeds/packages/utils/i2c-tools/Makefile
+
+          if [ ! -f openwrt/feeds/luci/collections/luci-light/Makefile ]; then
+            (cd openwrt && ./scripts/feeds update luci)
+          fi
+          (cd openwrt && ./scripts/feeds install -p luci luci-light)
+
+          if grep -q '^CONFIG_PACKAGE_baresip' "openwrt-port/config/${{ matrix.config_file }}"; then
+            (cd openwrt && ./scripts/feeds update telephony && ./scripts/feeds install -p telephony baresip)
+          fi
+
+          if [ -d openwrt/staging_dir/host/stamp ] && [ -x openwrt/staging_dir/host/bin/ccache ] \
+             && ls openwrt/staging_dir/toolchain-*/stamp/.* 1>/dev/null 2>&1; then
+            find openwrt/tools openwrt/toolchain -exec touch -h -d '2020-01-01 00:00:00 UTC' {} +
+          fi
+
+          cp "openwrt-port/config/${{ matrix.config_file }}" openwrt/.config
+          printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
+          make -C openwrt defconfig
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_PACKAGE_(oamd|rtkfxs-selftest|luci-light|luci-app-onu|onud)=)' openwrt/.config || true
+
+      - name: Download sources
+        run: make -C openwrt download -j"$(nproc)"
+
+      - name: Build edition firmware (capture verbose V=s log on failure)
+        run: |
+          set -o pipefail
+          if ! make -C openwrt -j"$(nproc)"; then
+            echo "=== Parallel build failed; retrying single-threaded with V=s ==="
+            make -C openwrt -j1 V=s 2>&1 | tee "build-verbose-${{ matrix.edition }}.log"
+            rc=${PIPESTATUS[0]}
+            {
+              echo "### Failed Build Tail (\`${{ matrix.edition }}\`)"
+              echo '```text'
+              tail -n 120 "build-verbose-${{ matrix.edition }}.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$rc"
+          fi
+
+      - name: Package edition outputs
+        run: |
+          OUT="openwrt/bin/targets/realtek/rtl960x"
+          mkdir -p "release-dist/${{ matrix.edition }}"
+          SYSUP=$(find "${OUT}" -maxdepth 1 -name '*digisol_dg-gr6011-squashfs-sysupgrade.bin' | head -n 1)
+          test -n "${SYSUP}"
+          DEST="openwrt-realtek-rtl960x-digisol_dg-gr6011-${{ matrix.edition }}-squashfs-sysupgrade.bin"
+          cp "${SYSUP}" "release-dist/${{ matrix.edition }}/${DEST}"
+          for mf in "${OUT}"/*.manifest; do
+            [ -f "$mf" ] && cp "$mf" "release-dist/${{ matrix.edition }}/openwrt-realtek-rtl960x-digisol_dg-gr6011-${{ matrix.edition }}.manifest"
+          done
+          (cd "release-dist/${{ matrix.edition }}" && sha256sum "${DEST}" > "sha256sums-${{ matrix.edition }}")
+          ls -lh "release-dist/${{ matrix.edition }}"
+
+      - name: Upload verbose failure log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-verbose-${{ matrix.edition }}-${{ github.run_number }}
+          path: build-verbose-${{ matrix.edition }}.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload edition artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: gr6011-${{ matrix.edition }}-${{ github.run_number }}
+          path: release-dist/${{ matrix.edition }}/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Prune superseded caches to stay within 10 GB repo limit
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for prefix in "openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-" openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds-; do
+            gh cache list --repo "${GITHUB_REPOSITORY}" --limit 100 --json id,key,createdAt \
+              --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
+              | while read -r id; do
+                  [ -n "$id" ] && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
+                done
+          done
+
+  release:
+    needs: build
+    if: success() && (github.event_name == 'schedule' || github.event.inputs.publish_release != 'false')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built editions
+        uses: actions/download-artifact@v4
+        with:
+          pattern: gr6011-*-${{ github.run_number }}
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build combined sha256sums and profiles.json
+        run: |
+          TAG="weekly-$(date -u +%Y-%m-%d)"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          cd release-assets
+          cat sha256sums-* > sha256sums
+          rm -f sha256sums-*
+          python3 - <<PY
+          import json, os, datetime
+          files = sorted(f for f in os.listdir(".") if f.endswith(".bin"))
+          data = {
+              "tag": "${TAG}",
+              "date_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "openwrt_ref": "${{ env.OPENWRT_COMMIT }}",
+              "source_commit": "${{ github.sha }}",
+              "profiles": {
+                  "full-fxs": {
+                      "config": "gr6011-full-fxs.config",
+                      "features": ["epon", "oamd", "fxs", "rtkfxs-selftest", "luci-light", "luci-app-onu"],
+                  },
+                  "pon-only": {
+                      "config": "gr6011-pon-only.config",
+                      "features": ["epon", "oamd", "luci-light", "luci-app-onu"],
+                  },
+              },
+              "images": files,
+          }
+          with open("profiles.json", "w") as fp:
+              json.dump(data, fp, indent=2)
+              fp.write("\n")
+          PY
+          ls -lh
+          cat sha256sums
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "DG-GR6011 Weekly Build (${{ env.RELEASE_TAG }})"
+          body: |
+            Automated weekly Monday build for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt `${{ env.OPENWRT_COMMIT }}`).
+
+            - **`full-fxs`**: PON (`oamd`) + FXS (`/dev/rtkfxs0`, `rtkfxs-selftest`) + lean LuCI (`luci-light`, `luci-app-onu`).
+            - **`pon-only`**: PON (`oamd`) + lean LuCI (`luci-light`, `luci-app-onu`), no FXS drivers/packages.
+
+            Verify checksums with `sha256sum -c sha256sums` before flashing. See `docs/RELEASES.md`.
+          files: release-assets/*
