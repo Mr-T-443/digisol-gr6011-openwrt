@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Disable OpenSSL in OpenWrt feeds/telephony/libs/re/Makefile for lean UDP SIP builds.
+"""Switch OpenWrt feeds/telephony/libs/re from OpenSSL to existing libmbedtls.
 
-libre 4.9.0 supports -DUSE_OPENSSL=OFF cleanly (uses built-in hmac.c and TLS/AES stubs),
-avoiding libcrypto.so.3 (~3.6 MiB) + libssl.so.3 (~0.9 MiB) on 16 MiB SPI-NOR devices.
+Avoids compiling/bundling libcrypto.so.3 (~3.6 MiB) + libssl.so.3 (~0.9 MiB) on
+16 MiB SPI-NOR devices while keeping HMAC-SHA1/HMAC-SHA256/MD5/SHA1/SHA256 via
+OpenWrt's already-installed libmbedcrypto.
 """
 import pathlib
 import re
+import shutil
 import sys
 
 if len(sys.argv) != 2:
@@ -15,23 +17,43 @@ mk = pathlib.Path(sys.argv[1])
 if not mk.is_file():
     raise SystemExit(f"missing Makefile: {mk}")
 
+patcher_src = pathlib.Path(__file__).resolve().with_name("patch-mbedtls.py")
+if not patcher_src.is_file():
+    raise SystemExit(f"missing companion script: {patcher_src}")
+
 src = mk.read_text()
 orig = src
 
-res = re.sub(r'DEPENDS:=\+libopenssl\s+\+zlib', 'DEPENDS:=+zlib', src)
-res = re.sub(r'DEPENDS:=\+zlib\s+\+libopenssl', 'DEPENDS:=+zlib', res)
-res = re.sub(r'DEPENDS:=\+libopenssl\b', 'DEPENDS:=', res)
+res = re.sub(r'DEPENDS:=\+libopenssl\s+\+zlib', 'DEPENDS:=+libmbedtls +zlib', src)
+res = re.sub(r'DEPENDS:=\+zlib\s+\+libopenssl', 'DEPENDS:=+libmbedtls +zlib', res)
+res = re.sub(r'DEPENDS:=\+libopenssl\b', 'DEPENDS:=+libmbedtls', res)
 
 cmake_extra = (
-    "\nCMAKE_OPTIONS += -DUSE_OPENSSL=OFF -DUSE_MBEDTLS=OFF "
+    "\nCMAKE_OPTIONS += -DUSE_MBEDTLS=ON -DUSE_OPENSSL=OFF "
     "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON "
     "-DUSE_BFCP=OFF -DUSE_RTMP=OFF -DUSE_PCP=OFF\n"
 )
-if "-DUSE_OPENSSL=OFF" not in res:
+if "-DUSE_MBEDTLS=ON" not in res:
     marker = "include $(INCLUDE_DIR)/cmake.mk\n"
     if marker not in res:
         raise SystemExit(f"unexpected re Makefile format (missing cmake.mk include): {mk}")
     res = res.replace(marker, marker + cmake_extra, 1)
+
+patcher_dst = mk.parent / "patch-mbedtls.py"
+shutil.copy2(patcher_src, patcher_dst)
+patcher_dst.chmod(0o755)
+
+if "define Build/Prepare" not in res:
+    hook = (
+        "\ndefine Build/Prepare\n"
+        "\t$(call Build/Prepare/Default)\n"
+        "\tpython3 $(CURDIR)/patch-mbedtls.py $(PKG_BUILD_DIR)\n"
+        "endef\n"
+    )
+    eval_marker = "$(eval $(call BuildPackage,libre))"
+    if eval_marker not in res:
+        raise SystemExit(f"unexpected re Makefile format (missing BuildPackage eval): {mk}")
+    res = res.replace(eval_marker, hook + "\n" + eval_marker, 1)
 
 if res != orig:
     mk.write_text(res)
