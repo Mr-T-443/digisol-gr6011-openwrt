@@ -1,4 +1,4 @@
-name: Weekly Release (DG-GR6011 Editions)
+name: Weekly Release (DG-GR6011 4 Editions)
 
 on:
   schedule:
@@ -11,7 +11,7 @@ on:
         default: true
         type: boolean
       openwrt_ref:
-        description: 'OpenWrt commit or tag to build against'
+        description: 'OpenWrt snapshot commit/branch to build against (default: pinned verified snapshot)'
         required: false
         default: 'b4e9ce1383970bbc50b59e082eefb453ff5f34e3'
         type: string
@@ -41,10 +41,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - edition: full-fxs
-            config_file: gr6011-full-fxs.config
-          - edition: pon-only
-            config_file: gr6011-pon-only.config
+          - edition: aio-gui-fxs
+            config_file: gr6011-aio-gui-fxs.config
+            has_fxs: 'true'
+            has_gui: 'true'
+            has_voip: 'true'
+          - edition: aio-gui-nofxs
+            config_file: gr6011-aio-gui-nofxs.config
+            has_fxs: 'false'
+            has_gui: 'true'
+            has_voip: 'true'
+          - edition: headless-bridge-fxs
+            config_file: gr6011-headless-bridge-fxs.config
+            has_fxs: 'true'
+            has_gui: 'false'
+            has_voip: 'true'
+          - edition: headless-bridge-bare
+            config_file: gr6011-headless-bridge-bare.config
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'false'
 
     steps:
       - name: Checkout repository
@@ -69,7 +85,7 @@ jobs:
             gettext git libncurses-dev libssl-dev python3-setuptools rsync swig \
             unzip zlib1g-dev file wget xz-utils cpio zstd
 
-      - name: Fetch OpenWrt source
+      - name: Fetch OpenWrt snapshot source
         run: |
           mkdir -p openwrt
           cd openwrt
@@ -98,6 +114,15 @@ jobs:
           restore-keys: |
             openwrt-feeds-
 
+      - name: Cache OpenWrt telephony feed
+        if: matrix.has_voip == 'true'
+        uses: actions/cache@v6
+        with:
+          path: openwrt/feeds/telephony
+          key: openwrt-feeds-telephony-${{ env.OPENWRT_COMMIT }}
+          restore-keys: |
+            openwrt-feeds-telephony-
+
       - name: Cache OpenWrt host tools and toolchain
         uses: actions/cache@v6
         with:
@@ -121,7 +146,7 @@ jobs:
             openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-
             openwrt-ccache-${{ env.OPENWRT_COMMIT }}-
 
-      - name: Apply DG-GR6011 port and stage luci-app-onu
+      - name: Apply DG-GR6011 port and stage edition packages
         run: |
           cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtl9603d_epon.h \
             openwrt-port/package/oamd/src/rtl9603d_epon.h
@@ -129,7 +154,13 @@ jobs:
           rm -rf openwrt/package/oamd
           cp -r openwrt-port/package/oamd openwrt/package/oamd
 
-          # Stage optional rtkfxs-selftest package
+          rm -rf openwrt/package/utils/pon-track
+          cp -r openwrt-port/package/utils/pon-track openwrt/package/utils/pon-track
+
+          rm -rf openwrt/files
+          mkdir -p openwrt/files/etc
+          echo "${{ matrix.edition }}" > openwrt/files/etc/gr6011-edition
+
           rm -rf openwrt/package/utils/rtkfxs-selftest
           mkdir -p openwrt/package/utils/rtkfxs-selftest/src
           cp -r openwrt-port/package/utils/rtkfxs-selftest/* openwrt/package/utils/rtkfxs-selftest/
@@ -140,7 +171,6 @@ jobs:
           cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
             openwrt/package/utils/rtkfxs-selftest/src/rtkfxs.h
 
-          # Stage optional baresip-mod-rtkfxs package
           rm -rf openwrt/package/baresip-mod-rtkfxs
           cp -r openwrt-port/package/baresip-mod-rtkfxs openwrt/package/baresip-mod-rtkfxs
           cp openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
@@ -148,27 +178,26 @@ jobs:
           cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
             openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
 
-          # Stage dual-mode native/SFP luci-app-onu outside top-level plain Makefile
-          git clone --depth 1 https://github.com/Mr-T-443/luci-app-onu.git openwrt/luci-app-onu-src
-          rm -rf openwrt/package/luci-app-onu && mkdir -p openwrt/package/luci-app-onu
-          cp -a openwrt/luci-app-onu-src/openwrt openwrt/luci-app-onu-src/src \
-            openwrt/luci-app-onu-src/root openwrt/luci-app-onu-src/htdocs openwrt/package/luci-app-onu/
+          if [ "${{ matrix.has_gui }}" = "true" ]; then
+            git clone --depth 1 https://github.com/Mr-T-443/luci-app-onu.git openwrt/luci-app-onu-src
+            rm -rf openwrt/package/luci-app-onu && mkdir -p openwrt/package/luci-app-onu
+            cp -a openwrt/luci-app-onu-src/openwrt openwrt/luci-app-onu-src/src \
+              openwrt/luci-app-onu-src/root openwrt/luci-app-onu-src/htdocs openwrt/package/luci-app-onu/
+          fi
 
           git -C openwrt apply ../openwrt-port/phase1.patch
-          if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-full-fxs-voip.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
-            if [ -f openwrt-port/config/gr6011-kernel-slim.frag ]; then
-              cat openwrt-port/config/gr6011-kernel-slim.frag >> openwrt/target/linux/realtek/rtl960x/config-6.18
-            fi
-            # Drop unused SPI-NAND feature on GR6011 SPI-NOR releases (removes ubi-utils ~225 KiB unpacked).
-            sed -i 's/^FEATURES+=nand /FEATURES+=/' openwrt/target/linux/realtek/rtl960x/target.mk
-            # Right-size GMAC rings for 64 MiB DDR2 / 128 KiB L2 (~1.5-1.8 MiB pinned RX SKB savings; >3 ms @ 1 Gbps).
-            RX_RING="${GR6011_GMAC_RX_RING:-256}"
-            TX_RING="${GR6011_GMAC_TX_RING:-512}"
-            sed -i               -e "s/^#define RX_RING_SIZE[[:space:]]\+1024/#define RX_RING_SIZE\t\t${RX_RING}/"               -e "s/^#define TX_RING_SIZE[[:space:]]\+2048/#define TX_RING_SIZE\t\t${TX_RING}/"               openwrt/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
-            grep -E '^#define (RX|TX)_RING_SIZE' openwrt/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
-            grep '^FEATURES' openwrt/target/linux/realtek/rtl960x/target.mk
-          fi
-          if [ "${{ matrix.edition }}" = "pon-only" ]; then
+
+          # Apply GR6011-only slim kernel frag, drop SPI-NAND (ubi-utils), and right-size GMAC rings.
+          cat openwrt-port/config/gr6011-kernel-slim.frag >> openwrt/target/linux/realtek/rtl960x/config-6.18
+          sed -i 's/^FEATURES+=nand /FEATURES+=/' openwrt/target/linux/realtek/rtl960x/target.mk
+          RX_RING="${GR6011_GMAC_RX_RING:-256}"
+          TX_RING="${GR6011_GMAC_TX_RING:-512}"
+          sed -i \
+            -e "s/^#define RX_RING_SIZE[[:space:]]\+1024/#define RX_RING_SIZE\t\t${RX_RING}/" \
+            -e "s/^#define TX_RING_SIZE[[:space:]]\+2048/#define TX_RING_SIZE\t\t${TX_RING}/" \
+            openwrt/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
+
+          if [ "${{ matrix.has_fxs }}" = "false" ]; then
             sed -i \
               -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
               -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
@@ -185,13 +214,22 @@ jobs:
           python3 openwrt-port/package/utils/i2c-tools-min/strip-python.py \
             openwrt/feeds/packages/utils/i2c-tools/Makefile
 
-          if [ ! -f openwrt/feeds/luci/collections/luci-light/Makefile ]; then
-            (cd openwrt && ./scripts/feeds update luci)
+          if [ "${{ matrix.has_gui }}" = "true" ]; then
+            if [ ! -f openwrt/feeds/luci/collections/luci-light/Makefile ]; then
+              (cd openwrt && ./scripts/feeds update luci)
+            fi
+            (cd openwrt && ./scripts/feeds install -p luci luci-light)
           fi
-          (cd openwrt && ./scripts/feeds install -p luci luci-light)
 
-          if grep -q '^CONFIG_PACKAGE_baresip' "openwrt-port/config/${{ matrix.config_file }}"; then
-            (cd openwrt && ./scripts/feeds update telephony && ./scripts/feeds install -p telephony baresip)
+          if [ "${{ matrix.has_voip }}" = "true" ]; then
+            if [ ! -f openwrt/feeds/telephony/net/baresip/Makefile ]; then
+              (cd openwrt && ./scripts/feeds update telephony)
+            else
+              (cd openwrt && ./scripts/feeds update -i)
+            fi
+            (cd openwrt && ./scripts/feeds install -p telephony baresip)
+            python3 openwrt-port/package/utils/re-min/strip-openssl.py \
+              openwrt/feeds/telephony/libs/re/Makefile
           fi
 
           if [ -d openwrt/staging_dir/host/stamp ] && [ -x openwrt/staging_dir/host/bin/ccache ] \
@@ -202,7 +240,7 @@ jobs:
           cp "openwrt-port/config/${{ matrix.config_file }}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_PACKAGE_(oamd|rtkfxs-selftest|luci-light|luci-app-onu|onud)=)' openwrt/.config || true
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_PACKAGE_(oamd|pon-track|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|luci-app-onu|uhttpd|dnsmasq)=)' openwrt/.config || true
 
       - name: Download sources
         run: make -C openwrt download -j"$(nproc)"
@@ -259,7 +297,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for prefix in "openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-" openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds-; do
+          for prefix in "openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-" openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds- openwrt-feeds-telephony-; do
             gh cache list --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" --limit 100 --json id,key,createdAt \
               --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
               | while read -r id; do
@@ -295,13 +333,21 @@ jobs:
               "openwrt_ref": "${{ env.OPENWRT_COMMIT }}",
               "source_commit": "${{ github.sha }}",
               "profiles": {
-                  "full-fxs": {
-                      "config": "gr6011-full-fxs.config",
-                      "features": ["epon", "oamd", "fxs", "rtkfxs-selftest", "luci-light", "luci-app-onu"],
+                  "aio-gui-fxs": {
+                      "config": "gr6011-aio-gui-fxs.config",
+                      "features": ["epon", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "fxs", "voip-baresip"],
                   },
-                  "pon-only": {
-                      "config": "gr6011-pon-only.config",
-                      "features": ["epon", "oamd", "luci-light", "luci-app-onu"],
+                  "aio-gui-nofxs": {
+                      "config": "gr6011-aio-gui-nofxs.config",
+                      "features": ["epon", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "voip-baresip-nofxs"],
+                  },
+                  "headless-bridge-fxs": {
+                      "config": "gr6011-headless-bridge-fxs.config",
+                      "features": ["epon", "oamd", "pon-track", "gr6011-setup", "led-reset", "bridge-default", "fxs", "voip-baresip"],
+                  },
+                  "headless-bridge-bare": {
+                      "config": "gr6011-headless-bridge-bare.config",
+                      "features": ["epon", "oamd", "pon-track", "gr6011-setup", "led-reset", "bridge-default", "bare-metal"],
                   },
               },
               "images": files,
@@ -319,10 +365,14 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: "DG-GR6011 Weekly Build (${{ env.RELEASE_TAG }})"
           body: |
-            Automated weekly Monday build for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt `${{ env.OPENWRT_COMMIT }}`).
+            Automated weekly Monday build for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt snapshot `${{ env.OPENWRT_COMMIT }}`, **EPON only**).
 
-            - **`full-fxs`**: PON (`oamd`) + FXS (`/dev/rtkfxs0`, `rtkfxs-selftest`) + lean LuCI (`luci-light`, `luci-app-onu`).
-            - **`pon-only`**: PON (`oamd`) + lean LuCI (`luci-light`, `luci-app-onu`), no FXS drivers/packages.
+            All 4 editions include `oamd`, verified LED (`green:wan` `pon0` `netdev`) + reset button (`gpio1-5`), `pon-track` (lightweight `chronyc tracking`-style CLI), and `gr6011-setup` (interactive EPON onboarding wizard). `baresip` builds without OpenSSL (`-DUSE_OPENSSL=OFF`).
+
+            - **`aio-gui-fxs`**: All features + lean LuCI (`luci-app-onu`) + FXS + VoIP (`baresip-mod-rtkfxs`).
+            - **`aio-gui-nofxs`**: All features + lean LuCI (`luci-app-onu`) + VoIP option (`baresip`), no FXS drivers.
+            - **`headless-bridge-fxs`**: Headless bridge-mode default (no GUI) + FXS + VoIP (`baresip-mod-rtkfxs`).
+            - **`headless-bridge-bare`**: Bare-metal headless bridge-mode default (no GUI, no FXS, no VoIP, no PPP/dnsmasq).
 
             Verify checksums with `sha256sum -c sha256sums` before flashing. See `docs/RELEASES.md`.
           files: release-assets/*

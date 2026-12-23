@@ -50,6 +50,13 @@ _setup_pon0() {
 	esac
 
 	ip link set dev pon0 up 2>/dev/null
+	if [ -d /sys/class/leds/green:wan ]; then
+		echo netdev > /sys/class/leds/green:wan/trigger 2>/dev/null || true
+		echo pon0 > /sys/class/leds/green:wan/device_name 2>/dev/null || true
+		for m in link tx rx; do
+			[ -w "/sys/class/leds/green:wan/$m" ] && echo 1 > "/sys/class/leds/green:wan/$m" 2>/dev/null || true
+		done
+	fi
 }
 
 start() {

@@ -93,7 +93,7 @@ jobs:
             openwrt-feeds-
 
       - name: Cache OpenWrt telephony feed
-        if: contains(github.event.inputs.config_file || '', 'voip')
+        if: contains(github.event.inputs.config_file || '', 'voip') || contains(github.event.inputs.config_file || '', 'aio-gui') || contains(github.event.inputs.config_file || '', 'headless-bridge-fxs')
         uses: actions/cache@v6
         with:
           path: openwrt/feeds/telephony
@@ -143,6 +143,17 @@ jobs:
           cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
             openwrt/package/utils/rtkfxs-selftest/src/rtkfxs.h
 
+          # Stage lightweight pon-track CLI (zero external libs)
+          rm -rf openwrt/package/utils/pon-track
+          cp -r openwrt-port/package/utils/pon-track openwrt/package/utils/pon-track
+
+          # Stamp edition marker for 99-gr6011 and gr6011-setup
+          EDITION="${CONFIG_FILE#gr6011-}"
+          EDITION="${EDITION%.config}"
+          rm -rf openwrt/files
+          mkdir -p openwrt/files/etc
+          echo "${EDITION}" > openwrt/files/etc/gr6011-edition
+
           # Stage optional baresip-mod-rtkfxs package
           rm -rf openwrt/package/baresip-mod-rtkfxs
           cp -r openwrt-port/package/baresip-mod-rtkfxs openwrt/package/baresip-mod-rtkfxs
@@ -152,7 +163,7 @@ jobs:
             openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
 
           git -C openwrt apply ../openwrt-port/phase1.patch
-          if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-full-fxs-voip.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+          if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ] && [ "${CONFIG_FILE}" != "gr6011-squashfs.config" ]; then
             if [ -f openwrt-port/config/gr6011-kernel-slim.frag ]; then
               cat openwrt-port/config/gr6011-kernel-slim.frag >> openwrt/target/linux/realtek/rtl960x/config-6.18
             fi
@@ -165,7 +176,7 @@ jobs:
             grep -E '^#define (RX|TX)_RING_SIZE' openwrt/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
             grep '^FEATURES' openwrt/target/linux/realtek/rtl960x/target.mk
           fi
-          if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+          if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ]; then
             sed -i \
               -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
               -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
@@ -197,6 +208,8 @@ jobs:
               (cd openwrt && ./scripts/feeds update -i)
             fi
             (cd openwrt && ./scripts/feeds install -p telephony baresip)
+            python3 openwrt-port/package/utils/re-min/strip-openssl.py \
+              openwrt/feeds/telephony/libs/re/Makefile
           fi
 
           # Preserve cached host tools/toolchain stamps against fresh git checkout mtimes.

@@ -75,6 +75,16 @@ fi
 cmp -s "${REPO_ROOT}/tools/rtkfxs_selftest.c" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
 cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
 
+# Stage lightweight pon-track CLI (zero external libs).
+sync_dir "${REPO_ROOT}/openwrt-port/package/utils/pon-track" "${OW}/package/utils/pon-track"
+
+# Stamp edition marker for 99-gr6011 and gr6011-setup.
+EDITION="${CONFIG_FILE#gr6011-}"
+EDITION="${EDITION%.config}"
+rm -rf "${OW}/files"
+mkdir -p "${OW}/files/etc"
+echo "${EDITION}" > "${OW}/files/etc/gr6011-edition"
+
 # Stage optional baresip-mod-rtkfxs package (opt-in; do not force =y in config).
 sync_dir "${REPO_ROOT}/openwrt-port/package/baresip-mod-rtkfxs" "${OW}/package/baresip-mod-rtkfxs"
 if command -v rsync >/dev/null 2>&1; then
@@ -88,7 +98,7 @@ cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/l
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
 # Apply GR6011-only kernel slimming fragment on release editions (leaves initramfs/other boards intact).
-if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-full-fxs-voip.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ] && [ "${CONFIG_FILE}" != "gr6011-squashfs.config" ]; then
   if [ -f "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" ]; then
     cat "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" >> "${OW}/target/linux/realtek/rtl960x/config-6.18"
   fi
@@ -101,7 +111,7 @@ if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr60
 fi
 
 # For pon-only builds, cleanly disable kernel FXS drivers in config-6.18 after applying phase1.patch.
-if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ]; then
   sed -i \
     -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
     -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
@@ -133,6 +143,8 @@ if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_
     (cd "${OW}" && ./scripts/feeds update -i)
   fi
   (cd "${OW}" && ./scripts/feeds install -p telephony baresip)
+  python3 "${REPO_ROOT}/openwrt-port/package/utils/re-min/strip-openssl.py" \
+    "${OW}/feeds/telephony/libs/re/Makefile"
 fi
 
 cp "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" "${OW}/.config"

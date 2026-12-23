@@ -1,0 +1,295 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Interactive first-time setup wizard for DIGISOL DG-GR6011 (EPON only — GPON untested).
+set -eu
+umask 077
+
+dry_run=no
+out_dir=""
+edition_file=/etc/gr6011-edition
+voip_setup=/usr/sbin/gr6011-voip-setup
+
+die() { echo "Error: $1" >&2; exit 1; }
+
+usage() {
+	cat >&2 <<'EOF'
+Usage: gr6011-setup [--dry-run] [--out-dir DIR]
+Interactive EPON setup wizard (EPON only — GPON is untested).
+Prompts for WAN PPPoE MAC, PPPoE credentials, VLAN ID + priority,
+optional VoIP settings (on VoIP builds), and laser TX opt-in.
+EOF
+	exit "$1"
+}
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--dry-run) dry_run=yes; shift ;;
+	--out-dir)
+		[ "$#" -ge 2 ] && [ -n "$2" ] || usage 2
+		out_dir="$2"; shift 2 ;;
+	-h|--help) usage 0 ;;
+	*) usage 2 ;;
+	esac
+done
+
+edition="unknown"
+[ -r "$edition_file" ] && IFS= read -r edition < "$edition_file"
+case "$edition" in
+	headless-bridge-*) default_bridge=yes ;;
+	*) default_bridge=no ;;
+esac
+has_ppp=no
+[ -x /usr/sbin/pppd ] && has_ppp=yes
+has_voip=no
+case "$edition" in
+	aio-gui-fxs|aio-gui-nofxs|headless-bridge-fxs|full-fxs-voip) has_voip=yes ;;
+esac
+[ -x /usr/bin/baresip ] && has_voip=yes
+
+valid_mac() {
+	local mac="$1" first
+	case "$mac" in
+	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+		[ "$mac" = "00:00:00:00:00:00" ] && return 1
+		first="0x${mac%%:*}"
+		[ $((first & 1)) -eq 0 ] && return 0 ;;
+	esac
+	return 1
+}
+
+valid_vid() {
+	case "$1" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$1" -ge 1 ] && [ "$1" -le 4094 ]
+}
+
+valid_pri() {
+	case "$1" in [0-7]) return 0 ;; *) return 1 ;; esac
+}
+
+valid_port() {
+	case "$1" in ''|*[!0-9]*|??????*) return 1 ;; esac
+	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+valid_host() {
+	case "$1" in ''|[.-]*|*..*|*[!a-zA-Z0-9.-]*) return 1 ;; *) return 0 ;; esac
+}
+
+ask() {
+	local prompt="$1" def="$2" val=""
+	if [ -n "$def" ]; then
+		printf '%s [%s]: ' "$prompt" "$def" >&2
+	else
+		printf '%s: ' "$prompt" >&2
+	fi
+	IFS= read -r val || true
+	[ -n "$val" ] || val="$def"
+	printf '%s' "$val"
+}
+
+ask_secret() {
+	local prompt="$1" val="" saved=""
+	printf '%s: ' "$prompt" >&2
+	if [ -t 0 ] && command -v stty >/dev/null 2>&1; then
+		saved=$(stty -g)
+		trap 'stty "$saved"' EXIT
+		stty -echo
+		IFS= read -r val || true
+		stty "$saved"
+		trap - EXIT
+		printf '\n' >&2
+	else
+		IFS= read -r val || true
+	fi
+	printf '%s' "$val"
+}
+
+echo "=== DIGISOL DG-GR6011 EPON Setup (edition: ${edition}) ===" >&2
+echo "Note: EPON only — GPON is untested and not supported by this wizard." >&2
+[ "$default_bridge" = yes ] && echo "Default mode: transparent L2 bridge (leave PPPoE username blank)." >&2
+
+# 1. WAN PPPoE MAC
+wan_mac=$(ask "WAN PPPoE MAC (xx:xx:xx:xx:xx:xx, blank to keep default)" "" | tr 'A-F' 'a-f')
+if [ -n "$wan_mac" ]; then
+	valid_mac "$wan_mac" || die "Invalid unicast MAC address"
+fi
+
+# 2. PPPoE username & 3. password
+pppoe_user=$(ask "PPPoE username (leave blank for bridge mode)" "")
+pppoe_pass=""
+if [ -n "$pppoe_user" ]; then
+	pppoe_pass=$(ask_secret "PPPoE password")
+	[ -n "$pppoe_pass" ] || die "PPPoE password cannot be empty when username is set"
+	[ "$has_ppp" = yes ] || [ "$dry_run" = yes ] || die "pppd not installed on this bare build; leave username blank for bridge mode"
+fi
+
+# 4. Internet VLAN ID + priority (802.1p PCP 0-7)
+wan_vid=$(ask "Internet VLAN ID (1-4094)" "")
+valid_vid "$wan_vid" || die "Invalid Internet VLAN ID"
+wan_pri=$(ask "Internet VLAN priority (0-7)" "0")
+valid_pri "$wan_pri" || die "Invalid Internet VLAN priority"
+
+# 5. Optional VoIP (if VoIP build)
+voip_en="n"
+voip_user=""
+voip_pass=""
+voip_vid=""
+voip_pri="0"
+voip_host=""
+voip_port="5060"
+if [ "$has_voip" = yes ]; then
+	voip_en=$(ask "Enable VoIP? (y/N)" "n")
+	case "$voip_en" in
+	y|Y|yes|YES)
+		voip_en="y"
+		voip_user=$(ask "VoIP username / phone number" "")
+		case "$voip_user" in ''|*[!a-zA-Z0-9._+-]*) die "Invalid VoIP username" ;; esac
+		voip_pass=$(ask_secret "VoIP password")
+		case "$voip_pass" in ''|*[[:space:][:cntrl:]]*|*';'*|*'"'*|*'<'*|*'>'*) die "Invalid VoIP password" ;; esac
+		voip_vid=$(ask "VoIP VLAN ID (1-4094)" "")
+		valid_vid "$voip_vid" || die "Invalid VoIP VLAN ID"
+		voip_pri=$(ask "VoIP VLAN priority (0-7)" "0")
+		valid_pri "$voip_pri" || die "Invalid VoIP VLAN priority"
+		voip_host=$(ask "VoIP SIP hostname / registrar" "")
+		valid_host "$voip_host" || die "Invalid SIP hostname"
+		voip_port=$(ask "VoIP SIP port" "5060")
+		valid_port "$voip_port" || die "Invalid SIP port"
+		;;
+	*) voip_en="n" ;;
+	esac
+fi
+
+# 6. Explicit optical laser opt-in
+laser_ans=$(ask "Enable optical TX laser now (fiber MUST be attached)? (y/N)" "n")
+case "$laser_ans" in
+	y|Y|yes|YES) laser_val="1" ;;
+	*) laser_val="0" ;;
+esac
+
+if [ -n "$out_dir" ]; then
+	[ ! -L "$out_dir" ] || die "Refusing symlink out-dir"
+	mkdir -p "$out_dir"
+	chmod 700 "$out_dir"
+	cat > "$out_dir/summary.conf" <<EOF
+edition=${edition}
+mode=epon
+topology=$([ -n "$pppoe_user" ] && echo pppoe || echo bridge)
+wan_mac=${wan_mac}
+wan_vid=${wan_vid}
+wan_pri=${wan_pri}
+pppoe_configured=$([ -n "$pppoe_user" ] && echo yes || echo no)
+voip_enabled=${voip_en}
+voip_vid=${voip_vid}
+voip_pri=${voip_pri}
+voip_host=${voip_host}
+voip_port=${voip_port}
+laser=${laser_val}
+EOF
+	chmod 600 "$out_dir/summary.conf"
+	if [ "$dry_run" = yes ]; then
+		echo "Dry run complete: wrote $out_dir/summary.conf (no live UCI changed)." >&2
+		exit 0
+	fi
+fi
+
+if [ "$dry_run" = yes ]; then
+	echo "Dry run complete (no live UCI changed)." >&2
+	exit 0
+fi
+
+# Apply UCI safely (never print passwords).
+uci -q set gr6011.pon=pon
+uci -q set gr6011.pon.mode='epon'
+uci -q set gr6011.pon.laser="$laser_val"
+if [ -n "$wan_mac" ]; then
+	uci -q set gr6011.pon.epon_mac="$wan_mac"
+	uci -q set gr6011.pon.wan_mac="$wan_mac"
+fi
+uci -q set gr6011.pon.topology="$([ -n "$pppoe_user" ] && echo pppoe || echo bridge)"
+uci commit gr6011
+chmod 600 /etc/config/gr6011
+
+uci -q batch <<EOF
+set network.pon0_${wan_vid}=device
+set network.pon0_${wan_vid}.type='8021q'
+set network.pon0_${wan_vid}.ifname='pon0'
+set network.pon0_${wan_vid}.vid='${wan_vid}'
+set network.pon0_${wan_vid}.name='pon0.${wan_vid}'
+delete network.pon0_${wan_vid}.egress_qos_mapping
+add_list network.pon0_${wan_vid}.egress_qos_mapping='0:${wan_pri}'
+EOF
+[ -n "$wan_mac" ] && uci -q set "network.pon0_${wan_vid}.macaddr=${wan_mac}"
+
+if [ -n "$pppoe_user" ]; then
+	uci -q batch <<EOF
+set network.wan=interface
+set network.wan.device='pon0.${wan_vid}'
+set network.wan.proto='pppoe'
+set network.wan.username='${pppoe_user}'
+set network.wan.password='${pppoe_pass}'
+set network.wan.ipv6='auto'
+set network.wan.peerdns='1'
+set network.wan.defaultroute='1'
+set network.wan.auto='1'
+EOF
+	if [ ! -x /sbin/fw4 ] && [ ! -x /usr/sbin/fw4 ] && [ ! -x /sbin/fw3 ]; then
+		echo "Warning: no firewall installed; use bridge mode behind a router for public IP safety." >&2
+	fi
+else
+	uci -q delete network.wan || true
+	uci -q batch <<EOF
+set network.br_wan${wan_vid}=device
+set network.br_wan${wan_vid}.name='br-wan${wan_vid}'
+set network.br_wan${wan_vid}.type='bridge'
+delete network.br_wan${wan_vid}.ports
+add_list network.br_wan${wan_vid}.ports='pon0.${wan_vid}'
+add_list network.br_wan${wan_vid}.ports='lan1.${wan_vid}'
+set network.wan${wan_vid}=interface
+set network.wan${wan_vid}.device='br-wan${wan_vid}'
+set network.wan${wan_vid}.proto='none'
+EOF
+fi
+
+if [ "$voip_en" = "y" ]; then
+	uci -q batch <<EOF
+set network.pon0_${voip_vid}=device
+set network.pon0_${voip_vid}.type='8021q'
+set network.pon0_${voip_vid}.ifname='pon0'
+set network.pon0_${voip_vid}.vid='${voip_vid}'
+set network.pon0_${voip_vid}.name='pon0.${voip_vid}'
+delete network.pon0_${voip_vid}.egress_qos_mapping
+add_list network.pon0_${voip_vid}.egress_qos_mapping='0:${voip_pri}'
+EOF
+	if [ -x /usr/bin/baresip ] && [ -x "$voip_setup" ]; then
+		uci -q batch <<EOF
+set network.voip=interface
+set network.voip.device='pon0.${voip_vid}'
+set network.voip.proto='dhcp'
+set network.voip.defaultroute='0'
+set network.voip.peerdns='0'
+EOF
+		SIP_USER="$voip_user" SIP_PASSWORD="$voip_pass" \
+			SIP_REGISTRAR="${voip_host}:${voip_port}" "$voip_setup"
+	else
+		uci -q batch <<EOF
+set network.br_voip${voip_vid}=device
+set network.br_voip${voip_vid}.name='br-voip${voip_vid}'
+set network.br_voip${voip_vid}.type='bridge'
+delete network.br_voip${voip_vid}.ports
+add_list network.br_voip${voip_vid}.ports='pon0.${voip_vid}'
+add_list network.br_voip${voip_vid}.ports='lan1.${voip_vid}'
+set network.voip${voip_vid}=interface
+set network.voip${voip_vid}.device='br-voip${voip_vid}'
+set network.voip${voip_vid}.proto='none'
+EOF
+	fi
+fi
+
+uci commit network
+chmod 600 /etc/config/network
+unset pppoe_pass voip_pass
+
+[ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune start
+[ -x /etc/init.d/network ] && /etc/init.d/network reload
+[ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable && /etc/init.d/oamd restart
+echo "Setup applied. Run 'pon-track' to monitor EPON optical/OAM metrics." >&2

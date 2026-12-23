@@ -60,3 +60,20 @@ Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editi
 - **`full-fxs`:** **`5,808,399 B` (`5.54 MiB`)**, SHA-256 `ce19c6e5f3bf8f143e94d8e9cd038435e5865dcf869624f8d243cda533ef2b65` (`-10.0%` vs initial `6,451,471 B`).
 - **`pon-only`:** **`5,804,303 B` (`5.54 MiB`)**, SHA-256 `5416cf9e1c9da2880b0798aecd70584d95276692842f7140672e156a02c4a7be`.
 - Zero `firewall`/`firewall4`/`ustp`/netfilter/`python`/`ubi-utils`. `MemTotal 52,500 kB`, `MemFree 29,212–29,748 kB`, `MemAvailable 31,244–32,268 kB`, `RX ring 256 / TX ring 512`, `eth0` IRQ `26` auto-pinned `2/2` (`CPU1`).
+
+---
+
+## 4-Edition Release Matrix (Phase 5 — `weekly-release.yml` Monday `03:00 UTC`)
+
+All 4 editions target **OpenWrt snapshot `b4e9ce1`** (`Linux 6.18.68`, `mips_24kc_musl`, **EPON only** — GPON untested), omit `firewall`/`firewall4`/`ustp`/netfilter/`ubi-utils`/`python`, include verified **`green:wan` (`pon0` `netdev`) + `green:power` LEDs** and **`btn,reset` (`gpio1-5`)**, keep **`mbedtls`** for OpenWrt base (`apk-mbedtls`, `libustream-mbedtls`), and build **`libre` 4.9.0 with `-DUSE_OPENSSL=OFF`** (`openwrt-port/package/utils/re-min/strip-openssl.py`) to drop `libopenssl3` (`~4.4 MiB` unpacked) for lean plain-UDP SIP.
+
+| Edition | Config File | GUI (`luci-app-onu`) | FXS (`/dev/rtkfxs0`) | VoIP (`baresip`) | Default Mode |
+|---|---|---|---|---|---|
+| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Yes (lean) | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Standalone (`192.168.3.1`) |
+| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Yes (lean) | No | Yes (no `rtkfxs.so`) | Standalone (`192.168.3.1`) |
+| **`headless-bridge-fxs`** | `gr6011-headless-bridge-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Bridge default |
+| **`headless-bridge-bare`** | `gr6011-headless-bridge-bare.config` | No | No | No | Bridge default (bare-metal) |
+
+### Common CLI Tools in All 4 Editions
+- **`pon-track`** (`pon-track`, `pon-track -w [SEC]`, `pon-track -c`): tiny standalone C11 utility (`chronyc tracking`-style aligned EPON optical/OAM/FEC/IRQ/RAM status, zero external libs, zero `libm`, zero forks).
+- **`gr6011-setup`**: interactive EPON-only onboarding wizard prompting for WAN PPPoE MAC, PPPoE username/password (blank = L2 bridge), Internet VLAN ID + 802.1p priority, optional VoIP (phone user, password, VLAN ID + priority, SIP host, port on VoIP builds), and explicit laser opt-in (`0600` configs, no logged secrets).

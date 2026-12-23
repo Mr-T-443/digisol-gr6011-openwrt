@@ -39,6 +39,12 @@ fi
 # Create /etc/config/gr6011 defaulting to EPON mode and ELAN_MAC_ADDR.
 # Users can override epon_mac to clone any BSNL ONU MAC (no MAC_KEY required)
 # and optionally set wan_mac (defaults to epon_mac when distinct from lan1).
+edition="unknown"
+[ -r /etc/gr6011-edition ] && IFS= read -r edition < /etc/gr6011-edition
+case "$edition" in
+	headless-bridge-*) default_topo="bridge" ;;
+	*) default_topo="standalone" ;;
+esac
 if [ ! -f /etc/config/gr6011 ]; then
 	lan_mac=$(uci -q get network.@device[0].macaddr || cat /sys/class/net/br-lan/address 2>/dev/null)
 	[ -n "$lan_mac" ] || lan_mac=""
@@ -49,6 +55,7 @@ if [ ! -f /etc/config/gr6011 ]; then
 		set gr6011.pon.epon_mac='${lan_mac}'
 		set gr6011.pon.wan_mac=''
 		set gr6011.pon.laser='0'
+		set gr6011.pon.topology="${default_topo}"
 		commit gr6011
 	EOF_GR
 fi
