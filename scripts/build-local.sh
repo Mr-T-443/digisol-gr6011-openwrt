@@ -2,14 +2,15 @@
 set -euo pipefail
 
 # Standalone local/server build script for DIGISOL DG-GR6011 OpenWrt (realtek/rtl960x).
-# Matches .github/workflows/build-openwrt.yml.
+# Matches .github/workflows/build-openwrt.yml and .github/workflows/weekly-release.yml.
 #
 # Usage:
-#   ./scripts/build-local.sh [gr6011-squashfs.config|gr6011-initramfs.config] [workdir]
+#   ./scripts/build-local.sh [gr6011-squashfs.config|gr6011-full-fxs.config|gr6011-pon-only.config|gr6011-initramfs.config] [workdir]
 
 CONFIG_FILE="${1:-gr6011-squashfs.config}"
 WORKDIR="${2:-$PWD/build-openwrt}"
-OPENWRT_COMMIT="b4e9ce1383970bbc50b59e082eefb453ff5f34e3"
+OPENWRT_COMMIT="${OPENWRT_COMMIT:-b4e9ce1383970bbc50b59e082eefb453ff5f34e3}"
+LUCI_ONU_REPO="https://github.com/Mr-T-443/luci-app-onu.git"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OW="${WORKDIR}/openwrt"
 
@@ -28,6 +29,20 @@ sync_dir() {
     mkdir -p "$(dirname "${dst}")"
     cp -a "${src}" "${dst}"
   fi
+}
+
+stage_luci_app_onu() {
+  local src_repo="${WORKDIR}/luci-app-onu-src"
+  if [ ! -d "${src_repo}/.git" ]; then
+    git clone --depth 1 "${LUCI_ONU_REPO}" "${src_repo}"
+  else
+    git -C "${src_repo}" fetch --depth 1 origin HEAD
+    git -C "${src_repo}" reset --hard FETCH_HEAD
+  fi
+  rm -rf "${OW}/package/luci-app-onu"
+  mkdir -p "${OW}/package/luci-app-onu"
+  cp -a "${src_repo}/openwrt" "${src_repo}/src" "${src_repo}/root" "${src_repo}/htdocs" \
+    "${OW}/package/luci-app-onu/"
 }
 
 if [ ! -d "${OW}/.git" ]; then
@@ -72,6 +87,15 @@ cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/l
 
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
+# For pon-only builds, cleanly disable kernel FXS drivers in config-6.18 after applying phase1.patch.
+if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+  sed -i \
+    -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
+    -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
+    -e 's/^CONFIG_REALTEK_RTL9603D_RTKFXS=y$/# CONFIG_REALTEK_RTL9603D_RTKFXS is not set/' \
+    "${OW}/target/linux/realtek/rtl960x/config-6.18"
+fi
+
 if [ ! -f "${OW}/feeds/packages/utils/i2c-tools/Makefile" ]; then
   (cd "${OW}" && ./scripts/feeds update packages)
 else
@@ -80,6 +104,14 @@ fi
 (cd "${OW}" && ./scripts/feeds install -p packages iperf3 i2c-tools)
 python3 "${REPO_ROOT}/openwrt-port/package/utils/i2c-tools-min/strip-python.py" \
   "${OW}/feeds/packages/utils/i2c-tools/Makefile"
+
+if grep -q '^CONFIG_PACKAGE_luci' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
+  stage_luci_app_onu
+  if [ ! -f "${OW}/feeds/luci/collections/luci-light/Makefile" ]; then
+    (cd "${OW}" && ./scripts/feeds update luci)
+  fi
+  (cd "${OW}" && ./scripts/feeds install -p luci luci-light)
+fi
 
 if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
   if [ ! -d "${OW}/feeds/telephony" ]; then

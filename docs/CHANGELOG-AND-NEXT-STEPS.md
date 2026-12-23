@@ -1,7 +1,7 @@
-# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v41`), Recovery & Next Steps
+# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v42`), Recovery & Next Steps
 
-> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v41` (`c5d48f1`, latest live-tested Phase 3 bench build on `feat/phase3-fxs-pcm`).
-> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl=OK` in `57 ms` & `w20`/`w06` recovery verified (`v34`); 6-TLV `IBB12` `safe` upload & async `CAP0` verified (`v36`–`v37`); LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity!) & `bbd_cal standby` in `190 ms` (`v40`); `/dev/rtkfxs0` `loopback=PASS (998/1000)`, `400 Hz` dial tone & real phone `hook_events: 0->2->15` (`v41`); `v42` ring burst, `CAP0`/status sync & `baresip` next.**
+> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v42` (`5fce301`, GH Actions `51314758695`, `5m28s` build, latest live-tested Phase 3 build on `feat/phase3-fxs-pcm`).
+> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl=OK` in `57 ms` & `w20`/`w06` recovery verified (`v34`); 6-TLV `IBB12` `safe` upload & async `CAP0` verified (`v36`–`v37`); LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity!) & `bbd_cal standby` in `190 ms` (`v40`); `/dev/rtkfxs0` `loopback=PASS (998/1000)`, `400 Hz` dial tone & real phone `hook_events: 0->2->15` (`v41`); `v42` `5m28s` CI, `--status` sync (`0/0/0`), `2500 ms` ring burst & phone `LINE IN USE`; SIP call + `laser=1` coexistence next, then optimization.**
 
 ---
 
@@ -47,6 +47,7 @@
 | **v39** | `9ca320c` / GH `51290930746` | Enabled `RTKFXS=y` + `rtkfxs-selftest`, fixed `=y` init-order & `read()`/`write()` waits, guarded `PCMCR` on close, deferred DMA from `open()`, fixed `dxs_glue_*` + enum map, `mbx_raw` 32 B, BBD bisect filters, `__KERNEL__` guard in `fxs_fsm.{h,c}`. Built in **`15m23s`** (vs `26m58s`). | **`bbd_cal standby` PASSED in `198 ms`!** `/dev/rtkfxs0` (`0600`, `pcm=1 dxs=1`) & passive `--status` OK. Isolated `fw_dl` as `0x8600e60c` hang (`POST_FW_ALIVE=FAIL`); skipping `fw_dl` (`w20 0000`+`w06 0084`) passed all 6 TLVs + RMW (`ALIVE_AFTER_*=OK`), SDD `0x06->0x00->0x02` (`cal_done=1`, `dcdc_ok=1`, `bus_wedged=0`). `ACTIVE` (`0x03`) RX `raw_peak=255` (`0x00ff/0x0000` idle floor). |
 | **v40** | `5ef60c6` / GH `51297292119` | `fw_commit` `reg24`-before-`reg20`, skip PRAM on ROM `mode=2`, `glue_fw_step` `v39` path, `PCM_LOOP`-before-`CH` + `<cb>` arg, `rtkfxs_selftest --rx-probe`. Built in **`12m56s`** (vs `26m58s`). | **LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity)!** `fw_dl` skipped cleanly (`POST_FW_ALIVE=OK`), `bbd_cal standby` `190 ms` (`cal_done=1`, `dcdc_ok=1`). `ACTIVE`, `PCM_IF=c701`, `PCM_CH=80` (`tx=0, rx=0`), `LOOP=0`: `swap_1khz_pm=998/1000`, `swap_peak=5120`, `raw_peak=250`, `byteswap_rec=1` (`0012 0011 0006 00f6 00ec 00ee 00f9 0009`); `s=0001` `swap_peak=17664`, `rx=01` `0x0000`. Cosmetic `mbx_cap0=0x7b` regression noted. |
 | **v41** | `c5d48f1` | Default `rx_byteswap=1`, `c701`/`cb=80`/`LOOP=0` voice path, C-only `i2c-tools` (zero Python 3/BlueZ/GLib2/OpenSSL), cache slimmed `4.80 GB -> 1.80 GB` (`tc-v3`/`dl-v2`/`feeds`/`ccache`, cold rebuild `44m28s`) | **`rtkfxs_selftest --loopback` `PASS` (`998/1000`, `raw_peak=5120`, `byteswap_rec=0`)!** `1khz_nb_lin` `1200 1100 0600 f600 ec00 ee00 f900 0900`; `--rx-probe` `8` frames `raw_peak=5120`. Real 2012 analog phone (`laser=0`, `STANDBY`, `dcdc_ok=1`): **`hook_events: 0->2->15`** (`reg10=0x0801`, `last_sdd=0x11`), **`--tone dial` `400 Hz` `DONE`** (`200 frames, 2000 ms`). |
+| **v42** | `5fce301` / GH `51314758695` | `cap0`/`fw_ver` preserved, hook/DTMF/`SDD 0x11` logs, `<= 2500 ms` capped `25 Hz` ring burst + trip, active-session counter deltas & passive `GET_STATUS` sync. Built in **`5m28s`** (5× faster than `26m58s`). | `--status`: `IDLE (3) fw_loaded=1 STANDBY (1) on-hook NONE (0) fw_ver=0x02010300`, **`rx_overruns=0 tx_underruns=0 dma_errors=0`**. Logs: `DXS hook FLASH`, `ON_HOOK`, `SDD 0x11`. **`ring_test` (`2500 ms`)** auto-stopped to `STANDBY`; 2012 phone showed **`LINE IN USE`** (loaded loopback `829/1000` vs `998/1000` unloaded). |
 
 ---
 
@@ -74,9 +75,9 @@
 - Native EPON + `oamd` CTC `0x30` + `PBO_US` scheduler + isolated `pon0` + VLAN PPPoE (`101 Mbps`, `2.5 h` soak `0` deregs / `0` FEC / `ERR: 0`, `22.9 MiB` free RAM).
 
 ### Active / Remaining
-1. **Phase 3 (`v28`–`v41`, FXS / `DUSLIC XS`):**
+1. **Phase 3 (`v28`–`v42`, FXS / `DUSLIC XS`):**
    - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v41` silicon results (**`/dev/rtkfxs0` `loopback=PASS 998/1000`**, **real phone `hook_events: 0->2->15`**, **`--tone dial 400 Hz DONE`**).
-   - Next (`v42`): preserve `CAP0`/`fw_ver` on `fw_dl` auto-skip, `<= 2.5 s` capped `25 Hz` ring burst, `rtkfxs_selftest --status` live telemetry sync, idle overrun counter fix -> opt-in `baresip` LAN call & `laser=1` coexistence test.
+   - Next: live VoIP SIP call test + `laser=1` Phase 2+3 coexistence check -> weekly `full-fxs`/`pon-only` releases ([`RELEASES.md`](RELEASES.md)) -> optimization pass.
 2. **Release hardening & UX:**
    - Test `sysupgrade -n` end-to-end with SHA-256 readback.
    - Map remaining front-panel LEDs (`pon`, `los`, `phone`) and verify `btn,reset` (`gpio1-5`).
