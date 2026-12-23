@@ -32,19 +32,21 @@ Every edition includes:
 
 ---
 
-## Verified Phase 6 Builds (`feat/phase6-7editions-slim` @ `7de4179`, GH `51412710629`)
+## Published Release `weekly-2026-12-23` (`master` @ `2708a74`, GH `51416956843`)
 
 Pre-IPv6 Phase 6 (`59bc0fa`, GH `51402765859`) trimmed `-6.1%` to `-8.7%` vs Phase 5 via `-Os` + `SLUB_TINY` + dropping `uboot-envtools`; adding full dual-stack IPv4/IPv6 (`odhcpd-ipv6only` on all 7, plus `odhcp6c` on `headless-bridge-*`) added only `+48–52 KiB` (`+80 KiB` on bridge editions):
 
-| Edition | Size (Bytes / MiB) | Pkgs | Pre-IPv6 (`59bc0fa`) | SHA-256 (`7de4179`) |
+Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases/tag/weekly-2026-12-23) (16 assets: 7 `.bin`, 7 `.manifest`, `profiles.json`, `sha256sums`; all 7 verified with `sha256sum -c sha256sums`).
+
+| Edition | Size (Bytes / MiB) | Pkgs | Pre-IPv6 (`59bc0fa`) | SHA-256 (`weekly-2026-12-23` / `2708a74`) |
 |---|---:|---:|---:|---|
-| **`aio-gui-fxs`** | `6,312,207 B` (`6.02 MiB`) | `100` | `6,258,959 B` | `84681c473ecffa1a9dac5c93cacaea6dbcde929b8f90e6267d5c7fd2ab854bce` |
-| **`aio-gui-nofxs`** | `6,304,015 B` (`6.01 MiB`) | `97` | `6,250,767 B` | `6490c3105e32bac571f1d18a94808cd1ba09a1ff5b24d9bd862237f274b68a41` |
-| **`headless-bridge-fxs`** | `5,497,103 B` (`5.24 MiB`) | `63` | `5,415,183 B` | `47e7981221968ef19a429a5b2f60dfce60b96dff54d2ea59defefba9c7de785a` |
-| **`headless-bridge-bare`** | `4,632,847 B` (`4.42 MiB`) | `55` | `4,550,927 B` | `72d089474311efde7e85caaa955cdb5141455c70b434372075a746f9a5b46090` |
-| **`headless-rb-fxs`** | `6,267,151 B` (`5.98 MiB`) | `87` | `6,217,999 B` | `852fd2f73bd279869ef3fb538b9e992532319f4999e163901f5cfcfabfb81232` |
-| **`headless-rb-nofxs`** | `5,402,895 B` (`5.15 MiB`) | `79` | `5,349,647 B` | `4c87214d7134d6c97237c1f9125bbbec84dec47aceb5651b9c02f444f05c50f3` |
-| **`headless-rb-voip`** | `6,258,959 B` (`5.97 MiB`) | `84` | `6,205,711 B` | `2f30e6cec489afcb527a61dee53b60f66802e7066344a0de6159e1fbcb91a6e3` |
+| **`aio-gui-fxs`** | `6,312,207 B` (`6.02 MiB`) | `100` | `6,258,959 B` | `f0b4efd5bb514ba375e0c9e2fe22d666bc141cc16a3765bd1f9884bde719ad30` |
+| **`aio-gui-nofxs`** | `6,304,015 B` (`6.01 MiB`) | `97` | `6,250,767 B` | `9a76bb80f6cbed6e8938bbf99398ef125700e074d2c5b220dff370584fabf86f` |
+| **`headless-bridge-fxs`** | `5,497,103 B` (`5.24 MiB`) | `63` | `5,415,183 B` | `fa80c89fc28780f7e9f759ecfd16174d75f454b4e189d06976c41d99d0bf6d43` |
+| **`headless-bridge-bare`** | `4,632,847 B` (`4.42 MiB`) | `55` | `4,550,927 B` | `e12cac412b384bb4136e818db8fa5b17860c94b360778860331000617e98320b` |
+| **`headless-rb-fxs`** | `6,267,151 B` (`5.98 MiB`) | `87` | `6,217,999 B` | `f9e0bf70444a853385daf4595b43b5737e5180141d5ea7c70260441af33789e5` |
+| **`headless-rb-nofxs`** | `5,402,895 B` (`5.15 MiB`) | `79` | `5,349,647 B` | `20b1022081b4f507d7201f088d2c69f3b29d0a4bb6e4093c6c2a255c1a1dd149` |
+| **`headless-rb-voip`** | `6,258,959 B` (`5.97 MiB`) | `84` | `6,205,711 B` | `2dcb0f3b9f9691b7fc9809fa1e6b4fed3c32f7a23bd3dc3bf187d5192d2ff4a1` |
 
 - **Manifest audit (7/7):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, or `python3`. `libmbedtls21` (`3.6.8-r2`) on all 7; `odhcp6c` + `odhcpd-ipv6only` on all 7; `firewall4` + `nftables-json` + `kmod-nf-nat` only on `headless-rb-*`; `rtkfxs-selftest` + `baresip-mod-rtkfxs` only on `*-fxs`; `libre2` + `baresip` on the 5 VoIP editions; `luci-app-onu` only on `aio-gui-*`.
 - **Live silicon (`headless-rb-fxs` @ `7de4179`, JFFS2 `/overlay`):**
@@ -59,13 +61,14 @@ Pre-IPv6 Phase 6 (`59bc0fa`, GH `51402765859`) trimmed `-6.1%` to `-8.7%` vs Pha
 
 ## Weekly Monday Auto-Build & GitHub Releases (`.github/workflows/weekly-release.yml`)
 - **Schedule:** Every **Monday at 03:00 UTC** (`cron: '0 3 * * 1'`) plus manual `workflow_dispatch` (`publish_release` toggle, `openwrt_ref` defaulting to `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`).
-- **Why `/releases` was empty prior to Phase 6 merge:** `build-openwrt.yml` only uploads Actions artifacts, and `weekly-release.yml` had only been manually dispatched with `publish_release=false` on a feature branch before merging to `master`. Publishing from `master` with `publish_release=true` (and the Monday cron) creates **`weekly-YYYY-MM-DD`** on the GitHub Releases page containing all 7 `.bin` images, `.manifest` files, combined `sha256sums`, and `profiles.json`.
+- **GitHub Releases active:** First release **`weekly-2026-12-23`** (`2708a74`, GH `51416956843`) is published on `/releases` with all 7 `.bin` images, `.manifest` files, combined `sha256sums`, and `profiles.json`. (Prior runs used `publish_release=false` on feature branches.)
 - **On failure:** Retries single-threaded with `V=s`, appends the last 120 lines to the workflow summary, and uploads **`build-verbose-<edition>-<run>.log`** (`30`-day retention).
 - **Branch policy:** Stay on OpenWrt snapshot (`b4e9ce1`, `Linux 6.18.68`) until an OpenWrt stable release includes `realtek/rtl960x`.
 
 ---
 
 ## Historical Verified Baselines
+- **Phase 6 pre-release (`7de4179`, GH `51412710629`, prior to `99-gr6011` `lan1` MAC fix):** identical byte sizes to `weekly-2026-12-23`.
 - **Phase 5 (`master` @ `be3ec8b`, OpenSSL-free MbedTLS 4-edition):** `aio-gui-fxs` `6,668,559 B` (`baresip VmRSS 1,924 kB`, `998/1000`), `aio-gui-nofxs` `6,660,367 B` (`1,892 kB`), `headless-bridge-fxs` `5,849,359 B` (`997/1000`, `MemAvailable 32,532 kB`), `headless-bridge-bare` `4,985,103 B` (`55` pkgs, `MemAvailable 34,048 kB`).
 - **Pass 2 (`master` @ `4d9f224`):** `full-fxs` `5,808,399 B`, `pon-only` `5,804,303 B` (`RX 256 / TX 512`, `eth0` IRQ `26` on `CPU1`).
 - **Legacy config files:** `gr6011-full-fxs.config`, `gr6011-full-fxs-voip.config`, `gr6011-pon-only.config`, `gr6011-squashfs.config`, and `gr6011-initramfs.config` remain in `openwrt-port/config/` for reference/bench debugging (`initramfs` keeps `CONFIG_DEVMEM`).

@@ -71,7 +71,7 @@ Automatic builds on push are disabled to avoid wasted runner minutes. Trigger **
 
 ## Backup, Installation & First Boot
 
-See [`docs/INSTALLATION.md`](docs/INSTALLATION.md) for the complete `16 MiB` flash map, `4 KiB` erase-rounding table for all 7 editions, and notes on Telnet/Web UI feasibility.
+See [`docs/INSTALLATION.md`](docs/INSTALLATION.md) for the complete `16 MiB` flash map, `4 KiB` erase-rounding table for all 7 editions, and the statically verified Telnet slot-1 (`r1`) pivot procedure.
 
 > **Safety first:** Back up the entire `16 MiB` SPI NOR flash (`mtd0..mtd7` / full dump) **before** erasing anything. Never modify `boot`, `env`, `env2`, `config`, or `opt3`. Never deassert optical TX without fiber or an attenuator attached.
 

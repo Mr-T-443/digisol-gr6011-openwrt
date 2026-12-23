@@ -4,9 +4,9 @@ Step-by-step installation, flash layout, upgrade, and rollback instructions for 
 
 > **Safety first:**
 > - Back up the entire `16 MiB` stock SPI NOR flash (`mtd0..mtd7`) before erasing anything.
-> - **Never** write to `boot`, `env`, `env2`, `config` (`mtd3`), or `opt3`, and do **not** run `saveenv`.
-> - Use a **3.3 V** TTL USB-UART adapter on header `XS3` (connect **TX, RX, and GND only** — leave VCC disconnected).
+> - **Never** write to `boot`, `env`, `env2`, `config` (`mtd3`), or `opt3`, and never run `saveenv` over UART.
 > - Keep the optical fiber unplugged until after OpenWrt boots and you explicitly opt in to `laser=1` inside `gr6011-setup`.
+> - For UART, use a **3.3 V** TTL USB-UART adapter on header `XS3` (connect **TX, RX, and GND only** — leave VCC disconnected).
 
 ---
 
@@ -23,11 +23,21 @@ OpenWrt merges the stock A/B layout (`k0` `2.5 MiB` + `r0` `6 MiB` + `r1` `6 MiB
 | **`mtd4` `firmware`** | **`0x100000`** | **`14.5 MiB` (`0xe80000`)** | **Writable** | Single-bank OpenWrt `denx,uimage` — splits into `mtd5 kernel`, `mtd6 rootfs` (SquashFS), and `mtd7 rootfs_data` (JFFS2 `/overlay`) |
 | `mtd8` `opt3` | `0xf80000` | `512 KiB` (`0x080000`) | Read-only | Stock `/custconf` SquashFS (`config_default.xml`) |
 
-The first `1.0 MiB` stays read-only because U-Boot, the factory LAN MAC, and the `GN25L95` optical calibration table live there. The last `512 KiB` (`opt3`) stays untouched to keep the stock boundary intact for clean rollback. Editions typically have **`~7.7–9.3 MiB` free** on `/overlay` (`8.5M` total / `8.1M` free measured on `headless-rb-fxs`).
+The first `1.0 MiB` stays read-only because U-Boot, the factory LAN MAC, and the `GN25L95` optical calibration table live there. The last `512 KiB` (`opt3`) stays untouched to preserve the stock boundary for clean rollback. Editions typically leave **`~7.7–9.3 MiB` free** on `/overlay` (`8.5M` total / `8.1M` free measured on `headless-rb-fxs`).
 
 ---
 
-## 2. Recommended Method: UART + U-Boot TFTP (First-Time Install)
+## 2. Which Install Method Should You Pick?
+
+| Method | Status | Open Case / UART? | Risk & Trade-offs |
+|---|---|---|---|
+| **UART + U-Boot TFTP** (Section 3) | **Live-verified** | Yes (3.3 V TTL on `XS3`) | Safest: lets you RAM-boot `initramfs` first with zero flash writes and recover immediately if anything goes wrong. |
+| **Stock Telnet Slot-1 (`r1`) Pivot** (Section 4) | **Statically verified against stock `V1.0.00-240813`; awaiting first live test on a stock unit** | No | Convenient no-solder path using stock `nv`, `nc`, `md5sum`, `flash_erase`, and `cp`. Higher risk: overwrites the single shared stock kernel (`mtd4` `k0`), so power loss or a wrong board revision requires UART or a SOIC-8 clip on `IC1` to recover. |
+| **Stock Web UI `.tar` / `<= 2.5 MiB` Bootstrap** (Section 6) | **Untested concept** | No | Not yet built or tested; do not attempt on an unbacked-up modem. |
+
+---
+
+## 3. Method A (Recommended & Verified): UART + U-Boot TFTP
 
 Once OpenWrt is flashed, all future upgrades use `sysupgrade -n` over SSH with no UART required.
 
@@ -71,15 +81,15 @@ bootm 0x81000000
 ### Step 6 — Flash SquashFS into `firmware` (`0x100000`)
 Reboot back into `9603CVD# `, set `ipaddr`/`serverip` in RAM again, load your chosen `.bin`, and round `${filesize}` **up** to the next `4 KiB` (`0x1000`) boundary before erasing (never exceed `0xe80000`):
 
-| Phase 6 (`7de4179`) Edition | Exact Size (Hex) | `sf erase` Length (`4 KiB` Rounded Up) |
-|---|---:|---:|
-| `aio-gui-fxs` | `6,312,207` (`0x60510f`) | `0x606000` |
-| `aio-gui-nofxs` | `6,304,015` (`0x60310f`) | `0x604000` |
-| `headless-bridge-fxs` | `5,497,103` (`0x53e10f`) | `0x53f000` |
-| `headless-bridge-bare` | `4,632,847` (`0x46b10f`) | `0x46c000` |
-| `headless-rb-fxs` | `6,267,151` (`0x5fa10f`) | `0x5fb000` |
-| `headless-rb-nofxs` | `5,402,895` (`0x52710f`) | `0x528000` |
-| `headless-rb-voip` | `6,258,959` (`0x5f810f`) | `0x5f9000` |
+| Release `weekly-2026-12-23` (`2708a74`) Edition | Exact Size (Hex) | `sf erase` Length (`4 KiB` Rounded Up) | Tail Written to `mtd5` (Telnet Path) |
+|---|---:|---:|---:|
+| `aio-gui-fxs` | `6,312,207` (`0x60510f`) | `0x606000` | `3,690,767` (`0x38510f`) |
+| `aio-gui-nofxs` | `6,304,015` (`0x60310f`) | `0x604000` | `3,682,575` (`0x38310f`) |
+| `headless-bridge-fxs` | `5,497,103` (`0x53e10f`) | `0x53f000` | `2,875,663` (`0x2be10f`) |
+| `headless-bridge-bare` | `4,632,847` (`0x46b10f`) | `0x46c000` | `2,011,407` (`0x1eb10f`) |
+| `headless-rb-fxs` | `6,267,151` (`0x5fa10f`) | `0x5fb000` | `3,645,711` (`0x37a10f`) |
+| `headless-rb-nofxs` | `5,402,895` (`0x52710f`) | `0x528000` | `2,781,455` (`0x2a710f`) |
+| `headless-rb-voip` | `6,258,959` (`0x5f810f`) | `0x5f9000` | `3,637,519` (`0x37810f`) |
 
 *(For newer weekly builds, compute `python3 -c 'import sys; s=int(sys.argv[1]); print(hex((s+0xfff)&~0xfff))' <bytes>`.)*
 
@@ -103,7 +113,139 @@ Wait **`~45–60 s`** on first boot while JFFS2 formats `/overlay` on `mtd7`, th
 
 ---
 
-## 3. Future Upgrades & Rollback to Stock
+## 4. Method B (No UART — Statically Verified, Awaiting Live Test): Stock Telnet Slot-1 (`r1`) Pivot
+
+> **Status & warning:** Every command, partition offset, U-Boot variable, and stock utility below was verified statically against stock `V1.0.00-240813` (`dumps/stock-240813/` and `firmware/240813/`), **but this sequence has not yet been run end-to-end on a live stock unit**. It overwrites the single shared stock kernel (`mtd4` `k0`); if power is lost during Step 4.6, recovery requires UART or a SOIC-8 clip on `IC1`. Keep a reliable UPS/power cable plugged in and unplug the optical fiber before starting.
+
+### Why It Works
+- Stock U-Boot runs `bootm ${img0_kernel}` with `img0_kernel=b4100000` (XIP SPI NOR). It reads the OpenWrt kernel's own `uImage` length header instead of capping at `2,560 KiB`, so OpenWrt's `2.70–2.74 MiB` kernel boots cleanly past `0x380000`.
+- When stock boots from **slot 1 (`r1`)**, `mtdparts1` mounts `mtd6` (`r1`) read-only and leaves **both `mtd4` (`k0`, `2,560 KiB`) and `mtd5` (`r0`, `6 MiB`) writable** — **`8.5 MiB` contiguous** from `0x100000..0x980000`, which fits every Phase 6 edition (`4.42–6.02 MiB`).
+- Stock `V1.0.00-240813` includes `nv`, `nc` (BusyBox), `md5sum`, `flash_erase` (with `mtd_unlock`), `cp`, `sync`, and `reboot` — **it does NOT include `dd`, `sha256sum`, `head`, `tail`, `cmp`, `wget`, or BusyBox `tftp -g`**, so all splitting and `SHA-256` checks happen on your PC.
+- Writing **`mtd5` (`r0`) first** while booted from `r1` keeps stock slot 1 intact until the very last step.
+
+### Step 4.1 — Enable Telnet, Back Up `16 MiB`, and Verify Hardware & Env
+Enable Telnet in the stock Web UI (**Security → Login Privilege → Telnet on LAN**), unplug the optical fiber, and dump `mtd0..mtd7` first (same `gr6011_stock_collect.py dump` command as Section 3 Step 2). Then log into Telnet, run `enterlinuxshell`, and verify:
+
+```sh
+cat /proc/cmdline
+cat /proc/mtd
+cat /proc/mounts
+nv getenv img0_kernel
+nv getenv bootcmd
+nv getenv boot_by_commit
+nv getenv sw_active
+nv getenv sw_commit
+nv getenv sw_tryactive
+nv getenv sw_valid1
+nv getenv mtdparts1
+free
+ls -l /dev/mtd4 /dev/mtd5 /bin/flash_erase /bin/nc /bin/md5sum /bin/nv
+```
+
+- *Verify before continuing (STOP and use UART if ANY check differs!):*
+  - `img0_kernel=b4100000`, `sw_valid1=1`, `sw_tryactive=2` (do **not** set `sw_tryactive=0/1` — `boot_by_tryactive` enables `en_wdt`!).
+  - `mtdparts1` shows `2560K(k0),6M(r0),6M(r1)ro,512K(opt3)` with `root=31:6` (never touch alias partitions `mtd8`/`mtd9`).
+  - `cat /proc/mtd` matches `mtd4: 00280000 ... "k0"` and `mtd5: 00600000 ... "r0"` (erasesize `00001000`).
+  - All four tools (`flash_erase`, `nc`, `md5sum`, `nv`) and `/dev/mtd4`, `/dev/mtd5` exist.
+  - `MemAvailable` is comfortably above `12 MiB` (stock baseline measured `~30 MiB` available; `/var/tmp` is in `ramfs`).
+
+### Step 4.2 — Pivot Stock Boot to Slot 1 (`r1`)
+If `cat /proc/cmdline` already shows `root=31:6`, **skip to Step 4.3**. Otherwise switch cleanly via `sw_commit` (matches stock `vsproduct.sh`, leaves `sw_tryactive=2`):
+
+```sh
+nv setenv sw_commit 1
+nv setenv sw_active 1
+nv setenv sw_tryactive 2
+sync
+reboot
+```
+
+Wait for stock firmware to reboot, reconnect via Telnet, run `enterlinuxshell`, and re-check tools (in case slot 1 runs a slightly newer stock build like `V1.1.00-250121`):
+```sh
+cat /proc/cmdline
+cat /proc/mtd
+ls -l /dev/mtd4 /dev/mtd5 /bin/flash_erase /bin/nc /bin/md5sum /bin/nv
+```
+- *Verify:* `/proc/cmdline` contains `root=31:6` and `6M(r0),6M(r1)ro` (meaning `r0` is now **writable** and `r1` is the active read-only rootfs).
+
+### Step 4.3 — Split the Verified `.bin` and Compute Expected MD5s on Your PC
+First verify `sha256sum -c sha256sums` on the downloaded edition `.bin` (`<= 8,912,896` bytes / `8.5 MiB`), then split at exact `mtd4` boundary (`2,621,440` B = `0x280000`):
+
+```sh
+python3 - <<'PY'
+import hashlib, pathlib, sys
+src = pathlib.Path(sys.argv[1])  # e.g. openwrt-...-headless-rb-fxs-squashfs-sysupgrade.bin
+data = src.read_bytes()
+k0_sz, r0_sz = 0x280000, 0x600000  # 2,621,440 B and 6,291,456 B
+assert k0_sz < len(data) <= k0_sz + r0_sz, f"unexpected size {len(data)}"
+k0, r0 = data[:k0_sz], data[k0_sz:]
+r0_pad = r0 + b"\xff" * (r0_sz - len(r0))
+pathlib.Path("part_k0.bin").write_bytes(k0)
+pathlib.Path("part_r0.bin").write_bytes(r0)
+print("part_k0.bin size=", len(k0), "md5=", hashlib.md5(k0).hexdigest())
+print("part_r0.bin size=", len(r0), "md5=", hashlib.md5(r0).hexdigest())
+print("mtd5_full_6M_0xff_padded md5=", hashlib.md5(r0_pad).hexdigest())
+PY
+```
+- *Verify:* `part_k0.bin` is exactly `2,621,440` bytes and `part_r0.bin` matches the tail column in Section 3 Step 6. Keep all three MD5 values open.
+
+### Step 4.4 — Check Free RAM, Transfer & Flash `mtd5` (`r0`) FIRST
+On your PC (connected to `lan1`, e.g. `192.168.3.2` — temporarily disable host firewall on port `9000` if needed):
+```sh
+nc -l -p 9000 -q 1 < part_r0.bin    # GNU/openbsd nc: use `nc -l 9000 < part_r0.bin` if -q unsupported
+```
+On the GR6011 Telnet shell (`<PC_IP>` is your PC's LAN IP):
+```sh
+nc <PC_IP> 9000 > /tmp/part_r0.bin
+ls -l /tmp/part_r0.bin
+md5sum /tmp/part_r0.bin
+```
+- *Verify:* Size and `md5sum` match `part_r0.bin` from Step 4.3 **exactly** (if not, re-transfer; nothing has been erased yet).
+
+Only after `part_r0.bin` matches, erase and write **`/dev/mtd5` (`r0`)** (same `flash_erase` + `cp` sequence used by stock `/etc/scripts/fwu.sh`):
+```sh
+flash_erase /dev/mtd5 0 0
+cp /tmp/part_r0.bin /dev/mtd5
+sync
+md5sum /dev/mtd5
+rm -f /tmp/part_r0.bin
+```
+- *Verify:* `md5sum /dev/mtd5` matches `mtd5_full_6M_0xff_padded md5=` from Step 4.3 **exactly**. *(If it mismatches, do NOT continue to Step 4.5 — retry writing `/dev/mtd5` while stock slot 1 is still intact.)*
+
+### Step 4.5 — Transfer & Verify `part_k0.bin` in `/tmp` (Before Touching `mtd4`)
+On your PC:
+```sh
+nc -l -p 9001 -q 1 < part_k0.bin
+```
+On the GR6011 Telnet shell:
+```sh
+nc <PC_IP> 9001 > /tmp/part_k0.bin
+ls -l /tmp/part_k0.bin
+md5sum /tmp/part_k0.bin
+```
+- *Verify:* Size is **exactly `2621440`** and `md5sum` matches `part_k0.bin` from Step 4.3 **exactly**.
+
+### Step 4.6 — Flash `/dev/mtd4` (`k0`), Verify Readback, and Reboot into OpenWrt
+> **Point of no return without UART:** Once `flash_erase /dev/mtd4 0 0` starts, do **not** unplug power until `md5sum /dev/mtd4` matches. If `md5sum /dev/mtd4` fails, **do NOT reboot** — the old stock kernel is still running in RAM, so re-run `flash_erase /dev/mtd4 0 0 && cp /tmp/part_k0.bin /dev/mtd4 && sync` until it matches.
+
+```sh
+flash_erase /dev/mtd4 0 0
+cp /tmp/part_k0.bin /dev/mtd4
+sync
+md5sum /dev/mtd4
+```
+- *Verify:* `md5sum /dev/mtd4` matches `part_k0.bin` MD5 **exactly**. Only then run:
+```sh
+reboot
+```
+
+Wait **`~45–60 s`** on first boot for OpenWrt to format JFFS2 `/overlay` on `mtd7`, then connect via SSH at `root@192.168.3.1` (default LAN IP is `192.168.3.1/24`), verify `df -h /overlay` shows `/dev/mtdblock7`, run `reboot` once, and finish with **Section 3 Step 7** (`passwd`, optional `/lib/firmware/dxs/`, and `gr6011-setup`).
+
+*(Optional note: If `flash_erase` complains about an error or write-protect, stop immediately — do not reboot — and switch to UART or SOIC-8 recovery.)*
+
+---
+
+## 5. Future Upgrades & Rollback to Stock
 
 - **Upgrading OpenWrt (no UART needed):** Copy the verified `.bin` to `/tmp/fw.bin`, check `sha256sum /tmp/fw.bin`, test with `sysupgrade -T /tmp/fw.bin`, then run `sysupgrade -n /tmp/fw.bin`. Wait `~45–60 s` for first-boot JFFS2 formatting, then reboot once. *(Note: `sysupgrade -n` wipes `/lib/firmware/dxs/` and `/overlay`; re-stage local DXS files if using FXS.)*
 - **Returning to stock firmware:** Write your backed-up `mtd4.bin` (`0x100000`, `2.5 MiB`), `mtd5.bin` (`0x380000`, `6 MiB`), and `mtd6.bin` (`0x980000`, `6 MiB`) back into OpenWrt's `firmware` region (`0x100000..0xf80000`), verify SHA-256 readback, and reboot.
@@ -111,14 +253,7 @@ Wait **`~45–60 s`** on first boot while JFFS2 formats `/overlay` on `mtd7`, th
 
 ---
 
-## 4. Can You Install via Stock Telnet or Web UI Without UART? (Status: Untested)
+## 6. Other No-UART Ideas (Untested)
 
-UART + U-Boot TFTP is the **only verified** first-time install method right now, because a flash error without UART requires a SOIC-8 clip programmer on `IC1` to recover. However, inspecting stock `V1.0.00-240813` shows both stock **Telnet** and **Web UI** paths are technically feasible as a future (untested) installer:
-
-- **Why a raw `.bin` cannot be uploaded directly:** Stock `mtdparts` splits `0x100000..0xf80000` into `mtd4` (`k0`, `2,560 KiB` / `0x280000`), `mtd5` (`r0`, `6 MiB`), and `mtd6` (`r1`, `6 MiB`), with the active rootfs mounted read-only (`ro`). Current Phase 6 OpenWrt kernel `uImage` payloads alone are **`2,702,008–2,737,228 B`** (`~80–116 KiB` larger than `k0`), so they spill past `mtd4` into `mtd5` (`r0`).
-- **Telnet (`enterlinuxshell`) — feasible in two ways (untested):**
-  1. **Slot-1 (`r1`) pivot:** When booted from stock slot 1 (`mtdparts1`: `mtd6` `r1` is `ro`, `mtd4` `k0` + `mtd5` `r0` are both writable = **`8.5 MiB` contiguous** from `0x100000..0x980000`), every Phase 6 `.bin` (`4.42–6.02 MiB`) fits. `flash_erase` + writing the first `2.5 MiB` to `mtd4` and the remainder to `mtd5` overwrites the single shared kernel (`k0`) — risky without UART, because `env`/`env2` must point to `r1` (`sw_commit=1`) and any mid-write power loss stops boot.
-  2. **Tiny `<= 2,560 KiB` bootstrap kernel:** Trimming `~100–150 KiB` from a dedicated OpenWrt flasher kernel lets it fit entirely inside `mtd4` (`k0`, `2,560 KiB`) without touching `mtd5`/`mtd6` or `env`/`env2`, then boots into RAM so you can flash any full edition safely over LAN.
-- **Stock Web UI (`.tar` wrapper) — likely feasible, untested:** Stock `/etc/scripts/fwu_starter.sh` extracts `fwu.sh`, `md5.txt`, and `fwu_ver` from an uploaded `.tar`, checks `md5sum fwu.sh` against the archive's own `md5.txt` plus basic version/lock strings (`HW_PRIVATE_HWVER=HG-R14010G`), and executes `sh fwu.sh`. No RSA/public-key verification appears in `fwu_starter.sh` (the `Invalid signature!` string in `/bin/boa` sits alongside TR-069 certificate strings, not `UPGRADE_FLASH_START`), though exact `formUpload` handling in `boa` has not been disassembled or tested live.
-
-**Bottom line:** Until a dedicated `<= 2.5 MiB` bootstrap image and rollback test are built, stick with **UART + U-Boot TFTP** for first-time installs, and keep a full `16 MiB` backup handy before attempting any Telnet/Web UI experiment.
+- **Tiny `<= 2,560 KiB` bootstrap kernel:** Current Phase 6 OpenWrt kernel `uImage` payloads are `2,702,008–2,737,228 B` (`~79–113 KiB` over stock `k0`). Trimming optional features in a dedicated RAM-boot flasher kernel would let it fit completely inside `mtd4` (`k0`) without touching `mtd5`/`mtd6` or `env`/`env2`.
+- **Stock Web UI (`.tar` wrapper):** Stock `/etc/scripts/fwu_starter.sh` extracts `fwu.sh`, `md5.txt`, and `fwu_ver` from an uploaded `.tar`, checks `md5sum fwu.sh` against the archive's own `md5.txt` plus basic version/lock strings (`HW_PRIVATE_HWVER=HG-R14010G`), and executes `sh fwu.sh`. No RSA/public-key verification appears in `fwu_starter.sh` (the `Invalid signature!` string in `/bin/boa` sits next to TR-069 certificate strings), though `boa`'s `formUpload` handler has not been disassembled or tested live.
