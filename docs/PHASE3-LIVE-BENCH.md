@@ -1,6 +1,6 @@
-# Phase 3 Live Silicon Bench Record (`v28`–`v35`) — FXS / `DUSLIC XS`
+# Phase 3 Live Silicon Bench Record (`v28`–`v38`) — FXS / `DUSLIC XS`
 
-Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v35` (`2058719`), plus the offline bring-up sequence and remaining checklist to full FXS calling.
+Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v38` (`4c19249`; CI `c49e9ef` pending live flash), plus the offline bring-up sequence and remaining checklist to full FXS calling.
 
 > **Privacy & Legal Boundary:** Zero vendor firmware bytes (`fw_dxs-2.1.3.bin`, `IBB12_R600.BIN`), zero device-specific MACs, zero LLIDs, zero public IPs, zero hostnames, and zero SIP credentials are stored here. Users extract firmware locally from their own stock `mtd5`/`mtd6` backup into `/lib/firmware/dxs/`.
 
@@ -14,7 +14,7 @@ Related docs:
 
 ---
 
-## 1. Verified Live Silicon Results (`v28`–`v35`)
+## 1. Verified Live Silicon Results (`v28`–`v38`)
 
 | Build | Commit | Live Result Summary |
 |---|---|---|
@@ -26,6 +26,9 @@ Related docs:
 | **`v33`** | `4178f9b` | Tested offline (`laser=0`): live bidirectional mailbox replies confirmed (`ch0`/`ch1` -> `r18: 0010 -> 0610`, `cap0` -> `r18: 060c -> 0c10`, real `12 B` reply header **`09 00 e2 08`**). Writing `reg 0x06=0x0084` while `reg 0x20=0x0003` dropped `r24: 0012 -> 0001`. |
 | **`v34`** | `add0b3c` | Tested offline (`laser=0`): **software recovery proven** (`w20 0000` + `w06 0084` restored `IC3` from `r24=0001 -> 0012` without power unplug!). **`fw_dl=OK` in `57 ms`!** (`fw_state=pram-loaded`, `fw_ver=0x02010300`, `fw_mode=2`, `fw_sec=3768 B`, `fw_chunks=942`, `fw_mode_rd resp(16 B)=86 00 e6 0c 1d 58 ad 8c 02 00 00 00 56 a7 75 de`, `boot_ready=1`, `sdd_events=1 (0x05)`, `reg10=0x0001 reg12=0x0100 reg24=0x0012`). Next blocker isolated: `bbd_cal safe` sent 18 chunks (`514 B`), then `reg 0x18` returned `0x0000` and the `5 s` timeout latched `fault-power-down` (`code=6`, safe). |
 | **`v35`** | `2058719` | Tested offline (`laser=0`): **`echo_test=OK`** (`pass=1`), **`fw_dl=OK`** (`pram-loaded`, `fw_ver=0x02010300`, `fw_mode=2`, `fw_sec=3768`, `fw_chunks=942`, `boot_ready=1`, `sdd=0x05`, `ev(cap_resp)=09 00 e2 08 00 00 00 01 80 81 00 00`), **`bbd_cal_safe=OK`** (validated `514 B`, stopped at `off=16` due to 4 B header before first `0x1001` TLV at `0x14`), **`pcm_cfg=OK`**, **`dxs_loop=OK`** (no fault/wedge), `1khz_nb_lin (2s)` exact `tx_hz=100 rx_hz=100` (`raw_peak=0`, `rx=0000`). |
+| **`v36`** | `624d4e4` | Tested offline (`laser=0`, empty RJ11): **`echo_test=OK`**, **`fw_dl=OK`** (`fw_ver=0x02010300`, `fw_mode=2`, `fw_sec=3768`, `fw_chunks=942`), **`bbd_cal safe=OK`** (all 6 TLVs, `21` frames, `bus_wedged=0`). `bbd_cal standby` uploaded all 6 TLVs cleanly without wedge, timed out after 5 s in provisional `wait_outbox_timeout` (`r18=0x0010`, latched `POWER_DOWN`). Async `CAP0` printed `09 00 e2 08 00 00 00 01 80 81 00 00`, but `read_caps()` wrongly polled `0x86000304`. |
+| **`v37`** | `1b87183` | Tested offline (`laser=0`, empty RJ11): fixed `SYS_CFG` (`06 00 e8 04 00 00 00 4c`), `PCM_IF` (`06 00 00 04 c7 01 00 00`), `PCM_CH` (`06 00 01 04 80 00 <rx> <tx>`), `PCM_LOOP` (`06 00 04 04 00 00 00 01`), linefeed (`01 00 07 04 00 <opmode> 00 00`), SDD cal poll (`09 00 24 04 ... 05`), and async `CAP0` (`cap0=0x00000001 cap1=0x80810000`, `hw_rev=0x0001`, fixed!). `bbd_cal safe=OK`, `dxs_loop` in `POWER_DOWN` stayed `raw_peak=0`; `bbd_cal standby` timed out (`cal_sdd_timeout`, `sdd_opmode=0x00`, `reg18=0x0010`). Confirmed **`pcm_off` triggers the `0xf1f1` wedge** (`bus_wedged=0` while `pcm_on` stays active; turning `pcm_on` back on shifted to `0x0000`). |
+| **`v38`** | `4c19249` | *(Pending live flash; CI running via GitHub Actions `c49e9ef`)* Exact stock BBD RMW: `0x1005` (`0x81000414 -> 0x01000414` bit/nibble merge), `0x1003` skips `out[20..21]=0x00,0x00` and maps `p[18..19] -> out[22..23]`, `0x1008`/`0x1009` RMW (`0x81000608`/`0x81000c08` before write), stock tag order (`1001,1020,1003,1005,1008,1009`). Added `mbx_raw` (`0600`, ring opcode `0x01` blocked) for live mailbox inspection without rebuilds. |
 
 ### 1.1 `v31`–`v32` PCM Controller Verification (`0x18008000..0x180080e0`, GISR `17`)
 
@@ -37,12 +40,15 @@ Related docs:
 | `1khz_wb` (`BIT(27)=1`) | `+214 TX` vs `+107 RX` (2 s) | `0` / `0` | `TX 200 / RX 100 Hz` | Confirms `PCMCHCNR03 BIT(27)` selects Wideband `16 kHz` (`320 B` / `10 ms`) |
 | `imr_stock` (`0x3f000000`) | 1:1 clean | `0` / `0` | `100 Hz` | `isr_after_stop=0x00000000` |
 
-### 1.2 `v34` `fw_dl=OK` Capture & `bbd_cal` Finding (`0x18009000..0x1800901c`)
+### 1.2 `v34` `fw_dl=OK` Capture & `v36`–`v38` Stock Wire Findings (`0x18009000..0x1800901c`)
 - **`w20 0000` + `w06 0084` recovery:** Writing `reg 0x20 = 0x0000` then `reg 0x06 = 0x0084` via `mbx_step` exited the sticky `r24=0x0001` download state back to `r24=0x0012` cleanly without power unplugging.
 - **PRAM download (`57 ms`):** `fw_mode_rd` returned `fw_mode=2`, `fw_dl` streamed `942` raw 4-byte writes (`3768 B` section), `fw_reg20_run` returned `r18=0608->0608 r24=0012->0012`, `fw_reg08_0a` succeeded, leaving `fw_state=pram-loaded`, `reg10=0x0001`, `reg12=0x0100`, `reg24=0x0012`.
 - **Two remaining details caught in `v34`:**
   1. `09 00 e2 08 00 00 00 01 80 81 00 00` arrived before `read_caps()` completed (and stray tail bytes `00 00 00 01 01` could trigger a false `ev(fault code=0x01)`).
   2. `bbd_cal safe` used provisional `ecmd=0x06` chunking for `IBB12_R600.BIN` (`514 B`, 18 chunks), after which `reg 0x18` returned `0x0000` and the `5 s` timeout safely latched `fault-power-down` (`code=6`, `step=wait_inbox_timeout`).
+- **`v36` (`624d4e4`) live:** 6-TLV `IBB12` upload (`21` frames) succeeded cleanly in `safe` mode (`bus_wedged=0`); `standby` uploaded without wedging and hit `wait_outbox_timeout` (`r18=0x0010`) because `read_caps()` wrongly polled `0x86000304` and cal/PCM/LF used provisional opcodes.
+- **`v37` (`1b87183`) live:** Stock `SYS_CFG`, `PCM_IF`, `PCM_CH`, `PCM_LOOP`, linefeed (`01 00 07 04 00 <opmode> 00 00`), SDD opmode poll (`09 00 24 04 ... 05`), and async `CAP0` (`cap0=0x00000001 cap1=0x80810000`, `hw_rev=0x0001`) all worked; `bbd_cal standby` timed out (`cal_sdd_timeout`, `sdd_opmode=0x00`, `reg18=0x0010`). Also isolated that **`pcm_off` causes the `0xf1f1` SPI wedge** (`bus_wedged=0` while `pcm_on` stays active; re-enabling `pcm_on` shifted reads to `0x0000`).
+- **`v38` (`4c19249`) stock BBD RMW + CI (`c49e9ef`):** Fixed `0x1005` RMW (`0x81000414 -> 0x01000414`), `0x1003` skip (`out[20..21]=0x00,0x00`, `p[18..19] -> out[22..23]`), `0x1008`/`0x1009` RMW (`0x81000608`/`0x81000c08` before write), and stock tag order (`1001,1020,1003,1005,1008,1009`). Added `mbx_raw` (`0600`, ring opcode `0x01` blocked). CI switched back to GitHub Actions (`c49e9ef`, auto-pruned within 10 GB cap, FXS packages staged, stamp mtime alignment).
 
 ---
 
@@ -72,8 +78,11 @@ echo 1 > /sys/kernel/debug/rtl9603d-dxs/fw_dl
 cat /sys/kernel/debug/rtl9603d-dxs/status
 cat /sys/kernel/debug/rtl9603d-dxs/telemetry
 
-# 5. Once v35 BBD/cal lands: calibrate safe (POWER_DOWN), configure PCM, test 1 kHz loop
+# 5. Keep pcm_on active (do NOT run pcm_off during DXS tests — causes 0xf1f1 wedge).
+#    v38 live checklist (laser=0, empty RJ11, hands clear of tip/ring):
 echo safe > /sys/kernel/debug/rtl9603d-dxs/bbd_cal
+echo standby > /sys/kernel/debug/rtl9603d-dxs/bbd_cal   # verify cal_done=1, sdd_opmode!=0x00
+cat /sys/kernel/debug/rtl9603d-dxs/telemetry            # confirm bus_wedged=0, fault_latched=0
 echo 2048 > /sys/kernel/debug/rtl9603d-dxs/pcm_cfg
 echo 1 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop
 echo 1khz_nb_lin > /sys/kernel/debug/rtl9603d-pcm/loopback
@@ -106,7 +115,7 @@ echo 0 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop
 - [x] **`w20 0000` + `w06 0084` software recovery** (`v34`): cleared sticky `r24=0x0001 -> 0x0012` without power cycle.
 - [x] **`fw_dl` PRAM upload** (`v34`): `fw_dl=OK` in `57 ms` (`fw_mode=2`, `3768 B`, `942` chunks, `reg24=0x0012`).
 - [x] **`bbd_cal safe` dry-validate + `pcm_cfg` + `dxs_loop` non-wedge** (`v35`): `514 B` validated cleanly with zero `r18=0x0000` wedge; exact 6-TLV layout starts at `0x14` (after `0x010` 4 B header).
-- [ ] **`bbd_cal safe` 6-TLV upload** (`v36`): start TLV walk at `0x14`, implement stock `0x1001`/`0x1020`/`0x1003`/`0x1005`/`0x1009`/`0x1008` handlers, keep `POWER_DOWN` default.
-- [ ] **`PCMTSR03` + `pcm_cfg` + `dxs_loop` `1 kHz pass=1`** (`v36`): close `DUSLIC XS` 8 kHz digital loop and confirm `raw_1khz_pm >= 995` over `rtl9603d_pcm`.
-- [ ] **`CONFIG_REALTEK_RTL9603D_RTKFXS=y`**: bind `rtl9603d_dxs` callbacks into `rtl9603d_rtkfxs` and pass `rtkfxs_selftest --status`, `--loopback`, and `--tone`.
+- [x] **`bbd_cal safe` 6-TLV upload & async `CAP0`** (`v36`–`v37`): `21` frames uploaded cleanly (`bus_wedged=0`); `cap0=0x00000001 cap1=0x80810000`, `hw_rev=0x0001`; `pcm_off` isolated as `0xf1f1` wedge trigger.
+- [ ] **`v38` live checklist (`4c19249` / CI `c49e9ef`, `laser=0`, empty RJ11):** flash image -> keep `pcm_on` active -> `echo_test` (`pass=1`) -> `fw_dl` (`fw_ver=0x02010300`) -> `bbd_cal safe` (`bus_wedged=0`) -> `bbd_cal standby` (`cal_done=1`, no `cal_sdd_timeout`) -> inspect mailbox via `mbx_raw` if needed (ring `0x01` blocked) -> `pcm_cfg` + `dxs_loop` `1 kHz` (`raw_1khz_pm >= 995`).
+- [ ] **`CONFIG_REALTEK_RTL9603D_RTKFXS=y`** (next step once `dxs_loop` `1 kHz` passes): enable `/dev/rtkfxs0` + `rtkfxs-selftest` and pass `--status`, `--loopback`, and `--tone`.
 - [ ] **Handset + `baresip`**: verify hook/flash, India/BSNL `400 Hz` dial tone + DTMF, `25 Hz` ring + ring-trip (`<= 3 s` test burst), and LAN -> SIP 2-way call within the `64 MiB` DDR2 budget.

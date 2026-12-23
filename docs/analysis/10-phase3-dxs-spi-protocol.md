@@ -132,3 +132,24 @@ Verified structurally from live `v35` (`2058719`) and stock `dxs_bbd_BlockHandle
 | `0x1be` | `0x1005` | `0x0004` | `0x014` (`20 B`) | `0x1da` | DC/DC / basic hardware cfg block (`0x80417578`) |
 | `0x1da` | `0x1009` | `0x0001` | `0x008` (`8 B`) | `0x1ea` | Extended parameter block (`0x80417928`) |
 | `0x1ea` | `0x1008` | `0x0002` | `0x008` (`8 B`) | `0x1fa` | Ring/linefeed config block (`0x80417bb8`; payload starts `0x1f2`, end marker `0x55553333` follows) |
+
+---
+
+## 6. Verified `v36`–`v38` Stock Mailbox, BBD RMW & `pcm_off` Findings `[V-stock]`
+
+- **Stock wire opcodes verified live in `v37` (`1b87183`):**
+  - `SYS_CFG`: `06 00 e8 04 00 00 00 4c`
+  - `PCM_IF`: `06 00 00 04 c7 01 00 00`
+  - `PCM_CH`: `06 00 01 04 80 00 <rx> <tx>`
+  - `PCM_LOOP`: `06 00 04 04 00 00 00 01`
+  - Linefeed / opmode: `01 00 07 04 00 <opmode> 00 00` (`POWER_DOWN=0x00`, `RING=0x01`, `STANDBY=0x02`, `ACTIVE=0x03`, `CALIBRATE=0x06`)
+  - SDD opmode calibration poll event: `09 00 24 04 ... 05` (with `sdd_opmode` byte at offset `6`)
+  - Async `CAP0` (`09 00 e2 08 00 00 00 01 80 81 00 00`): decoded cleanly in `v37` as `cap0=0x00000001 cap1=0x80810000`, `hw_rev=0x0001` (replacing the wrong `v36` poll of `0x86000304`).
+- **Stock BBD RMW & upload-order fixes in `v38` (`4c19249`):**
+  - `0x1005` (`BASIC_CFG`): RMW via `0x81000414 -> 0x01000414` with exact stock nibble/bit merge (preserving reserved bits).
+  - `0x1003` (`MAGIC` / line cfg): skips `out[20..21]=0x00,0x00` and maps `p[18..19] -> out[22..23]`.
+  - `0x1008` / `0x1009`: RMW reads (`0x81000608` / `0x81000c08`) before write.
+  - **Upload order vs file layout:** Although `IBB12_R600.BIN` stores `0x1009` at `0x1da` before `0x1008` at `0x1ea`, stock `0x805e23c8` uploads in order **`1001, 1020, 1003, 1005, 1008, 1009`**.
+- **Debug helper & bus rule:**
+  - `mbx_raw` (`0600` in `/sys/kernel/debug/rtl9603d-dxs/mbx_raw`, ring opcode `0x01` blocked) supports live mailbox inspection without rebuilds.
+  - **`pcm_off` wedge rule (`v37`):** Disabling `pcm_off` triggers the `0xf1f1` SPI wedge (`bus_wedged=0` while `pcm_on` stays active; turning `pcm_on` back on shifted reads to `0x0000`). Keep `pcm_on` active throughout DXS bench testing.
