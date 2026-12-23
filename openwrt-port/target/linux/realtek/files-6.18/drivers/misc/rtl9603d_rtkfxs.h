@@ -46,6 +46,7 @@ struct rtl9603d_pcm_ops {
 	int  (*set_fmt)(void *ctx, const struct rtkfxs_pcm_fmt *fmt);
 	int  (*loopback_1khz)(void *ctx, bool enable, u32 *energy_share_pm);
 	void (*get_counters)(void *ctx, u32 *rx_ovr, u32 *tx_udr, u32 *dma_err);
+	void (*get_hw_info)(void *ctx, u32 *io_mode_en, u32 *sds_cfg);
 };
 
 /* Provided by rtl9603d_dxs (ALL callbacks may sleep; process/wq context ONLY). */

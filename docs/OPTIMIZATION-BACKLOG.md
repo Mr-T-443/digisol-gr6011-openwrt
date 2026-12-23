@@ -127,3 +127,19 @@ gr6011-fxs-check
 | Opt ID | Commit / Build | Metric | Before | After | Delta | Drops / `ERR` / Deregs / UA | Keep? |
 |---|---|---|---|---|---|---|---|
 | `OPT-__` | `_______` | *(e.g. `MemFree` KiB, `tx_hz`/`rx_hz`, Boot s, p99 ms, `.bin` B)* | `_____` | `_____` | `____%` | `0 / 0 / 0 / 0` | `Y/N` |
+
+---
+
+## 5. Pass 0 Live Measurements & Pass 1 (`feat/opt-pass1`, 2026-12-23)
+
+- **Branch policy:** Stay on OpenWrt snapshot `b4e9ce1` (`Linux 6.18.68`) until stable releases include `realtek/rtl960x`.
+- **Live Pass 0 findings (`full-fxs` `51329324418`):**
+  - `luci-light` dragged in `+luci-app-firewall` -> legacy `firewall3` + `25` netfilter modules (`424 KiB` RAM) + `libip*tc2`/`libxtables12` (without `iptables` binary!). Replaced `luci-light` with its exact components minus `luci-app-firewall` and unset `firewall`/`firewall4`/`ustp`.
+  - Stopping `ustpd` with `br-lan stp='1'` dropped `lan1` (`failed to stop/start userspace STP (1024)`). Setting `stp='0'` + disabling `ustpd` restored `lan1` cleanly (`0.499 ms` avg `rps_cpus=1` vs `0.513 ms` `rps_cpus=0`, `10/10` on `100M` test cable).
+  - `vm.min_free_kbytes=2048` + `stp='0'` (`ustpd` off) lifted **`MemAvailable` `7,232 -> 19,552–21,592 kB`** (`MemFree` `16.9–19.1 MiB`).
+  - Idle `pcm0` IRQ `17` fired `~200 IRQ/s` continuously on `CPU0` even when `/dev/rtkfxs0` was closed because `pcm_off` cleared `PCMCR` (`v37` `0xf1f1` wedge). Added `pcm_idle` (`stop_hw(pcm, false)`) keeping `PCMCR` clocked with `0` idle IRQs/s.
+  - Populated `rtkfxs_status.{io_mode_en,sds_cfg}` via `pcm_ops->get_hw_info` and committed `async_cap0` immediately on arrival so `hw_rev`/`cap0`/`cap1` populate even when PRAM `fw_dl` is skipped on ROM `mode=2`.
+  - Accepted `"1"` alongside `"enable"` in `debugfs/rtl9603d-pon/laser` (default stays `'0'`).
+  - Persisted `vm.min_free_kbytes=2048` (`/etc/sysctl.d/99-gr6011.conf`), `stp='0'`, `packet_steering='0'`, `eth0 rps_cpus=0`, and disabled `i2c_poe`, `hwmon_fancontrol`, `ubihealthd`, `ustpd`, `packet_steering`, and native-mode `onud` in `99-gr6011`.
+  - Added `openwrt-port/config/gr6011-kernel-slim.frag` (`NR_CPUS=2`, drop `HIGHMEM`, `PCI`/`PCIE_REALTEK`, `SPI_NAND`/`SNAND`/`UBI`/`UBIFS`, `SENSORS_GPIO_FAN`/`LM75`, `MARVELL_PHY`, enable `NO_HZ_IDLE`) applied on `full-fxs` / `pon-only` only (leaves `initramfs` and shared `rtl960x` board defaults untouched).
+- **Deferred to Pass 2 (after `1G` cable swap):** `rtl960x_gmac.c` ring sizing (`RX_RING_SIZE=1024`/`TX_RING_SIZE=2048` vs `256/512` & `512/1024`), `rx_int` coalescing, `tx_lock`, `MIPS_CM/CPC/CPS/GIC` pruning audit, `xz` vs `zstd` SquashFS size-vs-boot benchmark, and `SLUB_TINY` A/B.

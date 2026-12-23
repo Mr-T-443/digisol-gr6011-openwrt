@@ -1309,6 +1309,24 @@ static void rtl9603d_pcm_ops_get_counters(void *ctx, u32 *rx_ovr, u32 *tx_udr,
 	spin_unlock_irqrestore(&pcm->dma_lock, flags);
 }
 
+static void rtl9603d_pcm_ops_get_hw_info(void *ctx, u32 *io_mode_en,
+					 u32 *sds_cfg)
+{
+	struct rtl9603d_pcm *pcm = ctx;
+	u32 io_val = 0U, sds_val = 0U;
+
+	if (pcm->has_switch_snap && pcm->switch_regmap) {
+		if (regmap_read(pcm->switch_regmap, RTL9603D_SW_IO_MODE_EN, &io_val))
+			io_val = pcm->io_mode_en_boot;
+		if (regmap_read(pcm->switch_regmap, RTL9603D_SW_SDS_CFG, &sds_val))
+			sds_val = pcm->sds_cfg_boot;
+	}
+	if (io_mode_en)
+		*io_mode_en = io_val;
+	if (sds_cfg)
+		*sds_cfg = sds_val;
+}
+
 static const struct rtl9603d_pcm_ops rtl9603d_pcm_rtkfxs_ops = {
 	.start = rtl9603d_pcm_ops_start,
 	.stop = rtl9603d_pcm_ops_stop,
@@ -1317,6 +1335,7 @@ static const struct rtl9603d_pcm_ops rtl9603d_pcm_rtkfxs_ops = {
 	.set_fmt = rtl9603d_pcm_ops_set_fmt,
 	.loopback_1khz = rtl9603d_pcm_ops_loopback,
 	.get_counters = rtl9603d_pcm_ops_get_counters,
+	.get_hw_info = rtl9603d_pcm_ops_get_hw_info,
 };
 #endif
 
@@ -1568,6 +1587,11 @@ static int rtl9603d_pcm_enable_cmd(struct rtl9603d_pcm *pcm, const char *buf)
 	}
 	if (sysfs_streq(buf, "pcm_on") || sysfs_streq(buf, "pcm_on_lb"))
 		return rtl9603d_pcm_start_dma(pcm);
+	if (sysfs_streq(buf, "pcm_idle")) {
+		/* Stop DMA/IRQs while keeping PCMCR clocked to avoid DXS 0xf1f1 wedge. */
+		rtl9603d_pcm_stop_hw(pcm, false);
+		return 0;
+	}
 	if (sysfs_streq(buf, "pcm_off")) {
 		dev_warn(pcm->dev, "pcm_off clears PCMCR (known v37 0xf1f1 DXS SPI wedge trigger)\n");
 		rtl9603d_pcm_stop_hw(pcm, true);

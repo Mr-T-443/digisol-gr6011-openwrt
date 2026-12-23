@@ -880,6 +880,9 @@ static void rtl9603d_dxs_note_sdd_opmode(struct rtl9603d_dxs *d, u8 opmode,
 	}
 }
 
+static int rtl9603d_dxs_commit_caps(struct rtl9603d_dxs *d,
+				    const u8 *w0_be4, const u8 *w1_be4);
+
 static void rtl9603d_dxs_handle_ev_frame(struct rtl9603d_dxs *d,
 					 const u8 *evb, size_t elen, bool log)
 {
@@ -896,6 +899,8 @@ static void rtl9603d_dxs_handle_ev_frame(struct rtl9603d_dxs *d,
 	    evb[2] == DXS_EV_CLS_CAP0_RESP) {
 		memcpy(d->async_cap0, evb, 12U);
 		d->has_async_cap0 = true;
+		(void)rtl9603d_dxs_commit_caps(d, evb + DXS_MBX_HDR_LEN,
+						evb + DXS_MBX_HDR_LEN + 4U);
 	}
 	if (ev == DXS_EV_SDD && elen >= 8U &&
 	    (code & 0x1fU) == DXS_SDD_CODE_OPMODE)
@@ -3004,6 +3009,14 @@ static void rtl9603d_dxs_debugfs_init(struct rtl9603d_dxs *d)
 
 
 #if IS_ENABLED(CONFIG_REALTEK_RTL9603D_RTKFXS)
+static void rtl9603d_dxs_sync_async_caps(struct rtl9603d_dxs *d)
+{
+	if (!d->has_async_cap0 || d->caps.prod_id != 0U || d->caps.hw_rev != 0U)
+		return;
+	(void)rtl9603d_dxs_commit_caps(d, d->async_cap0 + DXS_MBX_HDR_LEN,
+					d->async_cap0 + DXS_MBX_HDR_LEN + 4U);
+}
+
 static int rtl9603d_dxs_glue_identify(void *ctx, struct dxs_chip_id *out)
 {
 	struct rtl9603d_dxs *d = ctx;
@@ -3012,6 +3025,7 @@ static int rtl9603d_dxs_glue_identify(void *ctx, struct dxs_chip_id *out)
 	if (!d || !out)
 		return -EINVAL;
 	mutex_lock(&d->lock);
+	rtl9603d_dxs_sync_async_caps(d);
 	if (d->caps.fw_ver != 0U || d->fw_ver != 0U) {
 		out->prod_id = d->caps.prod_id;
 		out->hw_rev = d->caps.hw_rev;

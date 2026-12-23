@@ -61,6 +61,9 @@ start() {
 		echo 2 > "/proc/irq/${irq}/smp_affinity" 2>/dev/null && \
 			logger -t gr6011-tune "pinned eth0 IRQ ${irq} to CPU1"
 	fi
+	if [ -w /sys/class/net/eth0/queues/rx-0/rps_cpus ]; then
+		echo 0 > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null || true
+	fi
 
 	# Read UCI settings if present.
 	if [ -f /etc/config/gr6011 ]; then

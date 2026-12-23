@@ -587,6 +587,9 @@ static int rtkfxs_ioc_get_status(struct rtkfxs_dev *fxs, void __user *uarg)
 	st.fw_ver = fxs->chip_id.fw_ver;
 	spin_unlock_irqrestore(&fxs->fsm_lock, flags);
 
+	if (fxs->pcm_ops && fxs->pcm_ops->get_hw_info)
+		fxs->pcm_ops->get_hw_info(fxs->pcm_ctx, &st.io_mode_en,
+					  &st.sds_cfg);
 	st.rx_overruns = rx_ovr;
 	st.tx_underruns = tx_udr;
 	st.dma_errors = dma_err;

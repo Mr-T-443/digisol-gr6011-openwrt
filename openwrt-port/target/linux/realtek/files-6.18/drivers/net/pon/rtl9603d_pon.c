@@ -2091,7 +2091,7 @@ static ssize_t rtl9603d_laser_write(struct file *file, const char __user *ubuf,
 		p->laser_tx_held = false;
 		sds_keep_laser_off(p);
 		dev_info(p->dev, "optical laser OFF\n");
-	} else if (sysfs_streq(buf, "enable")) {
+	} else if (sysfs_streq(buf, "enable") || sysfs_streq(buf, "1")) {
 		p->laser_auth = true;
 		p->laser_tx_held = false;
 		sds_enable_laser(p);

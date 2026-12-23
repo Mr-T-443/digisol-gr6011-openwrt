@@ -155,6 +155,11 @@ jobs:
             openwrt/luci-app-onu-src/root openwrt/luci-app-onu-src/htdocs openwrt/package/luci-app-onu/
 
           git -C openwrt apply ../openwrt-port/phase1.patch
+          if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+            if [ -f openwrt-port/config/gr6011-kernel-slim.frag ]; then
+              cat openwrt-port/config/gr6011-kernel-slim.frag >> openwrt/target/linux/realtek/rtl960x/config-6.18
+            fi
+          fi
           if [ "${{ matrix.edition }}" = "pon-only" ]; then
             sed -i \
               -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \

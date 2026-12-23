@@ -17,6 +17,8 @@ uci -q batch <<-EOF_NET
 	set network.pon.device='pon0'
 	set network.pon.proto='none'
 	set network.pon.auto='1'
+	set network.@device[0].stp='0'
+	set network.@globals[0].packet_steering='0'
 	commit network
 EOF_NET
 
@@ -55,5 +57,14 @@ fi
 [ -x /etc/init.d/gr6011-bosa ] && /etc/init.d/gr6011-bosa enable
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune enable
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable
+
+# Disable unrelated/unused services on DG-GR6011 (single-port br-lan, no PoE/fan/UBI).
+for svc in i2c_poe hwmon_fancontrol ubihealthd ustpd packet_steering; do
+	[ -x "/etc/init.d/${svc}" ] && /etc/init.d/"${svc}" disable 2>/dev/null || true
+done
+# Disable SFP onud daemon when native rtl9603d-pon telemetry is present and backend != sfp.
+if [ -d /sys/kernel/debug/rtl9603d-pon ] && [ "$(uci -q get onu.main.backend)" != "sfp" ]; then
+	[ -x /etc/init.d/onud ] && /etc/init.d/onud disable 2>/dev/null || true
+fi
 
 exit 0
