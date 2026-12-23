@@ -45,4 +45,5 @@ fi
 echo "=== CHAR DEV & BARESIP STATUS ==="
 ls -l /dev/rtkfxs0 2>/dev/null || echo "/dev/rtkfxs0: absent"
 pidof baresip >/dev/null 2>&1 && echo "baresip: running (pid $(pidof baresip))" || echo "baresip: stopped"
+[ -r /etc/config/gr6011 ] && ls -l /etc/config/gr6011 /etc/baresip/accounts 2>/dev/null || true
 free -m 2>/dev/null | head -n 3 || true

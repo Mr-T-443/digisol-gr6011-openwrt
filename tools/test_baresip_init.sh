@@ -120,7 +120,11 @@ refuse
 device=/dev/null
 check >>"$log" 2>&1
 start_service
-printf 'open\ncommand /usr/bin/baresip -f %s\nrespawn 3600 5 5\nclose\n' "$out" >"$tmp/want"
+if [ -x /usr/bin/taskset ]; then
+	printf 'open\ncommand /usr/bin/taskset 1 /usr/bin/baresip -f %s\nrespawn 3600 5 5\nclose\n' "$out" >"$tmp/want"
+else
+	printf 'open\ncommand /usr/bin/baresip -f %s\nrespawn 3600 5 5\nclose\n' "$out" >"$tmp/want"
+fi
 cmp "$tmp/want" "$tmp/procd"
 rm "$out/accounts"
 refuse

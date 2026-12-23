@@ -183,3 +183,20 @@ gr6011-fxs-check
   - `/overlay` (`mtdblock7`): `8.3M (7.9M free)` -> **`9.0M (8.5M free)`**; `dmesg_bytes=12408` (`LOG_BUF_SHIFT=16`); `thermal_zone0=40000` (`40.0 °C`); `/dev/mem` absent; `rtl9607c_sw_commit` disabled; `gr6011-bosa` initialized `GN25L95` cleanly via direct path.
 - **Warm reboot persistence:** `mount_root` switched to JFFS2 at `25.47s`, `lan1` `1Gbps/Full` at `35.88s`, `pon0` `1Gbps/Full` at `36.33s`, `optical laser ENABLED` at `36.77s`, **`eth0` IRQ `26` auto-pinned `2/2` (`CPU1`)**, `ERR: 0`, `/lib/firmware/dxs/` preserved, `oamd state up` (`registered 1`, `ctc_version 0x30`, `deregistered 0`, `driver_errors 0`).
 - **FXS & `1G` link checks:** `datapath up (RX ring 256, TX ring 512)`; `dxs_loop 0` kept `PCM_CH=86 00 01 04 80 00 00 00`; `1khz_nb_lin` **`pass=1` (`997/1000`, `byteswap_rec=0`)**; `rtkfxs_selftest --loopback` **`PASS` (`998/1000`)**; `pcm_idle` freed `pcm0` IRQ (`0` entries, `echo_test` OK, `bus_wedged=0`); `1G` `ping -c 20` **`0%` loss (`0.345 / 0.510 / 1.510 ms`)**; `16 MiB` HTTP TX burst (`uhttpd` single-thread userspace copy) **`~242 Mbps` (`30.2–30.3 MB/s`)** with **`0` `eth0` drops/errors**, `0` OAM deregs, `ERR: 0`. *(Full `1 Gbps` `iperf3` ring A/B `256/512` vs `512/1024` vs `1024/2048` still pending a gigabit `iperf3` peer.)*
+
+---
+
+## 7. Phase 4 UX & Hardening (`feat/phase4-ux-hardening`, 2026-12-23)
+
+- **`SEC-02`:** `/etc/config/gr6011` set to `0600` (`root:root`) in `99-gr6011` (verified `oamd` + `luci.onu` stay healthy); `/etc/baresip/accounts` enforced `0600` in `baresip-rtkfxs.init` and `gr6011-voip-setup`.
+- **`CPU-01` / `CPU-02`:** `baresip-rtkfxs.init` wraps `baresip` with `/usr/bin/taskset 1` (pins SIP/audio loop to `CPU0` alongside `pcm0` GISR IRQ `17`, away from `CPU1` `eth0` IRQ `26`). BusyBox on GR6011 omits `chrt`, so `SCHED_FIFO` stays optional.
+- **LED UX:** Verified `green:wan` (`gpio1-7`) supports `netdev` trigger; `99-gr6011` now binds `system.led_internet` to `pon0` (`link tx rx`). Candidate front-panel `pon`/`los`/`phone` LEDs (`gpio0-10` `pled4`, `gpio0-21` `pled14`) stay unmapped until visually confirmed on hardware.
+- **`SEC-03` (opt-in after installing owner SSH key — do NOT bake into public images):**
+  ```sh
+  # Paste your public key into /etc/dropbear/authorized_keys (chmod 600), then:
+  uci set dropbear.main.PasswordAuth='off'
+  uci set dropbear.main.RootPasswordAuth='off'
+  uci commit dropbear
+  /etc/init.d/dropbear restart
+  ```
+- **Remaining optional items:** `libopenssl3` removal check in `libre` (if upstream allows), `1 Gbps` `iperf3` ring A/B (`256/512` vs `512/1024` vs `1024/2048`), `PWR-01` idle wattage measurement, visual `pon`/`los`/`phone` LED check, `btn,reset` (`gpio1-5`) press test, and GPON `O1 -> O5` OMCI.

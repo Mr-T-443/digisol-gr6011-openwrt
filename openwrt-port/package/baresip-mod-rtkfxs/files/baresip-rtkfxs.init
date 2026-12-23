@@ -39,7 +39,11 @@ start_service() {
 	chmod 600 "$config_dir/accounts" 2>/dev/null || true
 
 	procd_open_instance
-	procd_set_param command /usr/bin/baresip -f "$config_dir"
+	if [ -x /usr/bin/taskset ]; then
+		procd_set_param command /usr/bin/taskset 1 /usr/bin/baresip -f "$config_dir"
+	else
+		procd_set_param command /usr/bin/baresip -f "$config_dir"
+	fi
 	procd_set_param respawn 3600 5 5
 	procd_close_instance
 }
