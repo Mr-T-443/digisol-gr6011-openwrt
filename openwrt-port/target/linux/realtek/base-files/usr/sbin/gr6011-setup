@@ -223,6 +223,8 @@ EOF
 [ -n "$wan_mac" ] && uci -q set "network.pon0_${wan_vid}.macaddr=${wan_mac}"
 
 if [ -n "$pppoe_user" ]; then
+	# Remove static wan6 if present so PPPoE ipv6='auto' owns dynamic wan_6 without duplicate DHCPv6 solicits.
+	uci -q delete network.wan6 || true
 	uci -q batch <<EOF
 set network.wan=interface
 set network.wan.device='pon0.${wan_vid}'
@@ -233,13 +235,32 @@ set network.wan.ipv6='auto'
 set network.wan.peerdns='1'
 set network.wan.defaultroute='1'
 set network.wan.auto='1'
+set network.lan.ip6assign='60'
 EOF
+	if [ -x /usr/sbin/odhcpd ]; then
+		[ -f /etc/config/dhcp ] || touch /etc/config/dhcp
+		uci -q batch <<-EOF_DHCP6
+			set dhcp.lan=dhcp
+			set dhcp.lan.interface='lan'
+			set dhcp.lan.ra='server'
+			set dhcp.lan.dhcpv6='server'
+			set dhcp.lan.ra_slaac='1'
+			delete dhcp.lan.ra_flags
+			add_list dhcp.lan.ra_flags='managed-config'
+			add_list dhcp.lan.ra_flags='other-config'
+			set dhcp.wan=dhcp
+			set dhcp.wan.interface='wan'
+			set dhcp.wan.ignore='1'
+		EOF_DHCP6
+		[ -x /usr/sbin/dnsmasq ] && uci -q set dhcp.@dnsmasq[0].filter_aaaa='0' || true
+		uci -q commit dhcp
+	fi
 	if [ -x /sbin/fw4 ] || [ -x /usr/sbin/fw4 ]; then
 		[ -f /etc/config/firewall ] || touch /etc/config/firewall
 		uci -q batch <<-EOF_FW
 			set firewall.@defaults[0]=defaults
 			set firewall.@defaults[0].syn_flood='1'
-			set firewall.@defaults[0].input='ACCEPT'
+			set firewall.@defaults[0].input='REJECT'
 			set firewall.@defaults[0].output='ACCEPT'
 			set firewall.@defaults[0].forward='REJECT'
 			set firewall.lan=zone
@@ -337,6 +358,7 @@ unset pppoe_pass voip_pass
 
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune start
 [ -x /etc/init.d/network ] && /etc/init.d/network reload
+[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd enable && /etc/init.d/odhcpd restart
 [ -x /etc/init.d/firewall ] && [ -n "$pppoe_user" ] && /etc/init.d/firewall enable && /etc/init.d/firewall reload
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable && /etc/init.d/oamd restart
 echo "Setup applied. Run 'pon-track' to monitor EPON optical/OAM metrics." >&2

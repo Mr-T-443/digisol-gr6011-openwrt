@@ -17,23 +17,43 @@ uci -q batch <<-EOF_NET
 	set network.pon.device='pon0'
 	set network.pon.proto='none'
 	set network.pon.auto='1'
+	set network.lan.ip6assign='60'
 	set network.@device[0].stp='0'
 	set network.@globals[0].packet_steering='0'
 	commit network
 EOF_NET
 
-# Ensure LAN DHCP works out of the box when dnsmasq is installed.
-if [ -x /usr/sbin/dnsmasq ]; then
+# Ensure LAN IPv4 DHCP (when dnsmasq is installed) and IPv6 RA/SLAAC/DHCPv6-PD
+# (when odhcpd is installed) work out of the box for both public PD and ULA clients.
+if [ -x /usr/sbin/dnsmasq ] || [ -x /usr/sbin/odhcpd ]; then
 	[ -f /etc/config/dhcp ] || touch /etc/config/dhcp
 	uci -q batch <<-EOF_DHCP
 		set dhcp.lan=dhcp
 		set dhcp.lan.interface='lan'
-		set dhcp.lan.start='100'
-		set dhcp.lan.limit='150'
-		set dhcp.lan.leasetime='12h'
-		set dhcp.lan.dhcpv4='server'
-		commit dhcp
+		set dhcp.wan=dhcp
+		set dhcp.wan.interface='wan'
+		set dhcp.wan.ignore='1'
 	EOF_DHCP
+	if [ -x /usr/sbin/dnsmasq ]; then
+		uci -q batch <<-EOF_DHCP4
+			set dhcp.lan.start='100'
+			set dhcp.lan.limit='150'
+			set dhcp.lan.leasetime='12h'
+			set dhcp.lan.dhcpv4='server'
+			set dhcp.@dnsmasq[0].filter_aaaa='0'
+		EOF_DHCP4
+	fi
+	if [ -x /usr/sbin/odhcpd ]; then
+		uci -q batch <<-EOF_DHCP6
+			set dhcp.lan.ra='server'
+			set dhcp.lan.dhcpv6='server'
+			set dhcp.lan.ra_slaac='1'
+			delete dhcp.lan.ra_flags
+			add_list dhcp.lan.ra_flags='managed-config'
+			add_list dhcp.lan.ra_flags='other-config'
+		EOF_DHCP6
+	fi
+	uci -q commit dhcp
 fi
 
 # Create /etc/config/gr6011 defaulting to EPON mode and ELAN_MAC_ADDR.
@@ -61,6 +81,9 @@ if [ ! -f /etc/config/gr6011 ]; then
 	EOF_GR
 fi
 [ -f /etc/config/gr6011 ] && chmod 600 /etc/config/gr6011
+for bf in /etc/baresip/config /etc/baresip/accounts; do
+	[ -f "$bf" ] && chmod 600 "$bf"
+done
 
 # Drive the verified front-panel Internet/WAN LED (gpio1-7, green:wan) from pon0 link+activity.
 if [ -d /sys/class/leds/green:wan ]; then
@@ -79,6 +102,7 @@ fi
 [ -x /etc/init.d/gr6011-bosa ] && /etc/init.d/gr6011-bosa enable
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune enable
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable
+[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd enable
 
 # Disable unrelated/unused services on DG-GR6011 (single-port br-lan, no PoE/fan/UBI).
 for svc in i2c_poe hwmon_fancontrol ubihealthd rtl9607c_sw_commit baresip ustpd packet_steering; do
