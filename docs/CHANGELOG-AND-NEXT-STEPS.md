@@ -1,7 +1,7 @@
 # DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v42`), Recovery & Next Steps
 
-> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v42` (`5fce301`, GH Actions `51314758695`, `5m28s` build, latest live-tested Phase 3 build on `feat/phase3-fxs-pcm`).
-> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl=OK` in `57 ms` & `w20`/`w06` recovery verified (`v34`); 6-TLV `IBB12` `safe` upload & async `CAP0` verified (`v36`–`v37`); LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity!) & `bbd_cal standby` in `190 ms` (`v40`); `/dev/rtkfxs0` `loopback=PASS (998/1000)`, `400 Hz` dial tone & real phone `hook_events: 0->2->15` (`v41`); `v42` `5m28s` CI, `--status` sync (`0/0/0`), `2500 ms` ring burst & phone `LINE IN USE`; SIP call + `laser=1` coexistence next, then optimization.**
+> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `r20 full-fxs` (`15eb3a4`, `6.2M`, GH Actions `51322530087`) & `pon-only` (`6.2M`, GH Actions `51322537116`, `17m15s` first LuCI build) on `feat/phase3-fxs-pcm`.
+> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM/DXS/loopback (`998/1000`)/`400 Hz` tone/hook/`2500 ms` ring verified (`v30`–`v42`); Round 20 `full-fxs` & `pon-only` (`6.2M`) built green & live LuCI verified (`17.2 MiB` free RAM, `gn25l95` DDM + `pon0 up` + FXS card `0/0/0`); Round 21 `luci-app-onu` native UI overhaul active -> `laser=1` coexistence -> `master` merge -> optimization.**
 
 ---
 
@@ -48,6 +48,8 @@
 | **v40** | `5ef60c6` / GH `51297292119` | `fw_commit` `reg24`-before-`reg20`, skip PRAM on ROM `mode=2`, `glue_fw_step` `v39` path, `PCM_LOOP`-before-`CH` + `<cb>` arg, `rtkfxs_selftest --rx-probe`. Built in **`12m56s`** (vs `26m58s`). | **LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity)!** `fw_dl` skipped cleanly (`POST_FW_ALIVE=OK`), `bbd_cal standby` `190 ms` (`cal_done=1`, `dcdc_ok=1`). `ACTIVE`, `PCM_IF=c701`, `PCM_CH=80` (`tx=0, rx=0`), `LOOP=0`: `swap_1khz_pm=998/1000`, `swap_peak=5120`, `raw_peak=250`, `byteswap_rec=1` (`0012 0011 0006 00f6 00ec 00ee 00f9 0009`); `s=0001` `swap_peak=17664`, `rx=01` `0x0000`. Cosmetic `mbx_cap0=0x7b` regression noted. |
 | **v41** | `c5d48f1` | Default `rx_byteswap=1`, `c701`/`cb=80`/`LOOP=0` voice path, C-only `i2c-tools` (zero Python 3/BlueZ/GLib2/OpenSSL), cache slimmed `4.80 GB -> 1.80 GB` (`tc-v3`/`dl-v2`/`feeds`/`ccache`, cold rebuild `44m28s`) | **`rtkfxs_selftest --loopback` `PASS` (`998/1000`, `raw_peak=5120`, `byteswap_rec=0`)!** `1khz_nb_lin` `1200 1100 0600 f600 ec00 ee00 f900 0900`; `--rx-probe` `8` frames `raw_peak=5120`. Real 2012 analog phone (`laser=0`, `STANDBY`, `dcdc_ok=1`): **`hook_events: 0->2->15`** (`reg10=0x0801`, `last_sdd=0x11`), **`--tone dial` `400 Hz` `DONE`** (`200 frames, 2000 ms`). |
 | **v42** | `5fce301` / GH `51314758695` | `cap0`/`fw_ver` preserved, hook/DTMF/`SDD 0x11` logs, `<= 2500 ms` capped `25 Hz` ring burst + trip, active-session counter deltas & passive `GET_STATUS` sync. Built in **`5m28s`** (5× faster than `26m58s`). | `--status`: `IDLE (3) fw_loaded=1 STANDBY (1) on-hook NONE (0) fw_ver=0x02010300`, **`rx_overruns=0 tx_underruns=0 dma_errors=0`**. Logs: `DXS hook FLASH`, `ON_HOOK`, `SDD 0x11`. **`ring_test` (`2500 ms`)** auto-stopped to `STANDBY`; 2012 phone showed **`LINE IN USE`** (loaded loopback `829/1000` vs `998/1000` unloaded). |
+| **r20** | `15eb3a4` / GH `51322530087`, `51322537116` | Lean `full-fxs` & `pon-only` release editions (`luci-light` + dual-mode `luci-app-onu`, weekly Monday CI) | **Both `6.2M` builds green on first attempt** (`pon-only`: `17m15s` first LuCI build). Live `full-fxs`: **`50.8 MiB` total / `17.2 MiB` free** + `11.1 MiB` buff/cache (`uhttpd`+`rpcd`+`luci-light`+`luci-app-onu`+FXS). `ubus call luci.onu status`: `"backend": "native", "online": true`, `gn25l95` DDM (`28.1 °C`, `3.245 V`, `rx=5 uW`), `pon0 up`, FXS (`BBD_CAL=PASS`, `IDLE`, `STANDBY`, `on-hook`, `fw_ver=0x02010300`, `0/0/0`). |
+| **r21** | *(in progress)* | `luci-app-onu` native UI overhaul: hide SFP Cages in native mode, match SFP dark KPI/table layout, fix greedy FXS regex | Tracked pending merge -> final `laser=1` coexistence test -> `master` merge -> optimization pass. |
 
 ---
 
@@ -75,9 +77,9 @@
 - Native EPON + `oamd` CTC `0x30` + `PBO_US` scheduler + isolated `pon0` + VLAN PPPoE (`101 Mbps`, `2.5 h` soak `0` deregs / `0` FEC / `ERR: 0`, `22.9 MiB` free RAM).
 
 ### Active / Remaining
-1. **Phase 3 (`v28`–`v42`, FXS / `DUSLIC XS`):**
-   - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v41` silicon results (**`/dev/rtkfxs0` `loopback=PASS 998/1000`**, **real phone `hook_events: 0->2->15`**, **`--tone dial 400 Hz DONE`**).
-   - Next: live VoIP SIP call test + `laser=1` Phase 2+3 coexistence check -> weekly `full-fxs`/`pon-only` releases ([`RELEASES.md`](RELEASES.md)) -> optimization pass.
+1. **Phase 3 (`v28`–`v42` + Round 20, FXS / `DUSLIC XS` & LuCI):**
+   - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v42` silicon results (**`/dev/rtkfxs0` `loopback=PASS 998/1000`**, **real phone `hook_events: 0->2->15`**, **`--tone dial 400 Hz DONE`**, **`2500 ms` ring burst**) and Round 20 `full-fxs`/`pon-only` (`6.2M`) live LuCI results (`17.2 MiB` free RAM, `gn25l95` DDM, `pon0 up`, FXS `0/0/0`).
+   - Next: **Round 21 `luci-app-onu` native UI overhaul** (hide SFP Cages in native mode, match SFP dark KPI/table layout, fix greedy FXS regex) -> **final `laser=1` coexistence test** -> **`master` merge** -> **optimization pass** ([`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md)). See [`RELEASES.md`](RELEASES.md).
 2. **Release hardening & UX:**
    - Test `sysupgrade -n` end-to-end with SHA-256 readback.
    - Map remaining front-panel LEDs (`pon`, `los`, `phone`) and verify `btn,reset` (`gpio1-5`).

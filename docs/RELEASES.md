@@ -8,6 +8,8 @@ Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editi
 
 ## Edition 1 — Full (`gr6011-full-fxs.config`)
 - **Artifact:** `openwrt-realtek-rtl960x-digisol_dg-gr6011-full-fxs-squashfs-sysupgrade.bin`
+- **Verified Build (Round 20, `15eb3a4`, GH Actions `51322530087`):** **`6.2M`** (built green on first attempt).
+- **Live Boot Footprint:** `50.8 MiB` total RAM, **`17.2 MiB` free** + `11.1 MiB` buff/cache with `uhttpd`, `rpcd`, `luci-light`, `luci-app-onu`, and FXS all running.
 - **Included:** Native EPON (`oamd`), FXS kernel glue (`/dev/rtkfxs0`, `CONFIG_REALTEK_RTL9603D_RTKFXS=y`), `rtkfxs-selftest`, C-only `i2c-tools`, `iperf3`, `ppp-mod-pppoe`, and lean LuCI (`luci-light` + `luci-app-onu` with optional read-only FXS summary card).
 - **Optional SIP / VoIP (`baresip` + `baresip-mod-rtkfxs`):** Left commented out by default to keep the base image lean. Uncomment these lines in your local config to bundle FXS SIP calling (or VoIP-only usage, estimated `~1.5–2.5 MiB` RSS):
   ```kconfig
@@ -22,6 +24,7 @@ Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editi
 
 ## Edition 2 — PON-Only (`gr6011-pon-only.config`)
 - **Artifact:** `openwrt-realtek-rtl960x-digisol_dg-gr6011-pon-only-squashfs-sysupgrade.bin`
+- **Verified Build (Round 20, `15eb3a4`, GH Actions `51322537116`):** **`6.2M`** (`17m15s` first LuCI build, built green on first attempt).
 - **Included:** Native EPON (`oamd`), C-only `i2c-tools`, `iperf3`, `ppp-mod-pppoe`, and lean LuCI (`luci-light` + `luci-app-onu`).
 - **Excluded:** All FXS kernel drivers (`CONFIG_REALTEK_RTL9603D_{PCM,DXS,RTKFXS}` unset at build time) and `rtkfxs-selftest`.
 - **VoIP on PON-Only:** Connect an external SIP client (such as Zoiper or Linphone) on your LAN or downstream router instead of using the onboard RJ11 FXS port.
@@ -36,5 +39,12 @@ Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editi
 
 ---
 
-## Roadmap Note
-The profiling and optimization pass tracked in [`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md) begins strictly **after** both stable editions, live VoIP SIP calling, and the `laser=1` Phase 2 + Phase 3 coexistence test pass.
+## Live `luci-app-onu` Verification (Round 20 `full-fxs`)
+`ubus call luci.onu status` returned `"backend": "native", "online": true` with:
+- **`gn25l95` DDM:** `28.1 °C`, `3.245 V`, `rx=5 uW`.
+- **PON link:** `pon0 up`.
+- **FXS card:** `BBD_CAL=PASS`, `IDLE`, `STANDBY`, `on-hook`, `fw_ver=0x02010300`, `0/0/0` errors (`rx_overruns`/`tx_underruns`/`dma_errors`).
+
+## Round 21 & Roadmap Note
+- **Round 21 (`luci-app-onu` native UI overhaul):** hide SFP Cages in native mode, match the SFP dark KPI/table layout, and fix the greedy FXS regex.
+- **Next gates:** final `laser=1` Phase 2 + Phase 3 coexistence test -> `master` merge -> profiling and optimization pass tracked in [`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md).
