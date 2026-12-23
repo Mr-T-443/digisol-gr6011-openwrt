@@ -45,6 +45,8 @@ Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editi
 - **PON link:** `pon0 up`.
 - **FXS card:** `BBD_CAL=PASS`, `IDLE`, `STANDBY`, `on-hook`, `fw_ver=0x02010300`, `0/0/0` errors (`rx_overruns`/`tx_underruns`/`dma_errors`).
 
-## Round 21 & Roadmap Note
-- **Round 21 (`luci-app-onu` native UI overhaul):** hide SFP Cages in native mode, match the SFP dark KPI/table layout, and fix the greedy FXS regex.
-- **Next gates:** final `laser=1` Phase 2 + Phase 3 coexistence test -> `master` merge -> profiling and optimization pass tracked in [`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md).
+## Round 21 Status (Baseline Complete)
+- **`luci-app-onu` `5496a79` UI overhaul verified live** (`full-fxs` `51329324418`, `6.2M`, SHA `047e2855...`; `pon-only` `51337157706`, `6.2M`, SHA `951bd984...`).
+- **`laser=1` Phase 2 + Phase 3 coexistence PASS** (2026-12-23): EPON `state up`, VLAN `202` PPPoE IPv4+IPv6 DHCPv6 PD, VLAN `1831` VoIP DHCP lease, FXS `IDLE/STANDBY/on-hook/0/0/0` under 4-stream HTTP load.
+- **Branch policy:** Stay on OpenWrt snapshot (`b4e9ce1`, `Linux 6.18.68`) until an OpenWrt stable release includes `realtek/rtl960x`.
+- **Next:** Optimization Pass 1 tracked in [`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md) (including stripping legacy `firewall3` / `25` netfilter modules dragged in by `luci-app-firewall`, disabling unused init scripts, idle `pcm0` IRQ gating, `config-6.18` pruning, and GMAC ring sizing).
