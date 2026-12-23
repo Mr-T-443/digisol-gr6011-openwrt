@@ -963,7 +963,18 @@ static int rtl9603d_dxs_read_caps(struct rtl9603d_dxs *d, u64 limit_ns)
 						c0 + DXS_MBX_HDR_LEN + 4U);
 	if (c0_len < 8U)
 		return -EIO;
-	return rtl9603d_dxs_commit_caps(d, c0 + DXS_MBX_HDR_LEN, zero4);
+	/* 8 B DEV_CAP_RD (0x8600e704 -> e.g. 0x7b) is not CAP0/CAP1; preserve valid CAP0. */
+	if (d->has_async_cap0) {
+		memcpy(c0, d->async_cap0, 12U);
+		return rtl9603d_dxs_commit_caps(d, c0 + DXS_MBX_HDR_LEN,
+						c0 + DXS_MBX_HDR_LEN + 4U);
+	}
+	if (d->telem.mbx_cap0 != 0U && d->telem.mbx_cap0 != 0x7bU)
+		return 0;
+	(void)zero4;
+	dev_info(d->dev, "DXS DEV_CAP=0x%08x (no async CAP0 yet; keeping cap0/cap1 untouched)\n",
+		 (u32)dxs_be32(c0 + DXS_MBX_HDR_LEN));
+	return 0;
 }
 
 static void rtl9603d_dxs_drain_events(struct rtl9603d_dxs *d, bool log)
@@ -2132,6 +2143,28 @@ static int rtl9603d_dxs_run_dxs_loop(struct rtl9603d_dxs *d, bool enable,
 	return 0;
 }
 
+static int rtl9603d_dxs_ensure_voice_pcm(struct rtl9603d_dxs *d)
+{
+	u8 loop_off[8];
+	int ret;
+
+	if (!d->pcm_configured) {
+		ret = rtl9603d_dxs_run_pcm_cfg(d, 2048U, 3U,
+					       DXS_PCM_IF_TX_OFF_STOCK,
+					       DXS_PCM_IF_RX_OFF_STOCK);
+		if (ret)
+			return ret;
+	}
+	if (!d->dxs_loop_en &&
+	    dxs_build_pcm_loop_frame(0U, 0U, false, loop_off) == DXS_OK) {
+		ret = rtl9603d_dxs_send_mbx(d, loop_off, sizeof(loop_off),
+					    RTL9603D_DXS_MBX_PROBE_NS);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static int rtl9603d_dxs_run_lf_state(struct rtl9603d_dxs *d,
 				     enum dxs_linefeed lf)
 {
@@ -2147,6 +2180,11 @@ static int rtl9603d_dxs_run_lf_state(struct rtl9603d_dxs *d,
 		return -EPERM;
 	if (dxs_build_lf_frame(0U, lf, false, frame) != DXS_OK)
 		return -EPERM;
+	if (lf == DXS_LF_ACTIVE) {
+		ret = rtl9603d_dxs_ensure_voice_pcm(d);
+		if (ret)
+			return ret;
+	}
 
 	ret = rtl9603d_dxs_send_mbx(d, frame, sizeof(frame),
 				    RTL9603D_DXS_MBX_PROBE_NS);
@@ -2881,7 +2919,8 @@ static int rtl9603d_dxs_glue_fw_step(struct rtl9603d_dxs *d,
 	if (dxs_build_sys_cfg_frame(false, 3U, sys_cfg) == DXS_OK)
 		(void)rtl9603d_dxs_send_mbx(d, sys_cfg, sizeof(sys_cfg),
 					    RTL9603D_DXS_MBX_PROBE_NS);
-	return 0;
+	/* Pre-stage proven v40 PCM voice path: c701 / cb=80 / tx=0, rx=0 / LOOP=0. */
+	return rtl9603d_dxs_ensure_voice_pcm(d);
 }
 
 static int rtl9603d_dxs_glue_load(void *ctx, const u8 *fw, size_t fw_len,

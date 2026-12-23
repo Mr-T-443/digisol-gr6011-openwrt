@@ -44,9 +44,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Free disk space on runner
+      - name: Check runner disk space (prune only if < 25 GB free)
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          FREE_GB=$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')
+          echo "Free disk on /: ${FREE_GB} GB"
+          if [ "${FREE_GB}" -lt 25 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          fi
           nproc
           free -h
           df -h /
@@ -73,10 +77,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: openwrt/dl
-          key: openwrt-dl-${{ env.OPENWRT_COMMIT }}-${{ hashFiles('openwrt-port/config/**') }}
+          key: openwrt-dl-v2-${{ env.OPENWRT_COMMIT }}
           restore-keys: |
-            openwrt-dl-${{ env.OPENWRT_COMMIT }}-
+            openwrt-dl-v2-
             openwrt-dl-
+
+      - name: Cache OpenWrt packages feed
+        uses: actions/cache@v6
+        with:
+          path: openwrt/feeds/packages
+          key: openwrt-feeds-${{ env.OPENWRT_COMMIT }}
+          restore-keys: |
+            openwrt-feeds-
 
       - name: Cache OpenWrt host tools and toolchain
         id: cache-tc
@@ -88,11 +100,10 @@ jobs:
             openwrt/staging_dir/toolchain-*
             openwrt/build_dir/host
             openwrt/build_dir/hostpkg
-            openwrt/build_dir/toolchain-*
-          key: openwrt-tc-v2-${{ env.OPENWRT_COMMIT }}-${{ hashFiles('openwrt-port/config/**') }}
+          key: openwrt-tc-v3-${{ env.OPENWRT_COMMIT }}
           restore-keys: |
-            openwrt-tc-v2-${{ env.OPENWRT_COMMIT }}-
-            openwrt-tc-${{ env.OPENWRT_COMMIT }}-
+            openwrt-tc-v3-
+            openwrt-tc-
 
       - name: Cache ccache
         uses: actions/cache@v6
@@ -130,13 +141,19 @@ jobs:
             openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
 
           git -C openwrt apply ../openwrt-port/phase1.patch
-          (cd openwrt && ./scripts/feeds update packages && ./scripts/feeds install -p packages iperf3 i2c-tools)
+          if [ ! -f openwrt/feeds/packages/utils/i2c-tools/Makefile ]; then
+            (cd openwrt && ./scripts/feeds update packages)
+          else
+            (cd openwrt && ./scripts/feeds update -i)
+          fi
+          (cd openwrt && ./scripts/feeds install -p packages iperf3 i2c-tools)
+          python3 openwrt-port/package/utils/i2c-tools-min/strip-python.py \
+            openwrt/feeds/packages/utils/i2c-tools/Makefile
           if grep -q '^CONFIG_PACKAGE_baresip' "openwrt-port/config/${CONFIG_FILE}"; then
             (cd openwrt && ./scripts/feeds update telephony && ./scripts/feeds install -p telephony baresip)
           fi
 
           # Preserve cached host tools/toolchain stamps against fresh git checkout mtimes.
-          # Only runs when the pinned OPENWRT_COMMIT cache already built host/toolchain binaries.
           if [ -d openwrt/staging_dir/host/stamp ] && [ -x openwrt/staging_dir/host/bin/ccache ] \
              && ls openwrt/staging_dir/toolchain-*/stamp/.* 1>/dev/null 2>&1; then
             echo "Restored host+toolchain cache detected; aligning pinned tools/toolchain mtimes"
@@ -148,7 +165,7 @@ jobs:
           cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs)=)' openwrt/.config
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_KERNEL_DEBUG_INFO|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs)=)' openwrt/.config || true
 
       - name: Download sources
         run: make -C openwrt download -j"$(nproc)"
@@ -166,7 +183,7 @@ jobs:
           elif command -v ccache >/dev/null 2>&1; then
             CCACHE_DIR="${CCACHE_DIR}" ccache -s || true
           fi
-          du -sh openwrt/dl openwrt/.ccache openwrt/staging_dir/host openwrt/staging_dir/toolchain-* openwrt/build_dir/toolchain-* 2>/dev/null || true
+          du -sh openwrt/dl openwrt/feeds/packages openwrt/.ccache openwrt/staging_dir/host openwrt/staging_dir/toolchain-* 2>/dev/null || true
 
       - name: Summarize build artifacts
         run: |
@@ -183,7 +200,7 @@ jobs:
             echo '```'
             echo ""
             echo "### Cache directory sizes"
-            du -sh openwrt/dl openwrt/.ccache openwrt/staging_dir/host openwrt/staging_dir/toolchain-* openwrt/build_dir/toolchain-* 2>/dev/null || true
+            du -sh openwrt/dl openwrt/feeds/packages openwrt/.ccache openwrt/staging_dir/host openwrt/staging_dir/toolchain-* 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
           ls -lh "${OUT}"
 
@@ -201,11 +218,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for prefix in openwrt-ccache- openwrt-tc-v2- openwrt-dl-; do
+          for prefix in openwrt-ccache- openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds-; do
             gh cache list --repo "${GITHUB_REPOSITORY}" --limit 100 --json id,key,createdAt \
               --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
               | while read -r id; do
                   [ -n "$id" ] && echo "Deleting old cache $id ($prefix)" && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
                 done
           done
+          # Remove legacy superseded cache keys (do not touch openwrt-dl-v2-).
+          gh cache list --repo "${GITHUB_REPOSITORY}" --limit 100 --json id,key \
+            --jq '.[] | select((.key | startswith("openwrt-tc-v2-")) or ((.key | startswith("openwrt-dl-")) and ((.key | startswith("openwrt-dl-v2-")) | not))) | .id' \
+            | while read -r id; do
+                [ -n "$id" ] && echo "Deleting legacy cache $id" && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
+              done
           gh api "repos/${GITHUB_REPOSITORY}/actions/cache/usage" || true
