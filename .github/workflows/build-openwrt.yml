@@ -1,6 +1,14 @@
 name: Build OpenWrt (DG-GR6011)
 
 on:
+  push:
+    branches:
+      - master
+      - feat/phase3-fxs-pcm
+    paths-ignore:
+      - 'docs/**'
+      - 'worker-prompts/**'
+      - '**.md'
   workflow_dispatch:
     inputs:
       config_file:
@@ -9,14 +17,28 @@ on:
         default: 'gr6011-squashfs.config'
         type: string
 
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: build-openwrt-${{ github.ref }}-${{ github.event.inputs.config_file || 'gr6011-squashfs.config' }}
+  cancel-in-progress: true
+
 env:
   OPENWRT_COMMIT: b4e9ce1383970bbc50b59e082eefb453ff5f34e3
-  CONFIG_FILE: ${{ github.event.inputs.config_file || 'gr6011-initramfs.config' }}
+  CONFIG_FILE: ${{ github.event.inputs.config_file || 'gr6011-squashfs.config' }}
+  CCACHE_DIR: ${{ github.workspace }}/openwrt/.ccache
+  CCACHE_MAXSIZE: 5G
+  CCACHE_COMPRESS: '1'
+  CCACHE_COMPRESSLEVEL: '1'
+  CCACHE_SLOPPINESS: time_macros,file_macro
+  CCACHE_NOHASHDIR: 'true'
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -24,7 +46,9 @@ jobs:
 
       - name: Free disk space on runner
         run: |
-          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          nproc
+          free -h
           df -h /
 
       - name: Install OpenWrt build dependencies
@@ -45,19 +69,6 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -n 1 --oneline
 
-      - name: Apply DG-GR6011 Phase-1 port
-        run: |
-          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtl9603d_epon.h openwrt-port/package/oamd/src/rtl9603d_epon.h
-          cp -r openwrt-port/target/linux/realtek/* openwrt/target/linux/realtek/
-          rm -rf openwrt/package/oamd
-          cp -r openwrt-port/package/oamd openwrt/package/oamd
-          git -C openwrt apply ../openwrt-port/phase1.patch
-          (cd openwrt && ./scripts/feeds update packages && ./scripts/feeds install -p packages iperf3 i2c-tools)
-          cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
-          printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
-          make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools)=)' openwrt/.config
-
       - name: Cache OpenWrt downloads
         uses: actions/cache@v6
         with:
@@ -68,6 +79,7 @@ jobs:
             openwrt-dl-
 
       - name: Cache OpenWrt host tools and toolchain
+        id: cache-tc
         uses: actions/cache@v6
         with:
           path: |
@@ -90,19 +102,77 @@ jobs:
           restore-keys: |
             openwrt-ccache-${{ env.OPENWRT_COMMIT }}-
 
+      - name: Apply DG-GR6011 port
+        run: |
+          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtl9603d_epon.h \
+            openwrt-port/package/oamd/src/rtl9603d_epon.h
+          cp -r openwrt-port/target/linux/realtek/* openwrt/target/linux/realtek/
+          rm -rf openwrt/package/oamd
+          cp -r openwrt-port/package/oamd openwrt/package/oamd
+
+          # Stage optional rtkfxs-selftest package
+          rm -rf openwrt/package/utils/rtkfxs-selftest
+          mkdir -p openwrt/package/utils/rtkfxs-selftest/src
+          cp -r openwrt-port/package/utils/rtkfxs-selftest/* openwrt/package/utils/rtkfxs-selftest/
+          cp tools/rtkfxs_selftest.c openwrt/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c
+          cp openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/utils/rtkfxs-selftest/src/rtkfxs.h
+          cmp -s tools/rtkfxs_selftest.c openwrt/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c
+          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/utils/rtkfxs-selftest/src/rtkfxs.h
+
+          # Stage optional baresip-mod-rtkfxs package
+          rm -rf openwrt/package/baresip-mod-rtkfxs
+          cp -r openwrt-port/package/baresip-mod-rtkfxs openwrt/package/baresip-mod-rtkfxs
+          cp openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
+          cmp -s openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h \
+            openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
+
+          git -C openwrt apply ../openwrt-port/phase1.patch
+          (cd openwrt && ./scripts/feeds update packages && ./scripts/feeds install -p packages iperf3 i2c-tools)
+          if grep -q '^CONFIG_PACKAGE_baresip' "openwrt-port/config/${CONFIG_FILE}"; then
+            (cd openwrt && ./scripts/feeds update telephony && ./scripts/feeds install -p telephony baresip)
+          fi
+
+          # Preserve cached host tools/toolchain stamps against fresh git checkout mtimes.
+          # Only runs when the pinned OPENWRT_COMMIT cache already built host/toolchain binaries.
+          if [ -d openwrt/staging_dir/host/stamp ] && [ -x openwrt/staging_dir/host/bin/ccache ] \
+             && ls openwrt/staging_dir/toolchain-*/stamp/.* 1>/dev/null 2>&1; then
+            echo "Restored host+toolchain cache detected; aligning pinned tools/toolchain mtimes"
+            find openwrt/tools openwrt/toolchain -exec touch -h -d '2020-01-01 00:00:00 UTC' {} +
+          else
+            echo "No complete host+toolchain stamp set found; OpenWrt will rebuild missing stages"
+          fi
+
+          cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
+          printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
+          make -C openwrt defconfig
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs)=)' openwrt/.config
+
       - name: Download sources
-        run: make -C openwrt download -j$(nproc)
+        run: make -C openwrt download -j"$(nproc)"
 
       - name: Build firmware
         run: |
           set -o pipefail
-          make -C openwrt -j$(nproc) || make -C openwrt -j1 V=s
+          make -C openwrt -j"$(nproc)" || make -C openwrt -j1 V=s
+
+      - name: Show ccache and cache sizes
+        if: always()
+        run: |
+          if [ -x openwrt/staging_dir/host/bin/ccache ]; then
+            CCACHE_DIR="${CCACHE_DIR}" openwrt/staging_dir/host/bin/ccache -s || true
+          elif command -v ccache >/dev/null 2>&1; then
+            CCACHE_DIR="${CCACHE_DIR}" ccache -s || true
+          fi
+          du -sh openwrt/dl openwrt/.ccache openwrt/staging_dir/host openwrt/staging_dir/toolchain-* openwrt/build_dir/toolchain-* 2>/dev/null || true
 
       - name: Summarize build artifacts
         run: |
           OUT="openwrt/bin/targets/realtek/rtl960x"
           {
-            echo "### Build Artifacts (\`realtek/rtl960x\`, OpenWrt \`${OPENWRT_COMMIT:0:12}\`)"
+            echo "### Build Artifacts (\`realtek/rtl960x\`, OpenWrt \`${OPENWRT_COMMIT:0:12}\`, config \`${CONFIG_FILE}\`, commit \`${GITHUB_SHA:0:7}\`)"
             echo ""
             echo '```'
             ls -lh "${OUT}"
@@ -113,7 +183,7 @@ jobs:
             echo '```'
             echo ""
             echo "### Cache directory sizes"
-            du -sh openwrt/dl openwrt/staging_dir/host openwrt/staging_dir/toolchain-* openwrt/build_dir/toolchain-* 2>/dev/null || true
+            du -sh openwrt/dl openwrt/.ccache openwrt/staging_dir/host openwrt/staging_dir/toolchain-* openwrt/build_dir/toolchain-* 2>/dev/null || true
           } >> "$GITHUB_STEP_SUMMARY"
           ls -lh "${OUT}"
 
@@ -125,3 +195,17 @@ jobs:
             openwrt/bin/targets/realtek/rtl960x/*
           if-no-files-found: error
           retention-days: 30
+
+      - name: Prune superseded caches to stay within 10 GB repo limit
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for prefix in openwrt-ccache- openwrt-tc-v2- openwrt-dl-; do
+            gh cache list --repo "${GITHUB_REPOSITORY}" --limit 100 --json id,key,createdAt \
+              --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
+              | while read -r id; do
+                  [ -n "$id" ] && echo "Deleting old cache $id ($prefix)" && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
+                done
+          done
+          gh api "repos/${GITHUB_REPOSITORY}/actions/cache/usage" || true
