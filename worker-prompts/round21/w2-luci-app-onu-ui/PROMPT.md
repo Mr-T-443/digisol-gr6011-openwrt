@@ -36,6 +36,7 @@
    - Move raw `status` / `epon_status` / `serdes` dumps to the **`EPON & SerDes`** tab (or collapsible `<details>Raw Debugfs Diagnostics</details>`).
 5. **Read-only safety preserved:** Never auto-toggle `laser`, never trigger ringing, never expose `DEVMEM`, keep `sfp` mode 100% untouched.
 6. **Note on `from_gr6011.jpeg` `menu.d`:** Keep menu title clean (`ONU` or `PON / ONU` — not hardcoded `SFP ONU`!).
+7. **FIX LuCI Overview home page widget (`htdocs/luci-static/resources/view/status/include/25_onu.js`):** `/cgi-bin/luci/admin/status/overview` is also messed up in `native` mode! Make `25_onu.js` render a clean styled standard LuCI `cbi-section`/table widget (label | value rows with proper spacing, badges, zero SFP-cage references, parsed single-line FXS summary when present, zero giant `<pre>` walls) matching the rest of LuCI Status Overview!
 
 **Checks:** `make test`, `node --check`, `json.tool`, `cppcheck`, `lizard -C 10 -w`, `test-views.cjs` asserting: (a) native mode has **zero** `SFP Cages` tab, **zero** `SFP ONU` header, clean `fxs.state === "IDLE (3)"`, proper table cells, and (b) SFP mode stays 100% intact! Privacy grep.
 
