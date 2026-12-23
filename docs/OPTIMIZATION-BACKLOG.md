@@ -171,3 +171,15 @@ gr6011-fxs-check
   - `99-gr6011`: disable `rtl9607c_sw_commit` (single-bank SPI-NOR, no `fw_env.config` / dual-boot env slots).
   - `99-gr6011.conf`: `vm.vfs_cache_pressure=120`, `net.core.{r,w}mem_default=131072`, `net.core.{r,w}mem_max=524288` (down from `4 MiB`).
 - **SquashFS compression note:** `include/image.mk` in pinned OpenWrt `b4e9ce1` supports `gzip` and `xz` (not `zstd`); keeping `xz` `256 KiB` block size in Pass 2 for clean apples-to-apples byte comparison against `ecba19d` (`6,058,255 B` `full-fxs`, `5,988,623 B` `pon-only`).
+
+### Pass 2 Live Silicon Results (`13b94aa`, GH `51365688072` / `51365696528`, 2026-12-23)
+- **Image sizes (`-10.0%` vs initial `6,451,471 B` `full-fxs`):**
+  - `full-fxs`: `6,058,255 B` -> **`5,808,399 B` (`-244 KiB`, `-4.1%`)** (`ce19c6e5...`)
+  - `pon-only`: `5,988,623 B` -> **`5,804,303 B` (`-180 KiB`, `-3.1%`)** (`5416cf9e...`, no `rtkfxs-selftest`)
+  - Manifest confirmed: `ubi-utils` removed from `base-files` & `fstools`; zero `firewall`/`firewall4`/`ustp`/`kmod-nf*`/`kmod-ipt*`/`libip*tc`/`libxtables`/`python`.
+- **Kernel & userspace RAM:**
+  - `available`: `49,468K -> 50,364K / 65,536K` (**`+896 KiB`**; `+1,680 KiB` vs baseline); `code 7847K`, `rodata 1744K`, `rwdata 436K`, `bss 150K`, `reserved 14,328K`.
+  - `MemTotal`: `51,628 -> 52,500 kB`; `MemFree`: **`29,748 kB` clean / `29,140–29,212 kB` warm**; `MemAvailable`: **`32,268 kB` clean / `31,244–31,692 kB` warm**; `Slab`: **`7,336–8,068 kB`** (`SUnreclaim 5,468–6,180 kB`).
+  - `/overlay` (`mtdblock7`): `8.3M (7.9M free)` -> **`9.0M (8.5M free)`**; `dmesg_bytes=12408` (`LOG_BUF_SHIFT=16`); `thermal_zone0=40000` (`40.0 °C`); `/dev/mem` absent; `rtl9607c_sw_commit` disabled; `gr6011-bosa` initialized `GN25L95` cleanly via direct path.
+- **Warm reboot persistence:** `mount_root` switched to JFFS2 at `25.47s`, `lan1` `1Gbps/Full` at `35.88s`, `pon0` `1Gbps/Full` at `36.33s`, `optical laser ENABLED` at `36.77s`, **`eth0` IRQ `26` auto-pinned `2/2` (`CPU1`)**, `ERR: 0`, `/lib/firmware/dxs/` preserved, `oamd state up` (`registered 1`, `ctc_version 0x30`, `deregistered 0`, `driver_errors 0`).
+- **FXS & `1G` link checks:** `datapath up (RX ring 256, TX ring 512)`; `dxs_loop 0` kept `PCM_CH=86 00 01 04 80 00 00 00`; `1khz_nb_lin` **`pass=1` (`997/1000`, `byteswap_rec=0`)**; `rtkfxs_selftest --loopback` **`PASS` (`998/1000`)**; `pcm_idle` freed `pcm0` IRQ (`0` entries, `echo_test` OK, `bus_wedged=0`); `1G` `ping -c 20` **`0%` loss (`0.345 / 0.510 / 1.510 ms`)**; `16 MiB` HTTP TX burst (`uhttpd` single-thread userspace copy) **`~242 Mbps` (`30.2–30.3 MB/s`)** with **`0` `eth0` drops/errors**, `0` OAM deregs, `ERR: 0`. *(Full `1 Gbps` `iperf3` ring A/B `256/512` vs `512/1024` vs `1024/2048` still pending a gigabit `iperf3` peer.)*
