@@ -15,7 +15,11 @@
 
 #include "fxs_fsm.h"
 
+#ifdef __KERNEL__
+#include <linux/stddef.h>
+#else
 #include <stddef.h>
+#endif
 
 #define FXS_T(st)		((uint8_t)((st) + 1U))
 #define FXS_Q14_SCALE		16384

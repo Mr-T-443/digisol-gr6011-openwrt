@@ -7,8 +7,12 @@
 #ifndef _RTL9603D_FXS_FSM_H
 #define _RTL9603D_FXS_FSM_H
 
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
 #include <stdbool.h>
 #include <stdint.h>
+#endif
 
 #include "../../include/uapi/linux/rtkfxs.h"
 
