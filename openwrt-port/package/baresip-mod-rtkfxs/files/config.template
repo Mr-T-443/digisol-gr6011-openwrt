@@ -14,6 +14,7 @@ auplay_channels		1
 module_path		/usr/lib/baresip/modules
 module			g711.so
 module			rtkfxs.so
-module			stdio.so
+# Disable stdio.so under procd (no TTY); uncomment only for foreground CLI debugging.
+#module			stdio.so
 module_app		account.so
 module_app		menu.so

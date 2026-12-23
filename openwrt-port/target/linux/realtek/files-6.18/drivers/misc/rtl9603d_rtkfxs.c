@@ -601,6 +601,8 @@ static int rtkfxs_set_lf_standby(struct rtkfxs_dev *fxs)
 	unsigned long flags;
 	enum rtkfxs_state st;
 
+	/* Avoid redundant BBD re-upload/re-cal if DXS is already calibrated. */
+	rtkfxs_sync_dxs_status(fxs);
 	spin_lock_irqsave(&fxs->fsm_lock, flags);
 	st = fxs->fsm.state;
 	if (st == RTKFXS_ST_FAULT)

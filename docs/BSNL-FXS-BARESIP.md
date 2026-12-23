@@ -73,7 +73,7 @@ module			g711.so
 module			rtkfxs.so
 module			account.so
 module			menu.so
-module			stdio.so
+#module			stdio.so   # uncomment only for interactive foreground debugging
 ```
 
 ---
@@ -156,3 +156,11 @@ Plug a standard analog RJ11 telephone handset into the GR6011 FXS port (keep opt
   - On clean exit: returned `/dev/rtkfxs0` to `IDLE (3) / STANDBY (1) / on-hook / NONE (0)`, `0/0/0` DMA errors, `pcm0` IRQ freed (`0`), `oamd state up` (`deregistered 0`, `los 0`, `driver_errors 0`).
   - Minor log note: under non-interactive `</dev/null` stdin, `stdio.so` prints `epoll_ctl: EPOLL_CTL_ADD: fd=0 (Operation not permitted [1])` (benign under `procd`).
 - **FXS loopback + `pcm_idle`:** `1khz_nb_lin` **`pass=1` (`997/1000`, `byteswap_rec=0`)**, `rtkfxs_selftest --loopback` **`PASS` (`997/1000`)**, `pcm_idle` freed `pcm0` IRQ (`0`), `echo_test` OK after idle.
+
+---
+
+## Boot-Time Calibration, Routing & Strict IMS Notes (Phase 6 Fixes)
+- **`S97gr6011-dxs-cal` (`/etc/init.d/gr6011-dxs-cal`):** Runs before `S98baresip-rtkfxs` when `/dev/rtkfxs0` and local `/lib/firmware/dxs/{fw_dxs-2.1.3.bin,IBB12_R600.BIN}` are present (idempotent if `cal_done=1` & `fault_latched=0`).
+- **No redundant BBD re-upload on `baresip` restart:** `rtkfxs_set_lf_standby()` calls `rtkfxs_sync_dxs_status()` before deciding whether to run `rtkfxs_bringup_dxs()`.
+- **Dynamic VoIP VLAN routing (`/etc/hotplug.d/iface/95-gr6011-voip-routes`):** Reads `ifstatus voip` (including netifd `inactive.route` and `inactive["dns-server"]` when `defaultroute='0'` and `peerdns='0'`), routes VoIP DNS servers and optional `gr6011.voip.routes` CIDRs via `pon0.<VLAN>`, and updates `dnsmasq` split-DNS when `gr6011.voip.dns_domain` is set.
+- **Strict IMS / C-DOT SBC formatting:** `gr6011-voip-setup` accepts optional `SIP_AUTH_USER`, `SIP_OUTBOUND`, `SIP_REGINT`, `SIP_LISTEN`, and `SIP_RTP_PORTS`. For registrars that reject `:5060` in `From`/`To`, pass `SIP_REGISTRAR=<host>` and `SIP_OUTBOUND=sip:<host>:5060` (and keep `module stdio.so` commented out under `procd`).

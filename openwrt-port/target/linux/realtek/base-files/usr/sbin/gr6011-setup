@@ -119,9 +119,11 @@ fi
 # 2. PPPoE username & 3. password
 pppoe_user=$(ask "PPPoE username (leave blank for bridge mode)" "")
 pppoe_pass=""
+pppoe_service=""
 if [ -n "$pppoe_user" ]; then
 	pppoe_pass=$(ask_secret "PPPoE password")
 	[ -n "$pppoe_pass" ] || die "PPPoE password cannot be empty when username is set"
+	pppoe_service=$(ask "PPPoE service name (blank for default)" "")
 	[ "$has_ppp" = yes ] || [ "$dry_run" = yes ] || die "pppd not installed on this bare build; leave username blank for bridge mode"
 fi
 
@@ -180,6 +182,7 @@ wan_mac=${wan_mac}
 wan_vid=${wan_vid}
 wan_pri=${wan_pri}
 pppoe_configured=$([ -n "$pppoe_user" ] && echo yes || echo no)
+pppoe_service=${pppoe_service}
 voip_enabled=${voip_en}
 voip_vid=${voip_vid}
 voip_pri=${voip_pri}
@@ -232,6 +235,7 @@ set network.wan.proto='pppoe'
 set network.wan.username='${pppoe_user}'
 set network.wan.password='${pppoe_pass}'
 set network.wan.ipv6='auto'
+set network.wan.keepalive='5 5'
 set network.wan.peerdns='1'
 set network.wan.defaultroute='1'
 set network.wan.auto='1'
@@ -255,34 +259,55 @@ EOF
 		[ -x /usr/sbin/dnsmasq ] && uci -q set dhcp.@dnsmasq[0].filter_aaaa='0' || true
 		uci -q commit dhcp
 	fi
+	[ -n "$pppoe_service" ] && uci -q set "network.wan.service=${pppoe_service}" || true
 	if [ -x /sbin/fw4 ] || [ -x /usr/sbin/fw4 ]; then
 		[ -f /etc/config/firewall ] || touch /etc/config/firewall
+		find_fw_zone() {
+			local want="$1" i=0 n=""
+			while n=$(uci -q get "firewall.@zone[$i].name"); do
+				[ "$n" = "$want" ] && { printf '@zone[%d]' "$i"; return 0; }
+				i=$((i + 1))
+			done
+			return 1
+		}
+		find_fw_fwd() {
+			local ws="$1" wd="$2" i=0 s="" d=""
+			while s=$(uci -q get "firewall.@forwarding[$i].src"); do
+				d=$(uci -q get "firewall.@forwarding[$i].dest")
+				[ "$s" = "$ws" ] && [ "$d" = "$wd" ] && { printf '@forwarding[%d]' "$i"; return 0; }
+				i=$((i + 1))
+			done
+			return 1
+		}
+		lan_sec=$(find_fw_zone lan || echo lan)
+		wan_sec=$(find_fw_zone wan || echo wan)
+		fwd_sec=$(find_fw_fwd lan wan || echo lan_wan)
 		uci -q batch <<-EOF_FW
 			set firewall.@defaults[0]=defaults
 			set firewall.@defaults[0].syn_flood='1'
 			set firewall.@defaults[0].input='REJECT'
 			set firewall.@defaults[0].output='ACCEPT'
 			set firewall.@defaults[0].forward='REJECT'
-			set firewall.lan=zone
-			set firewall.lan.name='lan'
-			delete firewall.lan.network
-			add_list firewall.lan.network='lan'
-			set firewall.lan.input='ACCEPT'
-			set firewall.lan.output='ACCEPT'
-			set firewall.lan.forward='ACCEPT'
-			set firewall.wan=zone
-			set firewall.wan.name='wan'
-			delete firewall.wan.network
-			add_list firewall.wan.network='wan'
-			add_list firewall.wan.network='wan6'
-			set firewall.wan.input='REJECT'
-			set firewall.wan.output='ACCEPT'
-			set firewall.wan.forward='REJECT'
-			set firewall.wan.masq='1'
-			set firewall.wan.mtu_fix='1'
-			set firewall.lan_wan=forwarding
-			set firewall.lan_wan.src='lan'
-			set firewall.lan_wan.dest='wan'
+			set firewall.${lan_sec}=zone
+			set firewall.${lan_sec}.name='lan'
+			delete firewall.${lan_sec}.network
+			add_list firewall.${lan_sec}.network='lan'
+			set firewall.${lan_sec}.input='ACCEPT'
+			set firewall.${lan_sec}.output='ACCEPT'
+			set firewall.${lan_sec}.forward='ACCEPT'
+			set firewall.${wan_sec}=zone
+			set firewall.${wan_sec}.name='wan'
+			delete firewall.${wan_sec}.network
+			add_list firewall.${wan_sec}.network='wan'
+			add_list firewall.${wan_sec}.network='wan6'
+			set firewall.${wan_sec}.input='REJECT'
+			set firewall.${wan_sec}.output='ACCEPT'
+			set firewall.${wan_sec}.forward='DROP'
+			set firewall.${wan_sec}.masq='1'
+			set firewall.${wan_sec}.mtu_fix='1'
+			set firewall.${fwd_sec}=forwarding
+			set firewall.${fwd_sec}.src='lan'
+			set firewall.${fwd_sec}.dest='wan'
 			commit firewall
 		EOF_FW
 	elif [ ! -x /sbin/fw3 ]; then
@@ -321,8 +346,14 @@ set network.voip.proto='dhcp'
 set network.voip.defaultroute='0'
 set network.voip.peerdns='0'
 EOF
+		# Omit :5060 from registrar URI for strict IMS/SBC compatibility; pass explicit outbound proxy.
+		sip_reg="$voip_host"
+		[ "$voip_port" != "5060" ] && sip_reg="${voip_host}:${voip_port}"
 		SIP_USER="$voip_user" SIP_PASSWORD="$voip_pass" \
-			SIP_REGISTRAR="${voip_host}:${voip_port}" "$voip_setup"
+			SIP_REGISTRAR="$sip_reg" \
+			SIP_OUTBOUND="sip:${voip_host}:${voip_port}" \
+			SIP_REGINT="1200" \
+			SIP_RTP_PORTS="10000-10020" "$voip_setup"
 	elif [ -x /usr/bin/baresip ]; then
 		uci -q batch <<EOF
 set network.voip=interface
@@ -331,10 +362,12 @@ set network.voip.proto='dhcp'
 set network.voip.defaultroute='0'
 set network.voip.peerdns='0'
 EOF
+		sip_reg="$voip_host"
+		[ "$voip_port" != "5060" ] && sip_reg="${voip_host}:${voip_port}"
 		mkdir -p /etc/baresip && chmod 700 /etc/baresip
-		printf 'sip_listen 0.0.0.0:5060\nsip_transports udp\ncall_max_calls 1\nmodule_path /usr/lib/baresip/modules\nmodule g711.so\nmodule stdio.so\nmodule_app account.so\nmodule_app menu.so\n' > /etc/baresip/config
-		printf '<sip:%s@%s:%s>;auth_user=%s;auth_pass=%s;regint=3600;audio_codecs=PCMA/8000/1,PCMU/8000/1\n' \
-			"$voip_user" "$voip_host" "$voip_port" "$voip_user" "$voip_pass" > /etc/baresip/accounts
+		printf 'sip_listen 0.0.0.0:5060\nsip_transports udp\ncall_max_calls 1\nrtp_ports 10000-10020\nmodule_path /usr/lib/baresip/modules\nmodule g711.so\n#module stdio.so\nmodule_app account.so\nmodule_app menu.so\n' > /etc/baresip/config
+		printf '<sip:%s@%s>;auth_user=%s;auth_pass=%s;outbound="sip:%s:%s";regint=1200;audio_codecs=PCMA/8000/1,PCMU/8000/1\n' \
+			"$voip_user" "$sip_reg" "$voip_user" "$voip_pass" "$voip_host" "$voip_port" > /etc/baresip/accounts
 		chmod 600 /etc/baresip/config /etc/baresip/accounts
 		echo "Configured SIP-only /etc/baresip/accounts (no onboard FXS driver on ${edition})." >&2
 	else
@@ -352,6 +385,40 @@ EOF
 	fi
 fi
 
+if [ "$voip_en" = "y" ] && [ -x /usr/bin/baresip ]; then
+	uci -q set gr6011.voip=voip
+	uci -q set "gr6011.voip.dns_domain=${voip_host}"
+	uci -q commit gr6011
+	chmod 600 /etc/config/gr6011
+	if [ -x /sbin/fw4 ] || [ -x /usr/sbin/fw4 ]; then
+		[ -f /etc/config/firewall ] || touch /etc/config/firewall
+		uci -q batch <<-EOF_VOIP_FW
+			set firewall.voip=zone
+			set firewall.voip.name='voip'
+			delete firewall.voip.network
+			add_list firewall.voip.network='voip'
+			set firewall.voip.input='REJECT'
+			set firewall.voip.output='ACCEPT'
+			set firewall.voip.forward='REJECT'
+			set firewall.voip.masq='0'
+			set firewall.voip_dhcp=rule
+			set firewall.voip_dhcp.name='Allow-VoIP-DHCP-Renew'
+			set firewall.voip_dhcp.src='voip'
+			set firewall.voip_dhcp.proto='udp'
+			set firewall.voip_dhcp.dest_port='68'
+			set firewall.voip_dhcp.family='ipv4'
+			set firewall.voip_dhcp.target='ACCEPT'
+			set firewall.voip_sip_rtp=rule
+			set firewall.voip_sip_rtp.name='Allow-VoIP-SIP-RTP'
+			set firewall.voip_sip_rtp.src='voip'
+			set firewall.voip_sip_rtp.proto='udp'
+			set firewall.voip_sip_rtp.dest_port='5060 10000-10020'
+			set firewall.voip_sip_rtp.target='ACCEPT'
+			commit firewall
+		EOF_VOIP_FW
+	fi
+fi
+
 uci commit network
 chmod 600 /etc/config/network
 unset pppoe_pass voip_pass
@@ -359,6 +426,7 @@ unset pppoe_pass voip_pass
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune start
 [ -x /etc/init.d/network ] && /etc/init.d/network reload
 [ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd enable && /etc/init.d/odhcpd restart
-[ -x /etc/init.d/firewall ] && [ -n "$pppoe_user" ] && /etc/init.d/firewall enable && /etc/init.d/firewall reload
+[ -x /etc/init.d/firewall ] && { [ -n "$pppoe_user" ] || [ "$voip_en" = "y" ]; } && /etc/init.d/firewall enable && /etc/init.d/firewall reload
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable && /etc/init.d/oamd restart
+[ -x /etc/init.d/gr6011-dxs-cal ] && /etc/init.d/gr6011-dxs-cal enable
 echo "Setup applied. Run 'pon-track' to monitor EPON optical/OAM metrics." >&2

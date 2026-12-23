@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+# Boot-time DUSLIC XS calibration (standby, safe idle) before S98baresip-rtkfxs.
+# Requires user-supplied local /lib/firmware/dxs/{fw_dxs-2.1.3.bin,IBB12_R600.BIN}.
+# Zero proprietary firmware blobs are bundled in this image.
+
+START=97
+
+start() {
+	local pcm=/sys/kernel/debug/rtl9603d-pcm
+	local dxs=/sys/kernel/debug/rtl9603d-dxs
+
+	[ -c /dev/rtkfxs0 ] || return 0
+	[ -d "$pcm" ] && [ -d "$dxs" ] || return 0
+	[ -f /lib/firmware/dxs/fw_dxs-2.1.3.bin ] && [ -f /lib/firmware/dxs/IBB12_R600.BIN ] || {
+		logger -t gr6011-dxs-cal "DXS firmware not staged in /lib/firmware/dxs; skipping calibration"
+		return 0
+	}
+
+	if grep -q 'cal_done=1' "$dxs/status" 2>/dev/null && grep -q 'fault_latched=0' "$dxs/status" 2>/dev/null; then
+		logger -t gr6011-dxs-cal "DXS already calibrated (cal_done=1); skipping"
+		return 0
+	fi
+
+	echo iomode > "$pcm/enable" || return 1
+	echo pcm_on > "$pcm/enable" || return 1
+	echo 1 > "$dxs/fw_dl" || {
+		logger -t gr6011-dxs-cal "DXS fw_dl failed"
+		return 1
+	}
+	echo standby > "$dxs/bbd_cal" || {
+		logger -t gr6011-dxs-cal "DXS bbd_cal standby failed"
+		return 1
+	}
+	if grep -q 'cal_done=1' "$dxs/status" 2>/dev/null && grep -q 'fault_latched=0' "$dxs/status" 2>/dev/null; then
+		logger -t gr6011-dxs-cal "DXS calibrated cleanly in STANDBY (cal_done=1)"
+	else
+		logger -t gr6011-dxs-cal "DXS post-cal check warning: $(grep -E 'fw_state=|cal_done=|fault_latched=' "$dxs/status" | tr '\n' ' ')"
+		return 1
+	fi
+}

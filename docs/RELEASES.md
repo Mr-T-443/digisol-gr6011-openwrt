@@ -32,21 +32,21 @@ Every edition includes:
 
 ---
 
-## Published Release `weekly-2026-12-23` (`master` @ `2708a74`, GH `51416956843`)
+## Published Release `weekly-2026-12-23` (`master` @ `c50b74b`, GH `51424131870`)
 
 Pre-IPv6 Phase 6 (`59bc0fa`, GH `51402765859`) trimmed `-6.1%` to `-8.7%` vs Phase 5 via `-Os` + `SLUB_TINY` + dropping `uboot-envtools`; adding full dual-stack IPv4/IPv6 (`odhcpd-ipv6only` on all 7, plus `odhcp6c` on `headless-bridge-*`) added only `+48–52 KiB` (`+80 KiB` on bridge editions):
 
 Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases/tag/weekly-2026-12-23) (16 assets: 7 `.bin`, 7 `.manifest`, `profiles.json`, `sha256sums`; all 7 verified with `sha256sum -c sha256sums`).
 
-| Edition | Size (Bytes / MiB) | Pkgs | Pre-IPv6 (`59bc0fa`) | SHA-256 (`weekly-2026-12-23` / `2708a74`) |
-|---|---:|---:|---:|---|
-| **`aio-gui-fxs`** | `6,312,207 B` (`6.02 MiB`) | `100` | `6,258,959 B` | `f0b4efd5bb514ba375e0c9e2fe22d666bc141cc16a3765bd1f9884bde719ad30` |
-| **`aio-gui-nofxs`** | `6,304,015 B` (`6.01 MiB`) | `97` | `6,250,767 B` | `9a76bb80f6cbed6e8938bbf99398ef125700e074d2c5b220dff370584fabf86f` |
-| **`headless-bridge-fxs`** | `5,497,103 B` (`5.24 MiB`) | `63` | `5,415,183 B` | `fa80c89fc28780f7e9f759ecfd16174d75f454b4e189d06976c41d99d0bf6d43` |
-| **`headless-bridge-bare`** | `4,632,847 B` (`4.42 MiB`) | `55` | `4,550,927 B` | `e12cac412b384bb4136e818db8fa5b17860c94b360778860331000617e98320b` |
-| **`headless-rb-fxs`** | `6,267,151 B` (`5.98 MiB`) | `87` | `6,217,999 B` | `f9e0bf70444a853385daf4595b43b5737e5180141d5ea7c70260441af33789e5` |
-| **`headless-rb-nofxs`** | `5,402,895 B` (`5.15 MiB`) | `79` | `5,349,647 B` | `20b1022081b4f507d7201f088d2c69f3b29d0a4bb6e4093c6c2a255c1a1dd149` |
-| **`headless-rb-voip`** | `6,258,959 B` (`5.97 MiB`) | `84` | `6,205,711 B` | `2dcb0f3b9f9691b7fc9809fa1e6b4fed3c32f7a23bd3dc3bf187d5192d2ff4a1` |
+| Edition | Size (Bytes / MiB) | Pkgs | `fw4` / `luci-fw` | SHA-256 (`c50b74b`) |
+|---|---:|---:|---|---|
+| **`aio-gui-fxs`** | `6,832,399 B` (`6.52 MiB`) | `116` | `fw4` + `luci-app-firewall` | `f3b1255561d92cff1c8eaed2fa7a57f614600518430539a438df0a7edb65af59` |
+| **`aio-gui-nofxs`** | `6,820,111 B` (`6.50 MiB`) | `113` | `fw4` + `luci-app-firewall` | `e915567c4e9b3c42137c2389f697e8235e68474f155aa7b242b4baadee2031f8` |
+| **`headless-bridge-fxs`** | `5,497,103 B` (`5.24 MiB`) | `63` | *(omitted — bridge only)* | `125ba631fad2a96832218c49ba8576fab3b66b98f8e7085665332a1df84f1147` |
+| **`headless-bridge-bare`** | `4,632,847 B` (`4.42 MiB`) | `55` | *(omitted — bridge only)* | `9d2b942eb0f5958f268fe407b73c17c42eacdb907950a20f3fc99316f11b855c` |
+| **`headless-rb-fxs`** | `6,267,151 B` (`5.98 MiB`) | `87` | `fw4` | `688fb03618b3899800ef9485a99a36b3d54492b4223c5869abccc46b2e14fa3` |
+| **`headless-rb-nofxs`** | `5,402,895 B` (`5.15 MiB`) | `79` | `fw4` | `d0264acdb287c8b6fad9335406dbdd1de00af77def795c20b03d498995365f8e` |
+| **`headless-rb-voip`** | `6,258,959 B` (`5.97 MiB`) | `84` | `fw4` | `0f688174358b50336662fb9ec1bc3c96ae5e4ac8a620c5dfea013151c50512f9` |
 
 - **Manifest audit (7/7):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, or `python3`. `libmbedtls21` (`3.6.8-r2`) on all 7; `odhcp6c` + `odhcpd-ipv6only` on all 7; `firewall4` + `nftables-json` + `kmod-nf-nat` on all 5 router editions (`aio-gui-*`, `headless-rb-*`) as of post-`weekly-2026-12-23` fix (omitted only on `headless-bridge-*`); `rtkfxs-selftest` + `baresip-mod-rtkfxs` only on `*-fxs`; `libre2` + `baresip` on the 5 VoIP editions; `luci-app-onu` only on `aio-gui-*`.
 - **Live silicon (`headless-rb-fxs` @ `7de4179`, JFFS2 `/overlay`):**

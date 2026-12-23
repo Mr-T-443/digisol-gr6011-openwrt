@@ -1,0 +1,44 @@
+#!/bin/sh
+# Keep VoIP VLAN DNS servers and optional user-configured VoIP CIDRs routed via
+# the 'voip' interface (even when defaultroute='0' and peerdns='0' place them in
+# netifd's 'inactive' object). Zero ISP-specific values are hardcoded.
+[ "$INTERFACE" = "voip" ] || exit 0
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+
+st=$(ifstatus voip 2>/dev/null) || exit 0
+dev=$(printf '%s' "$st" | jsonfilter -e '@.l3_device' 2>/dev/null)
+ip=$(printf '%s' "$st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+gw=$(printf '%s' "$st" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null)
+[ -n "$gw" ] || gw=$(printf '%s' "$st" | jsonfilter -e '@.inactive.route[0].nexthop' 2>/dev/null)
+[ -n "$dev" ] && [ -n "$ip" ] && [ -n "$gw" ] || exit 0
+
+dns_list="$(printf '%s' "$st" | jsonfilter -e '@["dns-server"][*]' 2>/dev/null) $(printf '%s' "$st" | jsonfilter -e '@.inactive["dns-server"][*]' 2>/dev/null)"
+for dns in $dns_list; do
+	ip route replace "${dns}/32" via "$gw" dev "$dev" src "$ip" 2>/dev/null || true
+done
+
+extra_routes=$(uci -q get gr6011.voip.routes 2>/dev/null || true)
+for net in $extra_routes; do
+	ip route replace "$net" via "$gw" dev "$dev" src "$ip" 2>/dev/null || true
+done
+
+dns_domain=$(uci -q get gr6011.voip.dns_domain 2>/dev/null || true)
+if [ -n "$dns_domain" ] && [ -n "$(printf '%s' "$dns_list" | tr -d ' \t\n')" ] && [ -x /usr/sbin/dnsmasq ]; then
+	changed=0
+	for dns in $dns_list; do
+		entry="/${dns_domain}/${dns}"
+		if ! uci -q show dhcp.@dnsmasq[0].server 2>/dev/null | grep -Fq "$entry"; then
+			uci add_list "dhcp.@dnsmasq[0].server=${entry}"
+			changed=1
+		fi
+	done
+	if ! uci -q show dhcp.@dnsmasq[0].rebind_domain 2>/dev/null | grep -Fq "'${dns_domain}'"; then
+		uci add_list "dhcp.@dnsmasq[0].rebind_domain=${dns_domain}"
+		changed=1
+	fi
+	if [ "$changed" = "1" ]; then
+		uci -q commit dhcp
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+	fi
+fi
+logger -t gr6011-voip-routes "Updated VoIP routes via ${gw} dev ${dev} (src ${ip})"

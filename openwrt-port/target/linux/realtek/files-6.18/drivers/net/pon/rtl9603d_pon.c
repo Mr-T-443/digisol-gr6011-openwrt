@@ -2560,7 +2560,7 @@ static int rtl9603d_pon_status_show(struct seq_file *s, void *unused)
 			   readl(p->gpon + RTL9603D_GTC_US_CTRL));
 	}
 	seq_printf(s, "epon_ctrl_0x00:    0x%08x\n", epon_ctrl);
-	seq_printf(s, "pbo_reserved_mem:  us=0x%pa ds=0x%pa\n",
+	seq_printf(s, "pbo_reserved_mem:  us=%pa ds=%pa\n",
 		   &p->pbo_us_phys, &p->pbo_ds_phys);
 
 	if (p->pktbuf_on && p->pbo) {

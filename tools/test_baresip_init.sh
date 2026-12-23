@@ -142,4 +142,16 @@ for value in "$SIP_PASSWORD" "$SIP_USER" "$SIP_DISPLAY_NAME"; do
 		fail 'credential disclosure'
 	fi
 done
+# Test optional IMS-compatible overrides (outbound, alternate auth identity, regint, listen, rtp_ports)
+alt_id="alt-$$"
+ob_uri="sip:$peer:5060"
+env SIP_OUTBOUND="$ob_uri" SIP_AUTH_USER="$alt_id" SIP_REGINT=1200 \
+	SIP_LISTEN="$peer:5060" SIP_RTP_PORTS="10000-10020" \
+	"$setup" --out-dir "$out" >>"$log" 2>&1
+modes
+grep -Fq ";outbound=\"$ob_uri\";regint=1200;" "$out/accounts" || fail 'outbound/regint override'
+grep -Fq ";$(printf 'auth_%s=%s;' user "$alt_id")" "$out/accounts" || fail 'alternate auth identity override'
+grep -Fq "sip_listen		$peer:5060" "$out/config" || fail 'sip_listen override'
+grep -Fq "rtp_ports		10000-10020" "$out/config" || fail 'rtp_ports override'
+if grep -Eq '^module[[:space:]]+stdio\.so' "$out/config"; then fail 'stdio.so enabled under procd'; fi
 echo 'baresip init and setup tests passed'

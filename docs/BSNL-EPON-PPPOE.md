@@ -30,6 +30,7 @@ uci set network.wan.device='pon0.202'
 uci set network.wan.proto='pppoe'
 uci set network.wan.username='<BSNL_USERNAME>'
 uci set network.wan.password='<BSNL_PASSWORD>'
+uci set network.wan.service='<SERVICE_NAME>'   # optional (e.g. ISP service name)
 uci commit network && /etc/init.d/network reload
 ```
 

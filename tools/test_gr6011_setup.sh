@@ -18,9 +18,10 @@ grep -qx 'laser=0' "$tmp/t1/summary.conf"
 
 # Test 2: PPPoE dry-run with dummy password (must NOT leak secret into summary.conf)
 dummy_pw="S3cr3tTestVal!"
-printf '00:11:22:33:44:56\ndummyuser\n%s\n202\n0\ny\n' "$dummy_pw" | "$setup" --dry-run --out-dir "$tmp/t2" 2>/dev/null
+printf '00:11:22:33:44:56\ndummyuser\n%s\nmyisp\n202\n0\ny\n' "$dummy_pw" | "$setup" --dry-run --out-dir "$tmp/t2" 2>/dev/null
 grep -qx 'topology=pppoe' "$tmp/t2/summary.conf"
 grep -qx 'pppoe_configured=yes' "$tmp/t2/summary.conf"
+grep -qx 'pppoe_service=myisp' "$tmp/t2/summary.conf"
 grep -qx 'laser=1' "$tmp/t2/summary.conf"
 if grep -Fq "$dummy_pw" "$tmp/t2/summary.conf"; then
 	echo "FAIL: secret leaked into summary.conf" >&2
@@ -41,6 +42,8 @@ if printf '\n\n202\n9\nn\n' | "$setup" --dry-run --out-dir "$tmp/t5" 2>/dev/null
 fi
 grep -q 'headless-rb-fxs|headless-rb-voip' "$setup"
 grep -q 'Configured SIP-only /etc/baresip/accounts' "$setup"
-grep -q 'firewall.wan.masq' "$setup"
+grep -q 'firewall.${wan_sec}.masq' "$setup"
+grep -q 'Allow-VoIP-SIP-RTP' "$setup"
+grep -q '#module stdio.so' "$setup"
 
 echo "gr6011-setup tests passed"

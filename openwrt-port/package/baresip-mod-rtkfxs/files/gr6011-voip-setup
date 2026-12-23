@@ -36,11 +36,16 @@ while [ "$#" -gt 0 ]; do
 done
 
 # Keep credentials out of child environments and command lines.
-unset user password host display
+unset user password host display auth_user outbound regint listen rtp_ports
 user=${SIP_USER-}
 password=${SIP_PASSWORD-}
 host=${SIP_REGISTRAR-}
 display=${SIP_DISPLAY_NAME-}
+auth_user=${SIP_AUTH_USER-}
+outbound=${SIP_OUTBOUND-}
+regint=${SIP_REGINT-}
+listen=${SIP_LISTEN-}
+rtp_ports=${SIP_RTP_PORTS-}
 if [ "$lan" = yes ]; then
 	display=
 	host=${peer#*@}
@@ -80,7 +85,30 @@ else
 		*[[:cntrl:]]*|*'"'*|*\\*|*'<'*|*'>'*) die 'Invalid SIP_DISPLAY_NAME' ;;
 	esac
 fi
-unset SIP_USER SIP_PASSWORD SIP_REGISTRAR SIP_DISPLAY_NAME
+unset SIP_USER SIP_PASSWORD SIP_REGISTRAR SIP_DISPLAY_NAME SIP_AUTH_USER SIP_OUTBOUND SIP_REGINT SIP_LISTEN SIP_RTP_PORTS
+
+case $auth_user in
+	'' ) auth_user=$user ;;
+	*[!a-zA-Z0-9._+@:-]*) die 'Invalid SIP auth user' ;;
+esac
+case $outbound in
+	'' ) ;;
+	*[[:space:][:cntrl:]]*|*';'*|*'"'*|*'<'*|*'>'*) die 'Invalid SIP outbound URI' ;;
+esac
+case $regint in
+	'' ) ;;
+	*[!0-9]*|??????*) die 'Invalid SIP regint' ;;
+	*) [ "$regint" -ge 60 ] && [ "$regint" -le 86400 ] || die 'Invalid SIP regint' ;;
+esac
+case $listen in
+	'' ) ;;
+	*[!0-9.:]*) die 'Invalid SIP listen address' ;;
+esac
+case $rtp_ports in
+	'' ) ;;
+	[0-9]*-[0-9]*) ;;
+	*) die 'Invalid SIP RTP port range' ;;
+esac
 
 case $user in
 	''|*[!a-zA-Z0-9._+-]*) die 'Invalid SIP user' ;;
@@ -113,7 +141,15 @@ done
 tmp=$(mktemp -d "$out/.setup.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-cat "$template" >"$tmp/config"
+if [ -n "$listen" ]; then
+	sed "s/^sip_listen[[:space:]].*/sip_listen\t\t${listen}/" "$template" >"$tmp/config"
+else
+	cat "$template" >"$tmp/config"
+fi
+if [ -n "$rtp_ports" ]; then
+	printf '\nrtp_ports\t\t%s\n' "$rtp_ports" >>"$tmp/config"
+fi
+chmod 600 "$tmp/config"
 : >"$tmp/accounts"
 chmod 600 "$tmp/accounts"
 {
@@ -124,7 +160,12 @@ chmod 600 "$tmp/accounts"
 	if [ "$lan" = yes ]; then
 		printf ';regint=0'
 	else
-		printf ';auth_user=%s;auth_pass=%s;regint=3600' "$user" "$password"
+		eff_regint=${regint:-3600}
+		printf ';auth_user=%s;auth_pass=%s' "$auth_user" "$password"
+		if [ -n "$outbound" ]; then
+			printf ';outbound="%s"' "$outbound"
+		fi
+		printf ';regint=%s' "$eff_regint"
 	fi
 	printf ';audio_codecs=PCMA/8000/1,PCMU/8000/1\n'
 } >"$tmp/accounts"

@@ -123,6 +123,7 @@ fi
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune enable
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable
 [ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd enable
+[ -x /etc/init.d/gr6011-dxs-cal ] && /etc/init.d/gr6011-dxs-cal enable
 
 # Disable unrelated/unused services on DG-GR6011 (single-port br-lan, no PoE/fan/UBI).
 for svc in i2c_poe hwmon_fancontrol ubihealthd rtl9607c_sw_commit baresip ustpd packet_steering; do
