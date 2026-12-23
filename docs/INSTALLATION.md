@@ -81,15 +81,15 @@ bootm 0x81000000
 ### Step 6 — Flash SquashFS into `firmware` (`0x100000`)
 Reboot back into `9603CVD# `, set `ipaddr`/`serverip` in RAM again, load your chosen `.bin`, and round `${filesize}` **up** to the next `4 KiB` (`0x1000`) boundary before erasing (never exceed `0xe80000`):
 
-| Release `weekly-2026-12-23` (`c50b74b`) Edition | Exact Size (Hex) | `sf erase` Length (`4 KiB` Rounded Up) | Tail Written to `mtd5` (Telnet Path) |
+| Release `weekly-2026-12-23` (`8ca34b8`) Edition | Exact Size (Hex) | `sf erase` Length (`4 KiB` Rounded Up) | Tail Written to `mtd5` (Telnet Path) |
 |---|---:|---:|---:|
 | `aio-gui-fxs` | `6,832,399` (`0x68410f`) | `0x685000` | `4,210,959` (`0x40410f`) |
-| `aio-gui-nofxs` | `6,820,111` (`0x68110f`) | `0x682000` | `4,198,671` (`0x40110f`) |
+| `aio-gui-nofxs` | `6,824,207` (`0x68210f`) | `0x683000` | `4,202,767` (`0x40210f`) |
 | `headless-bridge-fxs` | `5,497,103` (`0x53e10f`) | `0x53f000` | `2,875,663` (`0x2be10f`) |
 | `headless-bridge-bare` | `4,632,847` (`0x46b10f`) | `0x46c000` | `2,011,407` (`0x1eb10f`) |
-| `headless-rb-fxs` | `6,267,151` (`0x5fa10f`) | `0x5fb000` | `3,645,711` (`0x37a10f`) |
-| `headless-rb-nofxs` | `5,402,895` (`0x52710f`) | `0x528000` | `2,781,455` (`0x2a710f`) |
-| `headless-rb-voip` | `6,258,959` (`0x5f810f`) | `0x5f9000` | `3,637,519` (`0x37810f`) |
+| `headless-rb-fxs` | `6,271,247` (`0x5fb10f`) | `0x5fc000` | `3,649,807` (`0x37b10f`) |
+| `headless-rb-nofxs` | `5,406,991` (`0x52810f`) | `0x529000` | `2,785,551` (`0x2a810f`) |
+| `headless-rb-voip` | `6,263,055` (`0x5f910f`) | `0x5fa000` | `3,641,615` (`0x37910f`) |
 
 *(For newer weekly builds, compute `python3 -c 'import sys; s=int(sys.argv[1]); print(hex((s+0xfff)&~0xfff))' <bytes>`.)*
 

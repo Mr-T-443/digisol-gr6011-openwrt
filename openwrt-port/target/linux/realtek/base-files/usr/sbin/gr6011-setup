@@ -146,7 +146,7 @@ if [ "$has_voip" = yes ]; then
 	case "$voip_en" in
 	y|Y|yes|YES)
 		voip_en="y"
-		voip_user=$(ask "VoIP username / phone number" "")
+		voip_user=$(ask "VoIP username / phone number (exact auth ID, e.g. no leading + if SBC requires it)" "")
 		case "$voip_user" in ''|*[!a-zA-Z0-9._+-]*) die "Invalid VoIP username" ;; esac
 		voip_pass=$(ask_secret "VoIP password")
 		case "$voip_pass" in ''|*[[:space:][:cntrl:]]*|*';'*|*'"'*|*'<'*|*'>'*) die "Invalid VoIP password" ;; esac
@@ -349,9 +349,10 @@ EOF
 		# Omit :5060 from registrar URI for strict IMS/SBC compatibility; pass explicit outbound proxy.
 		sip_reg="$voip_host"
 		[ "$voip_port" != "5060" ] && sip_reg="${voip_host}:${voip_port}"
+		# Omit ;outbound= by default: some IMS/SBC proxies (e.g. C-DOT/BSNL-SMP) reject
+		# Route: <...;lr> with 503. Set SIP_OUTBOUND manually only if your ISP requires it.
 		SIP_USER="$voip_user" SIP_PASSWORD="$voip_pass" \
 			SIP_REGISTRAR="$sip_reg" \
-			SIP_OUTBOUND="sip:${voip_host}:${voip_port}" \
 			SIP_REGINT="1200" \
 			SIP_RTP_PORTS="10000-10020" "$voip_setup"
 	elif [ -x /usr/bin/baresip ]; then
@@ -366,8 +367,8 @@ EOF
 		[ "$voip_port" != "5060" ] && sip_reg="${voip_host}:${voip_port}"
 		mkdir -p /etc/baresip && chmod 700 /etc/baresip
 		printf 'sip_listen 0.0.0.0:5060\nsip_transports udp\ncall_max_calls 1\nrtp_ports 10000-10020\nmodule_path /usr/lib/baresip/modules\nmodule g711.so\n#module stdio.so\nmodule_app account.so\nmodule_app menu.so\n' > /etc/baresip/config
-		printf '<sip:%s@%s>;auth_user=%s;auth_pass=%s;outbound="sip:%s:%s";regint=1200;audio_codecs=PCMA/8000/1,PCMU/8000/1\n' \
-			"$voip_user" "$sip_reg" "$voip_user" "$voip_pass" "$voip_host" "$voip_port" > /etc/baresip/accounts
+		printf '<sip:%s@%s>;auth_user=%s;auth_pass=%s;regint=1200;audio_codecs=PCMA/8000/1,PCMU/8000/1\n' \
+			"$voip_user" "$sip_reg" "$voip_user" "$voip_pass" > /etc/baresip/accounts
 		chmod 600 /etc/baresip/config /etc/baresip/accounts
 		echo "Configured SIP-only /etc/baresip/accounts (no onboard FXS driver on ${edition})." >&2
 	else
@@ -388,6 +389,7 @@ fi
 if [ "$voip_en" = "y" ] && [ -x /usr/bin/baresip ]; then
 	uci -q set gr6011.voip=voip
 	uci -q set "gr6011.voip.dns_domain=${voip_host}"
+	uci -q set gr6011.voip.bind_sip='1'
 	uci -q commit gr6011
 	chmod 600 /etc/config/gr6011
 	if [ -x /sbin/fw4 ] || [ -x /usr/sbin/fw4 ]; then

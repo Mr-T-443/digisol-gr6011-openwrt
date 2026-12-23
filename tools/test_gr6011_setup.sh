@@ -46,4 +46,9 @@ grep -q 'firewall.${wan_sec}.masq' "$setup"
 grep -q 'Allow-VoIP-SIP-RTP' "$setup"
 grep -q '#module stdio.so' "$setup"
 
+if grep -q 'SIP_OUTBOUND=' "$setup"; then
+	echo "FAIL: default SIP_OUTBOUND should be omitted for C-DOT SBC compat" >&2
+	exit 1
+fi
+grep -q "gr6011.voip.bind_sip='1'" "$setup"
 echo "gr6011-setup tests passed"

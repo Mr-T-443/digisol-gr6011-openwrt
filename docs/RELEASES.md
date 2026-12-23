@@ -32,21 +32,21 @@ Every edition includes:
 
 ---
 
-## Published Release `weekly-2026-12-23` (`master` @ `c50b74b`, GH `51424131870`)
+## Published Release `weekly-2026-12-23` (`master` @ `8ca34b8`, GH `51436035644`)
 
 Pre-IPv6 Phase 6 (`59bc0fa`, GH `51402765859`) trimmed `-6.1%` to `-8.7%` vs Phase 5 via `-Os` + `SLUB_TINY` + dropping `uboot-envtools`; adding full dual-stack IPv4/IPv6 (`odhcpd-ipv6only` on all 7, plus `odhcp6c` on `headless-bridge-*`) added only `+48–52 KiB` (`+80 KiB` on bridge editions):
 
 Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases/tag/weekly-2026-12-23) (16 assets: 7 `.bin`, 7 `.manifest`, `profiles.json`, `sha256sums`; all 7 verified with `sha256sum -c sha256sums`).
 
-| Edition | Size (Bytes / MiB) | Pkgs | `fw4` / `luci-fw` | SHA-256 (`c50b74b`) |
+| Edition | Size (Bytes / MiB) | Pkgs | `fw4` / `luci-fw` | SHA-256 (`8ca34b8`) |
 |---|---:|---:|---|---|
-| **`aio-gui-fxs`** | `6,832,399 B` (`6.52 MiB`) | `116` | `fw4` + `luci-app-firewall` | `f3b1255561d92cff1c8eaed2fa7a57f614600518430539a438df0a7edb65af59` |
-| **`aio-gui-nofxs`** | `6,820,111 B` (`6.50 MiB`) | `113` | `fw4` + `luci-app-firewall` | `e915567c4e9b3c42137c2389f697e8235e68474f155aa7b242b4baadee2031f8` |
-| **`headless-bridge-fxs`** | `5,497,103 B` (`5.24 MiB`) | `63` | *(omitted — bridge only)* | `125ba631fad2a96832218c49ba8576fab3b66b98f8e7085665332a1df84f1147` |
-| **`headless-bridge-bare`** | `4,632,847 B` (`4.42 MiB`) | `55` | *(omitted — bridge only)* | `9d2b942eb0f5958f268fe407b73c17c42eacdb907950a20f3fc99316f11b855c` |
-| **`headless-rb-fxs`** | `6,267,151 B` (`5.98 MiB`) | `87` | `fw4` | `688fb03618b3899800ef9485a99a36b3d54492b4223c5869abccc46b2e14fa3` |
-| **`headless-rb-nofxs`** | `5,402,895 B` (`5.15 MiB`) | `79` | `fw4` | `d0264acdb287c8b6fad9335406dbdd1de00af77def795c20b03d498995365f8e` |
-| **`headless-rb-voip`** | `6,258,959 B` (`5.97 MiB`) | `84` | `fw4` | `0f688174358b50336662fb9ec1bc3c96ae5e4ac8a620c5dfea013151c50512f9` |
+| **`aio-gui-fxs`** | `6,832,399 B` (`6.52 MiB`) | `116` | `fw4` + `luci-app-firewall` | `c618495f09956bd3cc6a95373db92b6045103bdc9e560be436c1378616de988d` |
+| **`aio-gui-nofxs`** | `6,824,207 B` (`6.50 MiB`) | `113` | `fw4` + `luci-app-firewall` | `eef1bf0894181524b506061f9eaed90cf43b895653918b13e2e4947bb59b41a1` |
+| **`headless-bridge-fxs`** | `5,497,103 B` (`5.24 MiB`) | `63` | *(omitted — bridge only)* | `8ff531dc00645d2c376909b70ca9a51fe4546ec5066aabcb27c7a18ea5daa3b2` |
+| **`headless-bridge-bare`** | `4,632,847 B` (`4.42 MiB`) | `55` | *(omitted — bridge only)* | `b9a065e133df11d47a97894e6e3517cb7d151382983e6a7d17a1abec30bb141f` |
+| **`headless-rb-fxs`** | `6,271,247 B` (`5.98 MiB`) | `87` | `fw4` | `64ca2a4ac71228d0902003087501f381ccd6cd6bae645255dad174a8a0c45dc0` |
+| **`headless-rb-nofxs`** | `5,406,991 B` (`5.16 MiB`) | `79` | `fw4` | `2ba0a95889e25a2b691454752f5934f39c9a9ec261896099f6bbe7922f37a9e9` |
+| **`headless-rb-voip`** | `6,263,055 B` (`5.97 MiB`) | `84` | `fw4` | `5df4e02ee88ef71b22402ff53d7c8acedbbb37425e0ab6ceb5c92e3bc6a06555` |
 
 - **Manifest audit (7/7):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, or `python3`. `libmbedtls21` (`3.6.8-r2`) on all 7; `odhcp6c` + `odhcpd-ipv6only` on all 7; `firewall4` + `nftables-json` + `kmod-nf-nat` on all 5 router editions (`aio-gui-*`, `headless-rb-*`) as of post-`weekly-2026-12-23` fix (omitted only on `headless-bridge-*`); `rtkfxs-selftest` + `baresip-mod-rtkfxs` only on `*-fxs`; `libre2` + `baresip` on the 5 VoIP editions; `luci-app-onu` only on `aio-gui-*`.
 - **Live silicon (`headless-rb-fxs` @ `7de4179`, JFFS2 `/overlay`):**
@@ -55,6 +55,7 @@ Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-g
   - `green:wan` `[netdev]` `dev=pon0`, `eth0` IRQ `26` auto-pinned `smp_affinity=2`, `0600` on `/dev/rtkfxs0`, `/etc/config/gr6011`, `/etc/config/dropbear`, `/etc/baresip/config`, and `/etc/baresip/accounts`.
   - `ldd` on `baresip` and `rtkfxs.so`: `libmbedcrypto.so.16` only (zero OpenSSL).
   - DXS calibration (`fw_ver=0x02010300`, `fw_mode=2`, `bbd_cal standby` 6 TLVs / 21 chunks) + `dxs_loop=0` / `lf_state=active`: **`rtkfxs_selftest --loopback` `PASS` (`997/1000`, `raw_peak=5120`, `byteswap_rec=0`, `0/0/0` errors)**; `oamd restart` (x2, `laser=0`) passed cleanly.
+  - - **Live-verified `aio-gui-fxs` (`8ca34b8`, `luci-app-onu` `d137b29`):** Clean `sysupgrade -n` + reboot persistence confirmed (`/dev/mtdblock7` `8.0M` / `7.5M` free, `fw4` `input=REJECT`/`forward=REJECT`, `S97gr6011-dxs-cal` auto-calibrated at boot, `rtkfxs_selftest --loopback` `PASS` `997/1000`, `DXS BBD TLV` count unchanged on `baresip` start, `luci.onu` busy fallback active, `pbo_reserved_mem` `0x%pa` fixed, `oamd` `OPERATIONAL` with `laser=1`, dual-stack IPv4+IPv6 PD active, `baresip` registered **`SIP/2.0 200 OK` (`Expires: 1200`, `1 binding`)** against C-DOT SBC without `Route:` header).
   - *Follow-up fix merged alongside this release doc:* `99-gr6011` now scans `network.@device[0..3]` for `name='lan1'` (instead of reading empty `@device[0].macaddr`) so `gr6011.pon.epon_mac` populates automatically on fresh boots (`laser='0'` still OFF by default).
 
 ---
