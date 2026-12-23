@@ -139,12 +139,11 @@ fi
 if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
   if [ ! -f "${OW}/feeds/telephony/net/baresip/Makefile" ]; then
     (cd "${OW}" && ./scripts/feeds update telephony)
-  else
-    (cd "${OW}" && ./scripts/feeds update -i)
   fi
-  (cd "${OW}" && ./scripts/feeds install -p telephony baresip)
   python3 "${REPO_ROOT}/openwrt-port/package/utils/re-min/strip-openssl.py" \
     "${OW}/feeds/telephony/libs/re/Makefile"
+  (cd "${OW}" && ./scripts/feeds update -i)
+  (cd "${OW}" && ./scripts/feeds install -p telephony baresip)
 fi
 
 cp "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" "${OW}/.config"

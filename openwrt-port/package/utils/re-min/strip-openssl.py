@@ -24,9 +24,11 @@ if not patcher_src.is_file():
 src = mk.read_text()
 orig = src
 
-res = re.sub(r'DEPENDS:=\+libopenssl\s+\+zlib', 'DEPENDS:=+libmbedtls +zlib', src)
-res = re.sub(r'DEPENDS:=\+zlib\s+\+libopenssl', 'DEPENDS:=+libmbedtls +zlib', res)
-res = re.sub(r'DEPENDS:=\+libopenssl\b', 'DEPENDS:=+libmbedtls', res)
+res = re.sub(r'DEPENDS:=\+libopenssl\s+\+zlib', 'DEPENDS:=+libmbedtls +zlib +libatomic', src)
+res = re.sub(r'DEPENDS:=\+zlib\s+\+libopenssl', 'DEPENDS:=+libmbedtls +zlib +libatomic', res)
+res = re.sub(r'DEPENDS:=\+libopenssl\b', 'DEPENDS:=+libmbedtls +libatomic', res)
+if '+libatomic' not in res:
+    res = re.sub(r'(DEPENDS:=\+libmbedtls[^\n]*)', r'\1 +libatomic', res, count=1)
 
 cmake_extra = (
     "\nCMAKE_OPTIONS += -DUSE_MBEDTLS=ON -DUSE_OPENSSL=OFF "

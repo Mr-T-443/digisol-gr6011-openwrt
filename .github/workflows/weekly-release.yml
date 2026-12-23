@@ -224,12 +224,11 @@ jobs:
           if [ "${{ matrix.has_voip }}" = "true" ]; then
             if [ ! -f openwrt/feeds/telephony/net/baresip/Makefile ]; then
               (cd openwrt && ./scripts/feeds update telephony)
-            else
-              (cd openwrt && ./scripts/feeds update -i)
             fi
-            (cd openwrt && ./scripts/feeds install -p telephony baresip)
             python3 openwrt-port/package/utils/re-min/strip-openssl.py \
               openwrt/feeds/telephony/libs/re/Makefile
+            (cd openwrt && ./scripts/feeds update -i)
+            (cd openwrt && ./scripts/feeds install -p telephony baresip)
           fi
 
           if [ -d openwrt/staging_dir/host/stamp ] && [ -x openwrt/staging_dir/host/bin/ccache ] \
