@@ -252,7 +252,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for prefix in "openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-" openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds-; do
-            gh cache list --repo "${GITHUB_REPOSITORY}" --limit 100 --json id,key,createdAt \
+            gh cache list --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" --limit 100 --json id,key,createdAt \
               --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
               | while read -r id; do
                   [ -n "$id" ] && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true

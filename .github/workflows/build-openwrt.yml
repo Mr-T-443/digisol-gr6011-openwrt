@@ -243,16 +243,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for prefix in openwrt-ccache- openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds-; do
-            gh cache list --repo "${GITHUB_REPOSITORY}" --limit 100 --json id,key,createdAt \
+            gh cache list --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" --limit 100 --json id,key,createdAt \
               --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
               | while read -r id; do
-                  [ -n "$id" ] && echo "Deleting old cache $id ($prefix)" && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
+                  [ -n "$id" ] && echo "Deleting old cache $id ($prefix on ${GITHUB_REF})" && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
                 done
           done
-          # Remove legacy superseded cache keys (do not touch openwrt-dl-v2-).
-          gh cache list --repo "${GITHUB_REPOSITORY}" --limit 100 --json id,key \
+          # Remove legacy superseded cache keys on this ref only (do not touch master or openwrt-dl-v2-).
+          gh cache list --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" --limit 100 --json id,key \
             --jq '.[] | select((.key | startswith("openwrt-tc-v2-")) or ((.key | startswith("openwrt-dl-")) and ((.key | startswith("openwrt-dl-v2-")) | not))) | .id' \
             | while read -r id; do
-                [ -n "$id" ] && echo "Deleting legacy cache $id" && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
+                [ -n "$id" ] && echo "Deleting legacy cache $id (${GITHUB_REF})" && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
               done
           gh api "repos/${GITHUB_REPOSITORY}/actions/cache/usage" || true

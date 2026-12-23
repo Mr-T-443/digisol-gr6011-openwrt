@@ -2192,9 +2192,12 @@ static int rtl9603d_dxs_run_dxs_loop(struct rtl9603d_dxs *d, bool enable,
 				    RTL9603D_DXS_MBX_PROBE_NS);
 	if (ret)
 		return ret;
-	ret = rtl9603d_dxs_send_loop_ch(d, enable, tx_slot, rx_slot);
-	if (ret)
-		return ret;
+	/* Keep PCM_CH enabled when disabling digital loop so voice/active loopback stays live. */
+	if (enable || !d->pcm_configured) {
+		ret = rtl9603d_dxs_send_loop_ch(d, enable, tx_slot, rx_slot);
+		if (ret)
+			return ret;
+	}
 	d->dxs_loop_en = enable;
 	dev_info(d->dev, "DXS digital PCM loop %s (tx=%u rx=%u frame=%8ph line=%s)\n",
 		 enable ? "ON" : "OFF", (unsigned int)tx_slot,
