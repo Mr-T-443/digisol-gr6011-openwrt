@@ -200,3 +200,7 @@ gr6011-fxs-check
   /etc/init.d/dropbear restart
   ```
 - **Remaining optional items:** `libopenssl3` removal check in `libre` (if upstream allows), `1 Gbps` `iperf3` ring A/B (`256/512` vs `512/1024` vs `1024/2048`), `PWR-01` idle wattage measurement, visual `pon`/`los`/`phone` LED check, `btn,reset` (`gpio1-5`) press test, and GPON `O1 -> O5` OMCI.
+
+### Phase 4 Live Silicon Results (`e6cc7a7`, GH `51380328399` / `51380352044`, 2026-12-23)
+- **Artifacts:** `full-fxs` **`5,808,399 B` (`5.54 MiB`, `26912a7b...`)** · `full-fxs-voip` **`7,983,375 B` (`7.61 MiB`, `bf0cae70...`)**; zero `firewall`/`firewall4`/`ustp`/netfilter/`python`/`ubi-utils`.
+- **Live verified (`full-fxs-voip`):** `/etc/config/gr6011` `-rw-------` (`0600`), `/etc/config/dropbear` `-rw-------`, `/dev/rtkfxs0` `crw-------`, `system.led_internet` bound to `green:wan` / `netdev` / `pon0` (`link tx rx`), `/usr/bin/taskset 1 /usr/bin/baresip` pinned to mask `1` (`CPU0`), `MemTotal 52,500 kB`, **`MemFree 29,488–30,096 kB`**, **`MemAvailable 32,264–32,488 kB`**, `Slab 7,644 kB`, `7` modules / `0` netfilter, `ERR: 0`.
