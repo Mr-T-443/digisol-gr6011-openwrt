@@ -15,7 +15,7 @@ Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC c
 | **LAN GbE (`lan1`)** | **DONE (`v15`)** | Switch port 3 / internal PHY 3, factory MAC read dynamically from stock `mtd3:config_hs.xml`, `eth0` IRQ 26 pinned to `CPU1` by `gr6011-tune`. Peak `iperf3`: **`645 Mbps` RX / `468 Mbps` TX / `591 Mbps` bidir**, `0` drops/errors, steady `~40 °C`. |
 | **BOSA I2C & DDM (`GN25L95`)** | **DONE (`v12`/`v20`)** | Native zero-phantom `i2c-0` (`mst1`, `IO_MODE_EN` `BIT(12)`, `50: UU`), Semtech `GN25L95` `hwmon0` DDM, cold-boot calibration loaded read-only from `mtd3:rtkbosa_k.bin` by `gr6011-bosa`. |
 | **Native EPON + CTC OAM + PPPoE** | **DONE (`v27`)** | `SDS_CFG=0x0c`, `IO_GPIO_EN=0x3c`, `gpio0-2` `tx-disable-gpios` (HIGH = laser OFF by default), `PBO_US` scheduler (`T-CONT 0`, `QMAP`, `SID2QID`), `oamd` (`state up`, `oam_complete=1`, `ctc_version 0x30`), isolated `pon0`, VLAN `202` PPPoE (IPv4 + IPv6). Live-tested at `101 Mbps` (4-stream HTTP, `~5.7–7.2 ms` ping, `2.5 h` soak with `0` deregs, `0` FEC errors, `ERR: 0`, `22.9 MiB` free RAM). |
-| **Native GPON (`O1 -> O5`)** | Partial (`v18`) | GPON MAC wakes (`O1_INITIAL`), PBO US/DS reach `INIT_DONE=1`, `/sys/class/pon/pon0` & `/dev/pon0omci0` live. Full `O1 -> O5` OMCI/PLOAM activation is not yet completed. |
+| **Native GPON (`O1 -> O5`)** | Partial (`v18`) | GPON MAC wakes (`O1_INITIAL`), PBO US/DS reach `INIT_DONE=1`, `/sys/class/pon/pon0` & `/dev/pon0omci0` live. Full `O1 -> O5` OMCI/PLOAM activation is not yet completed — see [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md). |
 | **FXS / VoIP (`DUSLIC XS`)** | **DONE (`v42` / Phase 5–6)** | `/dev/rtkfxs0` (`0600`), `bbd_cal standby` (`~190–200 ms`, `fw_ver=0x02010300`), **`rtkfxs_selftest --loopback` `PASS` (`997–998/1000`, `dxs_loop=0`, `active`)**, `400 Hz` India/BSNL tones, hook/flash, `<= 2500 ms` `25 Hz` ring burst, and OpenSSL-free `baresip 4.9.0` (`libmbedcrypto`, `VmRSS ~1.9 MiB`, pinned `CPU0`). |
 | **Release Hardening & Editions** | **DONE (Phase 6)** | 7 slim dual-stack IPv4/IPv6 editions (`-Os`, `SLUB_TINY`, `odhcp6c` + `odhcpd-ipv6only`, zero `DEVMEM`/OpenSSL/`uboot-envtools`/`ubi-utils`/`ustp`), `0600` configs, `green:wan` `pon0` `netdev` LED, `pon-track`, `gr6011-setup`, and weekly Monday Releases. |
 
@@ -126,7 +126,7 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 - **`devmem: not found` on squashfs:** `CONFIG_KERNEL_DEVMEM` and `CONFIG_BUSYBOX_CONFIG_DEVMEM` are intentionally omitted from `gr6011-squashfs.config`. Use debugfs (`/sys/kernel/debug/rtl9603d-pon/`, `/sys/kernel/debug/rtl9603d-pcm/`) or RAM-boot `gr6011-initramfs.config`.
 - **Proprietary FXS firmware:** `fw_dxs-2.1.3.bin` and `IBB12_R600.BIN` are proprietary and **must never be committed**. Users extract them locally from their own stock `mtd5`/`mtd6` backup to `/lib/firmware/dxs/`. For live FXS `1 kHz` loopback, use `dxs_loop=0` + `lf_state=active` before `rtkfxs_selftest --loopback`.
 - **Firewall note:** `headless-rb-*` ships `firewall4` (`input=REJECT` default); `aio-gui-*` and `headless-bridge-*` omit `firewall4`/`nftables-json` for bridge/ONT RAM savings — use `headless-rb-*` or install `firewall4` before exposing a direct PPPoE public IP.
-- **GPON limitation:** Full `O1 -> O5` OMCI activation is not yet implemented; EPON is the production-verified mode.
+- **GPON limitation:** Full `O1 -> O5` OMCI activation is not yet implemented; EPON is the production-verified mode. Contributors with a GPON line can follow [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md) (includes a copy-paste LLM prompt).
 
 ---
 
@@ -137,6 +137,7 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 - [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) — Reproducible local / external server build guide
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide
 - [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md) — Transparent L2 bridge mode guide (upstream router handoff, MACs, MTU, FXS coexistence)
+- [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md) — Step-by-step GPON (`O1 -> O5` + OMCI) porting guide & LLM contributor prompt
 - [`docs/BSNL-FXS-BARESIP.md`](docs/BSNL-FXS-BARESIP.md) — Low-RAM `baresip` SIP template for `64 MiB` DDR2
 - [`docs/OPTIMIZATION-BACKLOG.md`](docs/OPTIMIZATION-BACKLOG.md) — Profiling plan, benchmark commands & before/after tracker
 - [`docs/analysis/04-live-silicon-facts.md`](docs/analysis/04-live-silicon-facts.md) — Verified silicon facts, switch map & `v6`→`v15` benchmarks
