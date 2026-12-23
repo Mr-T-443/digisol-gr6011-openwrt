@@ -223,6 +223,100 @@ Expect the standard challenge/auth flow:
 
 ---
 
+## 8. Softphones (Zoiper / Linphone) on AP / Switch-Only LAN
+
+If the **GR6011** is your main router and all other devices are plain APs/switches on the same LAN (default `192.168.3.0/24`), keep `baresip` **disabled** on the GR6011 so two endpoints do not fight over a single-binding ISP account.
+
+> **Key limitation:** ISP VoIP registrars and DNS servers live on private RFC1918 networks reachable **only** via the VoIP VLAN (`pon0.<VOIP_VID>`), never over the public internet (`pppoe-wan`). Choose either **Option A** (simple direct routing + NAT) or **Option B** (recommended `siproxd` / Asterisk PBX for reliable 2-way audio and multiple softphones).
+
+### Option A — Quick Direct LAN-to-VoIP Routing + NAT (`fw4`)
+Allows LAN clients (Zoiper/Linphone) to reach the ISP VoIP subnet directly through `pon0.<VOIP_VID>`:
+
+```sh
+# 1. Enable NAT (masquerade) on the voip zone and allow lan -> voip forwarding
+uci set firewall.voip.masq='1'
+uci set firewall.lan_voip=forwarding
+uci set firewall.lan_voip.src='lan'
+uci set firewall.lan_voip.dest='voip'
+uci commit firewall && /etc/init.d/firewall reload
+
+# 2. Verify LAN clients use GR6011 as DNS so <ISP_SIP_HOST> resolves to the private SIP IP
+nslookup <ISP_SIP_HOST> 192.168.3.1
+```
+- **Verify:** `nft list chain inet fw4 srcnat_voip` shows `masquerade`, and your phone/PC on the AP LAN resolves `<ISP_SIP_HOST>` and reaches it via `pon0.<VOIP_VID>`.
+- **NAT / 1-way audio caveat:** Slim release images omit kernel SIP ALG (`nf_nat_sip`). Direct NAT often succeeds for registration and signaling, but strict SBCs may send inbound `INVITE` or RTP media to the client's LAN IP (`192.168.3.x`), causing missing incoming calls or one-way audio. If that happens, use **Option B** below.
+
+### Option B — Reliable Two-Way Audio & Multi-Device (`siproxd` / Asterisk)
+- Install/run **`siproxd`** (lightweight transparent SIP/RTP proxy) or **Asterisk** (`chan_pjsip`) on a small LAN server (with Option A routing above, or a dedicated bridged VoIP VLAN) or on a downstream router (Section 9).
+- The proxy/PBX binds its outbound side to the VoIP VLAN IP, rewrites SIP `Contact:` / SDP media headers, relays RTP cleanly, and lets multiple Zoiper/Linphone clients on your APs ring together.
+
+### Zoiper & Linphone Client Settings (Generic, No Secrets)
+
+| Setting | Direct Mode (Option A) | Via `siproxd` Proxy (Option B) | Via Local PBX (Asterisk) |
+|---|---|---|---|
+| **Account / Username** | `<SIP_USER>` (bare digits, no `+` if SBC requires) | `<SIP_USER>` | Local extension (e.g., `101`) |
+| **Auth Username** | `<SIP_USER>` (same exact ID) | `<SIP_USER>` | Local extension (e.g., `101`) |
+| **Password** | `<SIP_PASSWORD>` | `<SIP_PASSWORD>` | Local extension password |
+| **Domain / Host** | `<ISP_SIP_HOST>` (no `:5060`) | `<ISP_SIP_HOST>` (no `:5060`) | `<PBX_LAN_IP>` |
+| **Outbound Proxy** | **Off / blank** *(do not send `Route: <...;lr>` to C-DOT SBC)* | `<PROXY_LAN_IP>:5060` | Off / blank |
+| **Transport** | **UDP** (`5060`) | **UDP** (`5060`) | UDP (or **TLS `5061` / `sips:`** if PBX has TLS) |
+| **Media Encryption (SRTP)** | **Off / Disabled** | **Off / Disabled** | Optional (`SRTP` / `SDES` if PBX supports) |
+| **Codecs** | **`PCMA` (G.711 A-law)** first, `PCMU` fallback | **`PCMA`**, `PCMU` | `PCMA`, `PCMU` (or `G.722`) |
+| **STUN / ICE / rport** | STUN **Off**, ICE **Off**, `rport` On | STUN **Off**, ICE **Off** | STUN **Off**, ICE **Off** |
+| **Register Expires** | `1200` s (match SBC; avoid rapid retries) | `600–1200` s | `300–600` s |
+
+- **Zoiper notes:** *Settings → Accounts → Add → SIP* → enter `<SIP_USER>@<ISP_SIP_HOST>` and `<SIP_PASSWORD>` → skip auto-probe or pick **SIP UDP** → under *Network* disable STUN/ICE and set *Audio Codecs* to `aLaw` (`PCMA`) + `uLaw` (`PCMU`). Enable *Outbound Proxy* **only** when routing through `siproxd`.
+- **Linphone notes:** *Assistant → Use SIP Account* → Username `<SIP_USER>`, Domain `<ISP_SIP_HOST>`, Transport **UDP** → disable *Media encryption (SRTP)* and *STUN/ICE* → enable `PCMA` (`8 kHz`) first → set *SIP Proxy* only when using `siproxd`.
+- **Avoid cooldown lockouts:** Do **not** register the same ISP account simultaneously on GR6011 `baresip` and Zoiper/Linphone, and avoid spamming repeated failed registrations (some SBCs reply `503` + `Retry-After: 600`).
+
+---
+
+## 9. Double-Router Mode (GR6011 Routing + Second Router Behind It)
+
+If you run a second router in **router mode** (not AP mode) behind a routing **GR6011** (`pon0.202` PPPoE + `fw4` + `192.168.3.1/24`), use **one** of these two layouts:
+
+### Layout 9A — Hybrid Mode: GR6011 Routes Internet, Bridges Only VoIP VLAN (Recommended)
+Cleanest design because it eliminates double-NAT for SIP/RTP completely while keeping PPPoE and `fw4` on the GR6011:
+
+1. **On GR6011:** Remove DHCP `network.voip` (and stop/disable `baresip` / `baresip-rtkfxs`), then transparently L2-bridge **only** the VoIP VLAN between `pon0` and `lan1`:
+   ```sh
+   uci -q delete network.voip
+   uci set network.pon0_<VOIP_VID>=device
+   uci set network.pon0_<VOIP_VID>.type='8021q'
+   uci set network.pon0_<VOIP_VID>.ifname='pon0'
+   uci set network.pon0_<VOIP_VID>.vid='<VOIP_VID>'
+   uci set network.pon0_<VOIP_VID>.name='pon0.<VOIP_VID>'
+   uci set network.br_voip<VOIP_VID>=device
+   uci set network.br_voip<VOIP_VID>.name='br-voip<VOIP_VID>'
+   uci set network.br_voip<VOIP_VID>.type='bridge'
+   uci -q delete network.br_voip<VOIP_VID>.ports
+   uci add_list network.br_voip<VOIP_VID>.ports='pon0.<VOIP_VID>'
+   uci add_list network.br_voip<VOIP_VID>.ports='lan1.<VOIP_VID>'
+   uci set network.voip<VOIP_VID>=interface
+   uci set network.voip<VOIP_VID>.device='br-voip<VOIP_VID>'
+   uci set network.voip<VOIP_VID>.proto='none'
+   uci commit network && /etc/init.d/network reload
+   ```
+   - *Verify:* `brctl show` / `ip link` shows `br-voip<VOIP_VID>` containing `pon0.<VOIP_VID>` and `lan1.<VOIP_VID>`, while `pppoe-wan` stays up on `pon0.202`.
+2. **On the downstream router (OpenWrt example):** Attach a tagged `8021q` interface (`<WAN_IF>.<VOIP_VID>`, `proto='dhcp'`, `defaultroute='0'`, `peerdns='0'`), add a `voip` firewall zone (`input='REJECT'`, `output='ACCEPT'`, `forward='REJECT'`, `masq='0'`, allowing UDP `68`, `5060`, and your RTP port range), route your ISP VoIP CIDRs via `<WAN_IF>.<VOIP_VID>`, add `dnsmasq` split-DNS (`/<ISP_SIP_HOST>/<VOIP_DNS>`) + `rebind_domain='<ISP_SIP_HOST>'`, and run `siproxd` or Asterisk `chan_pjsip` bound to `<WAN_IF>.<VOIP_VID>`.
+   - *Verify:* `ifstatus voip` on the downstream router shows `"up": true` with an ISP private DHCP IP, `nslookup <ISP_SIP_HOST> 127.0.0.1` resolves, and LAN softphones register cleanly through the downstream proxy/PBX.
+
+### Layout 9B — Double-NAT Routed VoIP (No Tagged VLAN on Downstream Router)
+If the downstream router cannot tag `<VOIP_VID>` on its WAN port:
+1. On **GR6011**, apply **Section 8 Option A** (`firewall.voip.masq='1'`, `lan -> voip` forwarding) so `192.168.3.x` reaches the VoIP VLAN. Ensure the downstream router's LAN subnet does **not** overlap `192.168.3.0/24` or your ISP VoIP RFC1918 ranges (e.g., `10.0.0.0/8`, `172.16.0.0/12`).
+2. On the **downstream router**, forward DNS queries for `<ISP_SIP_HOST>` to `192.168.3.1` and allow RFC1918 replies (`rebind_domain='<ISP_SIP_HOST>'`).
+3. If two-way audio fails due to double NAT, run **`siproxd`** or Asterisk on the GR6011 (listening on `192.168.3.1:5060`) or switch to **Layout 9A**.
+
+### Configuring `sips:` (TLS `5061` + SRTP) with ISP SIP Trunks
+- **ISP trunk side (`pon0.<VOIP_VID>`):** Typical FTTH IMS/C-DOT registrars accept **plain SIP over UDP `5060` + RTP only** (no `sips:` TLS on `5061`, no SRTP). Keep the upstream ISP account on **UDP `5060`**, SRTP **off**.
+- **LAN / remote client side (`sips:` TLS + SRTP):** Slim GR6011 builds intentionally exclude `sips:`/SRTP modules (to avoid OpenSSL bloat on `64 MiB` RAM). To use `sips:` TLS + SRTP on Zoiper/Linphone:
+  1. Run a **local PBX** (e.g., Asterisk `chan_pjsip` on a downstream router or LAN server) using **Layout 9A** (or 9B).
+  2. Keep the **ISP trunk** endpoint in plain SIP/UDP (`5060`, `media_encryption=no`, `transport=transport-voip`).
+  3. Enable a separate **LAN TLS transport** (`[transport-tls]`, `protocol=tls`, `bind=<PBX_LAN_IP>:5061`, valid cert/key), set `media_encryption=sdes` (or `dtls`) on local extensions, and point Zoiper/Linphone at `sips:<EXT>@<PBX_LAN_IP>:5061` (or carry plain SIP inside a WireGuard VPN tunnel for zero-certificate encryption).
+- *Verify:* On Asterisk, `pjsip show registrations` shows the ISP trunk `Registered` over UDP while `pjsip show contacts` shows the softphone registered over `TLS`.
+
+---
+
 ## 8. Copy-Paste Prompt for an LLM Assistant
 
 ```text
