@@ -1,6 +1,6 @@
-# Phase 3 Live Silicon Bench Record (`v28`–`v41`) — FXS / `DUSLIC XS`
+# Phase 3 Live Silicon Bench Record (`v28`–`v42`) — FXS / `DUSLIC XS`
 
-Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v41` (`c5d48f1`), plus the offline bring-up sequence and remaining checklist to full FXS calling.
+Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v42` (`5fce301`, GH Actions `51314758695`), plus the offline bring-up sequence and remaining checklist to full FXS calling.
 
 > **Privacy & Legal Boundary:** Zero vendor firmware bytes (`fw_dxs-2.1.3.bin`, `IBB12_R600.BIN`), zero device-specific MACs, zero LLIDs, zero public IPs, zero hostnames, and zero SIP credentials are stored here. Users extract firmware locally from their own stock `mtd5`/`mtd6` backup into `/lib/firmware/dxs/`.
 
@@ -14,7 +14,7 @@ Related docs:
 
 ---
 
-## 1. Verified Live Silicon Results (`v28`–`v41`)
+## 1. Verified Live Silicon Results (`v28`–`v42`)
 
 | Build | Commit | Live Result Summary |
 |---|---|---|
@@ -32,6 +32,7 @@ Related docs:
 | **`v39`** | `9ca320c` | Built via GitHub Actions `51290930746` in **`15m23s`** (down from `26m58s`; `__KERNEL__` guard fix in `fxs_fsm.{h,c}`). **`/dev/rtkfxs0`** (`0600`, single-open, `pcm=1 dxs=1`) registered cleanly on first boot; **`rtkfxs_selftest --status` passed passively** (zero DMA churn). Isolated `v38` hang root cause: **`fw_dl` left `0x8600e60c` dead (`POST_FW_ALIVE=FAIL`)**; skipping `fw_dl` (`w20 0000` + `w06 0084`) made **all 6 BBD TLVs (`1001`,`1020`,`1003`,`1005`,`1008`,`1009`) + RMW readbacks pass** (`ALIVE_AFTER_*=OK`). **`bbd_cal standby` PASSED in `198 ms`!** SDD transitions `0x06 -> 0x00 -> 0x02` (`fw_state=cal-done`, `linefeed=standby`, `cal_done=1`, `dcdc_ok=1`, `dcdc_fault=0`, `fault_latched=0`, `bus_wedged=0`). `ACTIVE` (`sdd_opmode=0x03`) delivered live non-zero PCM RX (`raw_peak=255`, `0x00ff/0x0000` 1-LSB idle floor across `edge`/`xof`/`rof`/`ch` sweeps). |
 | **`v40`** | `5ef60c6` | Built via GitHub Actions `51297292119` in **`12m56s`** (down from `26m58s`). `fw_dl` auto-skipped ROM `mode=2` (`POST_FW_ALIVE=OK`); **`bbd_cal standby` PASSED in `190 ms`** (`cal_done=1`, `dcdc_ok=1`, `sdd_opmode=0x02`). **LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity)!** `ACTIVE`, `PCM_IF=c701`, `PCM_CH=80` (`tx=0, rx=0`), `LOOP=0`: `swap_1khz_pm=998/1000`, `swap_peak=5120`, `raw_peak=250`, `byteswap_rec=1` (`rx_sample_hex=0012 0011 0006 00f6 00ec 00ee 00f9 0009`). Slot sweep: `s=0001` gave `swap_peak=17664` (RX caught low byte on slot 1); `rx=01` gave all `0x0000`. Minor cosmetic `mbx_cap0=0x7b` regression from `DEV_CAP_RD`. |
 | **`v41`** | `c5d48f1` | CI cache slimmed `4.80 GB -> 1.80 GB` (`tc-v3`/`dl-v2`/`feeds`/`ccache`, C-only `/usr/sbin/i2cdetect`, zero Python 3/BlueZ/GLib2/OpenSSL; one-time cold `tc-v3` rebuild `44m28s`). **`rx_byteswap=1` fixed lane alignment:** `1khz_nb_lin` **`pass=1`**, `byteswap_rec=0`, `raw_peak=5120`, `raw_1khz_pm=998/1000` (`1200 1100 0600 f600 ec00 ee00 f900 0900`), zero manual `mbx_raw` pokes. **`rtkfxs_selftest --loopback`: `PASS`** (`tone_hz=1000 peak_amp=8192 energy_share_pm=998 threshold_pm=995`); `--rx-probe`: `rx_frames=8 raw_peak=5120`. **Real 2012 analog phone base plugged in (`laser=0`, `STANDBY`, `dcdc_ok=1`):** live **`hook_events: 0 -> 2 -> 15`** (`reg10=0x0801`, `last_sdd=0x11`); **`rtkfxs_selftest --tone dial`** (`freq_hz=400 ms=2000 frames=200 peak_amp=4096 status=DONE`). |
+| **`v42`** | `5fce301` | Built via GH Actions `51314758695` in **`5m28s`** (5× speedup from `26m58s`). **`rtkfxs_selftest --status` synced live DXS telemetry** (`state=IDLE (3) fw_loaded=1 linefeed=STANDBY (1) hook=on-hook fault=NONE (0) fw_ver=0x02010300`), **`rx_overruns=0 tx_underruns=0 dma_errors=0`**. Live logs confirmed `DXS hook FLASH`, `ON_HOOK`, and `SDD 0x11`. **`2500 ms` capped `25 Hz` `ring_test`** auto-stopped cleanly back to `STANDBY`; 2012 analog phone base displayed **`LINE IN USE`** on screen (loaded loopback `829/1000` vs `998/1000` unloaded). |
 
 ### 1.1 `v31`–`v32` PCM Controller Verification (`0x18008000..0x180080e0`, GISR `17`)
 
@@ -123,5 +124,6 @@ echo 0 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop
 - [x] **`v39` live silicon milestone (`9ca320c`, GH Actions `51290930746`, `15m23s`):** `/dev/rtkfxs0` (`0600`, `pcm=1 dxs=1`) + passive `--status` OK; `fw_dl` isolated as `0x8600e60c` hang (`POST_FW_ALIVE=FAIL`); skipping `fw_dl` passed all 6 BBD TLVs + RMW readbacks (`ALIVE_AFTER_*=OK`); **`bbd_cal standby` PASSED in `198 ms`** (`0x06 -> 0x00 -> 0x02`, `cal_done=1`, `dcdc_ok=1`, `bus_wedged=0`); `ACTIVE` delivered non-zero PCM RX (`raw_peak=255`, `0x00ff/0x0000` idle floor).
 - [x] **`v40` live `1 kHz` audio `pass=1` (`5ef60c6`, GH Actions `51297292119`, `12m56s`):** `fw_dl` auto-skipped ROM `mode=2` (`POST_FW_ALIVE=OK`); `bbd_cal standby` in `190 ms`; **`swap_1khz_pm=998/1000`**, `swap_peak=5120`, `raw_peak=250`, `byteswap_rec=1` (`PCM_IF=c701`, `PCM_CH=80`, `tx=0, rx=0`, `LOOP=0`).
 - [x] **`v41` lane alignment, `/dev/rtkfxs0` loopback, 400 Hz dial tone & CI slimming (`c5d48f1`):** cache `4.80 GB -> 1.80 GB` (C-only `/usr/sbin/i2cdetect`, cold `tc-v3` `44m28s`); **`1khz_nb_lin` `pass=1` (`998/1000`, `byteswap_rec=0`, `raw_peak=5120`)**; **`rtkfxs_selftest --loopback`: `PASS` (`998/1000`)**; `--rx-probe` `rx_frames=8 raw_peak=5120`; real 2012 analog phone **`hook_events: 0 -> 2 -> 15`** + **`--tone dial` `400 Hz` `DONE`**.
-- [ ] **`v42` remaining items:** preserve `CAP0`/`cap1`/`hw_rev`/`fw_ver` on `fw_dl` auto-skip, `<= 2.5 s` capped `25 Hz` ring burst, `rtkfxs_selftest --status` live telemetry sync, idle overrun/underrun counter fix, opt-in `baresip` LAN call, and final `laser=1` EPON coexistence test.
+- [x] **`v42` live telemetry, zero idle errors & `2500 ms` ring burst (`5fce301`, `5m28s` build):** `--status` showed `IDLE`/`STANDBY`/`fw_ver=0x02010300` + `0/0/0` counters; `DXS hook FLASH`/`ON_HOOK`/`SDD 0x11` logged; `ring_test` auto-stopped to `STANDBY`; phone showed `LINE IN USE` (loaded loopback `829/1000` vs `998/1000` unloaded).
+- [ ] **Final verification before optimization pass:** live VoIP credentials SIP call test + `laser=1` Phase 2+3 coexistence check (see [`RELEASES.md`](RELEASES.md)).
 - [ ] **Handset + `baresip`**: verify hook/flash, India/BSNL `400 Hz` dial tone + DTMF, `25 Hz` ring + ring-trip (`<= 3 s` test burst), and LAN -> SIP 2-way call within the `64 MiB` DDR2 budget.

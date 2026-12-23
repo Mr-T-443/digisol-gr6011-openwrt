@@ -37,6 +37,16 @@ Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC c
 
 ---
 
+---
+
+## Release Editions & Weekly Builds
+
+Two lean SquashFS editions ship with dual-mode [`luci-app-onu`](https://github.com/Mr-T-443/luci-app-onu) (auto-detects native `rtl9603d-pon` telemetry on DG-GR6011 and preserves SFP ONU support):
+
+- **Full (`gr6011-full-fxs.config`)** — PON (`oamd`) + FXS (`/dev/rtkfxs0`, `rtkfxs-selftest`) + lean LuCI (`luci-light`, `luci-app-onu`). Optional `baresip` + `baresip-mod-rtkfxs` opt-in snippet documented in [`docs/RELEASES.md`](docs/RELEASES.md).
+- **PON-Only (`gr6011-pon-only.config`)** — PON (`oamd`) + lean LuCI, no FXS drivers/packages (use Zoiper/Linphone over LAN/WAN).
+- **Weekly Monday Auto-Build (`weekly-release.yml`)** — Builds both editions every Monday (`03:00 UTC`), publishes `weekly-YYYY-MM-DD` with `sha256sums` and `profiles.json`, and uploads verbose `V=s` logs on failure.
+
 ## Building from Scratch
 
 Pinned OpenWrt commit: **`b4e9ce1383970bbc50b59e082eefb453ff5f34e3`** (`Linux 6.18.68`, `mips_24kc_musl` big-endian).
@@ -120,6 +130,7 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 
 ## Documentation Index
 
+- [`docs/RELEASES.md`](docs/RELEASES.md) — Two release editions (`full-fxs` / `pon-only`) & weekly Monday auto-builds
 - [`docs/CHANGELOG-AND-NEXT-STEPS.md`](docs/CHANGELOG-AND-NEXT-STEPS.md) — `v1`→`v28` changelog, recovery & roadmap
 - [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) — Reproducible local / external server build guide
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide
