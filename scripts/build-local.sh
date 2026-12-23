@@ -111,7 +111,7 @@ if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ] && [ "${CONFIG_FILE}" != "g
 fi
 
 # For pon-only builds, cleanly disable kernel FXS drivers in config-6.18 after applying phase1.patch.
-if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ]; then
+if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-voip.config" ]; then
   sed -i \
     -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
     -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \

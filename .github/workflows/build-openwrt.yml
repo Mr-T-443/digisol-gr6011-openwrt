@@ -93,7 +93,7 @@ jobs:
             openwrt-feeds-
 
       - name: Cache OpenWrt telephony feed
-        if: contains(github.event.inputs.config_file || '', 'voip') || contains(github.event.inputs.config_file || '', 'aio-gui') || contains(github.event.inputs.config_file || '', 'headless-bridge-fxs')
+        if: contains(github.event.inputs.config_file || '', 'voip') || contains(github.event.inputs.config_file || '', 'aio-gui') || contains(github.event.inputs.config_file || '', 'headless-bridge-fxs') || contains(github.event.inputs.config_file || '', 'headless-rb-fxs') || contains(github.event.inputs.config_file || '', 'headless-rb-voip')
         uses: actions/cache@v6
         with:
           path: openwrt/feeds/telephony
@@ -176,7 +176,7 @@ jobs:
             grep -E '^#define (RX|TX)_RING_SIZE' openwrt/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
             grep '^FEATURES' openwrt/target/linux/realtek/rtl960x/target.mk
           fi
-          if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ]; then
+          if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-voip.config" ]; then
             sed -i \
               -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
               -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
@@ -223,7 +223,7 @@ jobs:
           cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_PACKAGE_(libopenssl|libmbedtls|libatomic|libre|baresip|pon-track)=)' openwrt/.config || true
+          grep -E '^(CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(libopenssl|libmbedtls|libatomic|libre|baresip|pon-track|firewall4|uboot-envtools|odhcp6c)=)' openwrt/.config || true
           grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_KERNEL_DEBUG_INFO|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs|luci-light|luci-app-onu|onud)=)' openwrt/.config || true
 
       - name: Download sources

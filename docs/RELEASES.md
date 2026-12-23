@@ -83,3 +83,19 @@ All 4 editions target **OpenWrt snapshot `b4e9ce1`** (`Linux 6.18.68`, `mips_24k
 - **`aio-gui-nofxs` (`51396705006`, `ef0a059`):** **`6,660,367 B` (`6.35 MiB`)**, SHA `5342e9064115e41befec1af5e038f761032be05c61153805d0eabf4c720caf14` · Live: zero `/dev/rtkfxs0`/`rtkfxs.so`/`libcrypto`/`libssl`, `baresip VmRSS 1,892 kB` (`taskset 1`), `luci.onu` online, `oamd` `state up`, `/overlay 7.7M free`.
 - **`headless-bridge-fxs` (`51396718278`, `ef0a059`):** **`5,849,359 B` (`5.58 MiB`)**, SHA `718dca26f7d974e376845a1ff590dcdefeaa64bf74059aa833c55e1ae499bbca` · Live: `topology=bridge`, zero GUI/PPP/dnsmasq/OpenSSL, `1kHz` **`pass=1` (`997/1000`)**, `MemAvailable 32,532 kB`, `/overlay 8.5M free`, `green:wan [netdev] pon0`, `eth0` IRQ `2/2`.
 - **`headless-bridge-bare` (`51385957100`, `8310a93`):** **`4,985,103 B` (`4.75 MiB`)**, SHA `ddd95d49a3a02cd9b26d5a805d17b3326bcefdccd77ff66336fb3f04342552ad` · Live: `55` pkgs, `1` kmod (`16 KiB`), `MemAvailable 34,048 kB` (`oamd up`), `/overlay 9.3M free`, `pon-track OPERATIONAL`.
+
+---
+
+## 7-Edition Release Matrix (Phase 6 — Slim Defaults + Route/Bridge Headless)
+
+Every edition uses `-Os` kernel (`CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y`), `CONFIG_SLUB_TINY=y`, `RX 256 / TX 512` GMAC rings, C-only `i2c-tools`, tiny C11 `pon-track`, `gr6011-setup` (EPON-only onboarding), verified `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`), and drops `uboot-envtools`, `ubi-utils`, `ustp`, `python`, and `libopenssl`. VoIP editions reuse existing `libmbedtls` (`libmbedcrypto`).
+
+| Edition | Config File | GUI | FXS | VoIP | Route (`fw4`/`ppp`/`dnsmasq`) | Default Mode |
+|---|---|---|---|---|---|---|
+| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Lean LuCI | Yes | Yes (`rtkfxs.so`) | `ppp`/`dnsmasq`/`odhcp6c`/`iperf3` *(no fw4)* | Standalone |
+| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Lean LuCI | No | Yes (SIP) | `ppp`/`dnsmasq`/`odhcp6c`/`iperf3` *(no fw4)* | Standalone |
+| **`headless-bridge-fxs`** | `gr6011-headless-bridge-fxs.config` | No | Yes | Yes (`rtkfxs.so`) | None (no `odhcp6c`) | Bridge default |
+| **`headless-bridge-bare`** | `gr6011-headless-bridge-bare.config` | No | No | No | None (no `odhcp6c`) | Bridge bare-metal |
+| **`headless-rb-fxs`** | `gr6011-headless-rb-fxs.config` | No | Yes | Yes (`rtkfxs.so`) | Yes (`fw4` + `ppp` + `dnsmasq` + `odhcp6c`) | Route/Bridge |
+| **`headless-rb-nofxs`** | `gr6011-headless-rb-nofxs.config` | No | No | No | Yes (`fw4` + `ppp` + `dnsmasq` + `odhcp6c`) | Route/Bridge |
+| **`headless-rb-voip`** | `gr6011-headless-rb-voip.config` | No | No | Yes (SIP) | Yes (`fw4` + `ppp` + `dnsmasq` + `odhcp6c`) | Route/Bridge |

@@ -35,4 +35,12 @@ if printf '\n\n9999\n0\nn\n' | "$setup" --dry-run --out-dir "$tmp/t4" 2>/dev/nul
 	echo "FAIL: accepted invalid VLAN" >&2; exit 1
 fi
 
+# Test 4: invalid VoIP/VLAN priority rejection & syntax check on rb/fw4 snippet
+if printf '\n\n202\n9\nn\n' | "$setup" --dry-run --out-dir "$tmp/t5" 2>/dev/null; then
+	echo "FAIL: accepted invalid VLAN priority" >&2; exit 1
+fi
+grep -q 'headless-rb-fxs|headless-rb-voip' "$setup"
+grep -q 'Configured SIP-only /etc/baresip/accounts' "$setup"
+grep -q 'firewall.wan.masq' "$setup"
+
 echo "gr6011-setup tests passed"

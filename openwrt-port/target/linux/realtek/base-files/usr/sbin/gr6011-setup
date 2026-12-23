@@ -35,14 +35,15 @@ done
 edition="unknown"
 [ -r "$edition_file" ] && IFS= read -r edition < "$edition_file"
 case "$edition" in
-	headless-bridge-*) default_bridge=yes ;;
-	*) default_bridge=no ;;
+	headless-bridge-*) default_bridge=yes; default_rb=no ;;
+	headless-rb-*) default_bridge=no; default_rb=yes ;;
+	*) default_bridge=no; default_rb=no ;;
 esac
 has_ppp=no
 [ -x /usr/sbin/pppd ] && has_ppp=yes
 has_voip=no
 case "$edition" in
-	aio-gui-fxs|aio-gui-nofxs|headless-bridge-fxs|full-fxs-voip) has_voip=yes ;;
+	aio-gui-fxs|aio-gui-nofxs|headless-bridge-fxs|headless-rb-fxs|headless-rb-voip|full-fxs-voip) has_voip=yes ;;
 esac
 [ -x /usr/bin/baresip ] && has_voip=yes
 
@@ -107,6 +108,7 @@ ask_secret() {
 echo "=== DIGISOL DG-GR6011 EPON Setup (edition: ${edition}) ===" >&2
 echo "Note: EPON only — GPON is untested and not supported by this wizard." >&2
 [ "$default_bridge" = yes ] && echo "Default mode: transparent L2 bridge (leave PPPoE username blank)." >&2
+[ "$default_rb" = yes ] && echo "Default mode: route/bridge (enter PPPoE username for route+NAT, or leave blank for L2 bridge)." >&2
 
 # 1. WAN PPPoE MAC
 wan_mac=$(ask "WAN PPPoE MAC (xx:xx:xx:xx:xx:xx, blank to keep default)" "" | tr 'A-F' 'a-f')
@@ -232,7 +234,37 @@ set network.wan.peerdns='1'
 set network.wan.defaultroute='1'
 set network.wan.auto='1'
 EOF
-	if [ ! -x /sbin/fw4 ] && [ ! -x /usr/sbin/fw4 ] && [ ! -x /sbin/fw3 ]; then
+	if [ -x /sbin/fw4 ] || [ -x /usr/sbin/fw4 ]; then
+		[ -f /etc/config/firewall ] || touch /etc/config/firewall
+		uci -q batch <<-EOF_FW
+			set firewall.@defaults[0]=defaults
+			set firewall.@defaults[0].syn_flood='1'
+			set firewall.@defaults[0].input='ACCEPT'
+			set firewall.@defaults[0].output='ACCEPT'
+			set firewall.@defaults[0].forward='REJECT'
+			set firewall.lan=zone
+			set firewall.lan.name='lan'
+			delete firewall.lan.network
+			add_list firewall.lan.network='lan'
+			set firewall.lan.input='ACCEPT'
+			set firewall.lan.output='ACCEPT'
+			set firewall.lan.forward='ACCEPT'
+			set firewall.wan=zone
+			set firewall.wan.name='wan'
+			delete firewall.wan.network
+			add_list firewall.wan.network='wan'
+			add_list firewall.wan.network='wan6'
+			set firewall.wan.input='REJECT'
+			set firewall.wan.output='ACCEPT'
+			set firewall.wan.forward='REJECT'
+			set firewall.wan.masq='1'
+			set firewall.wan.mtu_fix='1'
+			set firewall.lan_wan=forwarding
+			set firewall.lan_wan.src='lan'
+			set firewall.lan_wan.dest='wan'
+			commit firewall
+		EOF_FW
+	elif [ ! -x /sbin/fw3 ]; then
 		echo "Warning: no firewall installed; use bridge mode behind a router for public IP safety." >&2
 	fi
 else
@@ -270,6 +302,20 @@ set network.voip.peerdns='0'
 EOF
 		SIP_USER="$voip_user" SIP_PASSWORD="$voip_pass" \
 			SIP_REGISTRAR="${voip_host}:${voip_port}" "$voip_setup"
+	elif [ -x /usr/bin/baresip ]; then
+		uci -q batch <<EOF
+set network.voip=interface
+set network.voip.device='pon0.${voip_vid}'
+set network.voip.proto='dhcp'
+set network.voip.defaultroute='0'
+set network.voip.peerdns='0'
+EOF
+		mkdir -p /etc/baresip && chmod 700 /etc/baresip
+		printf 'sip_listen 0.0.0.0:5060\nsip_transports udp\ncall_max_calls 1\nmodule_path /usr/lib/baresip/modules\nmodule g711.so\nmodule stdio.so\nmodule_app account.so\nmodule_app menu.so\n' > /etc/baresip/config
+		printf '<sip:%s@%s:%s>;auth_user=%s;auth_pass=%s;regint=3600;audio_codecs=PCMA/8000/1,PCMU/8000/1\n' \
+			"$voip_user" "$voip_host" "$voip_port" "$voip_user" "$voip_pass" > /etc/baresip/accounts
+		chmod 600 /etc/baresip/config /etc/baresip/accounts
+		echo "Configured SIP-only /etc/baresip/accounts (no onboard FXS driver on ${edition})." >&2
 	else
 		uci -q batch <<EOF
 set network.br_voip${voip_vid}=device
@@ -291,5 +337,6 @@ unset pppoe_pass voip_pass
 
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune start
 [ -x /etc/init.d/network ] && /etc/init.d/network reload
+[ -x /etc/init.d/firewall ] && [ -n "$pppoe_user" ] && /etc/init.d/firewall enable && /etc/init.d/firewall reload
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable && /etc/init.d/oamd restart
 echo "Setup applied. Run 'pon-track' to monitor EPON optical/OAM metrics." >&2

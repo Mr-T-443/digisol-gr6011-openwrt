@@ -43,6 +43,7 @@ edition="unknown"
 [ -r /etc/gr6011-edition ] && IFS= read -r edition < /etc/gr6011-edition
 case "$edition" in
 	headless-bridge-*) default_topo="bridge" ;;
+	headless-rb-*) default_topo="route-bridge" ;;
 	*) default_topo="standalone" ;;
 esac
 if [ ! -f /etc/config/gr6011 ]; then
