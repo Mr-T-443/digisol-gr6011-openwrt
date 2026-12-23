@@ -6,7 +6,8 @@ START=98
 
 start() {
 	local target mtd_idx mnt_dir bin
-	target=$(find /sys/kernel/debug -name init_from_bin 2>/dev/null | head -n1)
+	target="/sys/kernel/debug/i2c/i2c-0/0-0050/init_from_bin"
+	[ -w "$target" ] || target=$(find /sys/kernel/debug -name init_from_bin 2>/dev/null | head -n1)
 	[ -n "$target" ] || return 0
 
 	mtd_idx=$(grep '"config"' /proc/mtd | cut -d: -f1 | tr -d 'mtd')

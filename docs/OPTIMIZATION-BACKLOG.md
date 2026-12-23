@@ -151,3 +151,23 @@ gr6011-fxs-check
 - **Modules / IRQs:** `33 (584 KiB) / 25 netfilter (424 KiB)` -> **`7 (136 KiB) / 0 netfilter`**; `pcm_idle` freed `pcm0` IRQ `17` (`200 -> 0 IRQ/s`, `PCMCR=0x0000380d` clocked, zero `0xf1f1` wedge); `NO_HZ_IDLE` cut idle `timer@3200` to `~28.5 Hz`.
 - **Functional:** `oamd state up` (`6 s`, `dereg=0`, `ERR: 0`), `laser` `"1"`/`"0"` write OK, VLAN `202` PPPoE `ping 1.1.1.1` `5/5` (`7.15 ms` avg), `io_mode_en=0x000050d0`, `sds_cfg=0x0000000c`, `fw_ver=0x02010300`, `1khz_nb_lin` **`pass=1` (`997/1000`, `raw_peak=5120`, `byteswap_rec=0`)**, `rtkfxs_selftest --loopback` **`PASS` (`997/1000`)**.
 - **Follow-up fixes in this commit:** keep `PCM_CH` enabled when disabling `dxs_loop` (`pcm_configured`), add `/etc/hotplug.d/net/10-gr6011-irq` to keep `eth0` IRQ `26` on `CPU1` (`2`/`2`) + `rps_cpus=0`, and scope CI cache pruning to `--ref "${GITHUB_REF}"`.
+
+---
+
+## 6. Pass 2 (`feat/opt-pass2`, 2026-12-23)
+
+- **Manifest reverse-dep audit (live `apk info -r` on `ecba19d`):**
+  - `ubi-utils` (`225 KiB` unpacked): removed cleanly on GR6011 release builds by stripping `nand ` from `rtl960x/target.mk` `FEATURES` at build time (shared `rtl960x` untouched).
+  - Kept intentionally (hard upstream deps, `0 B` runtime RAM): `libiwinfo*`/`rpcd-mod-iwinfo` (`85 KiB`, required by `luci-mod-status` & `luci-mod-network`), `luci-lib-uqr` (`13 KiB`, required by `luci-mod-network`), `onud` (`32 KiB`, required by `luci-app-onu`, disabled via `S95onud`).
+- **Kernel pruning (`gr6011-kernel-slim.frag`, GR6011 release builds only):**
+  - Added `CONFIG_LOG_BUF_SHIFT=16` (`64 KiB` vs `>20 KiB` boot dmesg) and unset `BLK_DEV_RAM`, `NET_SELFTESTS`, `CRYPTO_LZO`/`LZO_*`, `CRYPTO_ZSTD`/`ZSTD_*`, `EXTCON`, `HARDWARE_WATCHPOINTS`, `MTD_CFI_ADV_OPTIONS`, `MTD_JEDECPROBE`, and `MTD_SPLIT_{BRNIMAGE,EVA,TPLINK}_FW`.
+  - **Intentionally kept:** `CONFIG_DEBUG_FS=y` (required by `gr6011-bosa`, `gr6011-tune`, `luci-app-onu`), `CONFIG_REALTEK_THERMAL=y` (live `thermal_zone0` reads `40.0 °C`), and `CONFIG_JFFS2_SUMMARY` (already enabled in `dmesg`).
+- **GMAC ring sizing (GR6011 release builds only, env-overridable via `GR6011_GMAC_{RX,TX}_RING`):**
+  - `RX_RING_SIZE`: `1024 -> 256` (`> 3 ms` @ `1 Gbps` / `1500 B`, estimated `~1.5–1.8 MiB` pinned SKB RAM saved).
+  - `TX_RING_SIZE`: `2048 -> 512` (shrinks descriptor rings from `48 KiB -> 12 KiB` for better `128 KiB` L2 locality).
+  - *Note:* Live `1 Gbps` throughput ceiling verification (`256/512` vs `512/1024` vs `1024/2048`) and `SLUB_TINY` A/B remain pending swap from the `100M` bench cable to a `1G` cable.
+- **Boot & sysctl tightening:**
+  - `gr6011-bosa`: probe direct `/sys/kernel/debug/i2c/i2c-0/0-0050/init_from_bin` before falling back to `find`.
+  - `99-gr6011`: disable `rtl9607c_sw_commit` (single-bank SPI-NOR, no `fw_env.config` / dual-boot env slots).
+  - `99-gr6011.conf`: `vm.vfs_cache_pressure=120`, `net.core.{r,w}mem_default=131072`, `net.core.{r,w}mem_max=524288` (down from `4 MiB`).
+- **SquashFS compression note:** `include/image.mk` in pinned OpenWrt `b4e9ce1` supports `gzip` and `xz` (not `zstd`); keeping `xz` `256 KiB` block size in Pass 2 for clean apples-to-apples byte comparison against `ecba19d` (`6,058,255 B` `full-fxs`, `5,988,623 B` `pon-only`).

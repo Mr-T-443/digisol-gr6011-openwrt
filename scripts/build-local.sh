@@ -92,6 +92,12 @@ if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr60
   if [ -f "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" ]; then
     cat "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" >> "${OW}/target/linux/realtek/rtl960x/config-6.18"
   fi
+  # Drop unused SPI-NAND feature on GR6011 SPI-NOR releases (removes ubi-utils ~225 KiB unpacked).
+  sed -i 's/^FEATURES+=nand /FEATURES+=/' "${OW}/target/linux/realtek/rtl960x/target.mk"
+  # Right-size GMAC rings for 64 MiB DDR2 / 128 KiB L2 (~1.5-1.8 MiB pinned RX SKB savings; >3 ms @ 1 Gbps).
+  RX_RING="${GR6011_GMAC_RX_RING:-256}"
+  TX_RING="${GR6011_GMAC_TX_RING:-512}"
+  sed -i     -e "s/^#define RX_RING_SIZE[[:space:]]\+1024/#define RX_RING_SIZE\t\t${RX_RING}/"     -e "s/^#define TX_RING_SIZE[[:space:]]\+2048/#define TX_RING_SIZE\t\t${TX_RING}/"     "${OW}/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c"
 fi
 
 # For pon-only builds, cleanly disable kernel FXS drivers in config-6.18 after applying phase1.patch.
