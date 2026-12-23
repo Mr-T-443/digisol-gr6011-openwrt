@@ -204,3 +204,18 @@ gr6011-fxs-check
 ### Phase 4 Live Silicon Results (`e6cc7a7`, GH `51380328399` / `51380352044`, 2026-12-23)
 - **Artifacts:** `full-fxs` **`5,808,399 B` (`5.54 MiB`, `26912a7b...`)** · `full-fxs-voip` **`7,983,375 B` (`7.61 MiB`, `bf0cae70...`)**; zero `firewall`/`firewall4`/`ustp`/netfilter/`python`/`ubi-utils`.
 - **Live verified (`full-fxs-voip`):** `/etc/config/gr6011` `-rw-------` (`0600`), `/etc/config/dropbear` `-rw-------`, `/dev/rtkfxs0` `crw-------`, `system.led_internet` bound to `green:wan` / `netdev` / `pon0` (`link tx rx`), `/usr/bin/taskset 1 /usr/bin/baresip` pinned to mask `1` (`CPU0`), `MemTotal 52,500 kB`, **`MemFree 29,488–30,096 kB`**, **`MemAvailable 32,264–32,488 kB`**, `Slab 7,644 kB`, `7` modules / `0` netfilter, `ERR: 0`.
+
+---
+
+## 8. Phase 5 & Phase 6 Slimming Results (2026-12-23)
+
+- **Phase 5 (`be3ec8b`, OpenSSL-free MbedTLS `libre 4.9.0`):** Replaced `libopenssl3` (`~4.4 MiB` unpacked) with existing `libmbedtls21` (`libmbedcrypto.so.16`). `baresip VmRSS` fell **`5,376 -> 1,924 kB` (`-64.2%`)** on `aio-gui-fxs` (`1,892 kB` on `aio-gui-nofxs`); `headless-bridge-bare` hit `4,985,103 B` (`55` pkgs, `MemAvailable 34,048 kB`, `/overlay 9.3M free`).
+- **Phase 6 pre-IPv6 (`59bc0fa`, GH `51402765859` — `-Os` + `CONFIG_SLUB_TINY=y` + drop `uboot-envtools`):**
+  - `aio-gui-fxs`: `6,668,559 -> 6,258,959 B` (`-409,600 B`, `-6.14%`)
+  - `aio-gui-nofxs`: `6,660,367 -> 6,250,767 B` (`-409,600 B`, `-6.15%`)
+  - `headless-bridge-fxs`: `5,849,359 -> 5,415,183 B` (`-434,176 B`, `-7.42%`)
+  - `headless-bridge-bare`: `4,985,103 -> 4,550,927 B` (`-434,176 B`, `-8.71%`)
+- **Phase 6 dual-stack IPv4/IPv6 (`7de4179`, GH `51412710629` — `odhcp6c` + `odhcpd-ipv6only` on all 7):**
+  - Incremental flash cost: **`+48–52 KiB`** (`odhcpd-ipv6only`), **`+80 KiB`** on `headless-bridge-*` (adds `odhcp6c` + `odhcpd-ipv6only`).
+  - Live `headless-rb-fxs` (`fw4` + `dnsmasq` + jailed `odhcpd` + `oamd` `laser=0`): `MemTotal 53,776 kB`, `MemFree 29,268 kB`, **`MemAvailable 32,556 kB`**, `/overlay 8.1M free`, `lsmod=37`, `rtkfxs_selftest --loopback` `PASS` (`997/1000`).
+- **Remaining optional benchmarks:** `1 Gbps` `iperf3` GMAC ring A/B (`256/512` vs `512/1024` vs `1024/2048`), idle `PWR-01` wattage, visual `pon`/`los`/`phone` LED confirmation, `btn,reset` press test, and GPON `O1 -> O5` OMCI.

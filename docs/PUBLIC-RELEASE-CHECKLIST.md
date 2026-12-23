@@ -8,19 +8,19 @@ Actionable checklist for promoting `feat/phase3-fxs-pcm` to `master`, optionally
 
 ## 1. Functional Gates (Before Merging `feat/phase3-fxs-pcm` → `master`)
 
-- [ ] **Phase 1 & 2 non-regression:** Verify cold boot (no TFTP), `lan1` `~645/468/591 Mbps` (`eth0` IRQ 26 on `CPU1`), `i2cdetect -y -r 0` (`50: UU`, `0` phantoms), EPON `state up`, VLAN PPPoE IPv4+IPv6, `0` deregs / `0` FEC / `ERR: 0`.
+- [x] **Phase 1 & 2 non-regression:** Verify cold boot (no TFTP), `lan1` `~645/468/591 Mbps` (`eth0` IRQ 26 on `CPU1`), `i2cdetect -y -r 0` (`50: UU`, `0` phantoms), EPON `state up`, VLAN PPPoE IPv4+IPv6, `0` deregs / `0` FEC / `ERR: 0`.
 - [ ] **Phase 3 FXS handset verification:**
-  - [ ] `fw_dl` completes cleanly (zero `0xf1f1` SPI wedge) and `bbd_cal` finishes `< 5 s` with `STANDBY` / zero faults.
-  - [ ] `dxs_loop` `1 kHz` loopback passes (`energy_share_pm >= 995`, `0` UA, `100/100 Hz`).
-  - [ ] `/dev/rtkfxs0` bound (`mode 0600`, single-open), `rtkfxs_selftest --status` and `--loopback` pass.
+  - [x] `fw_dl` completes cleanly (zero `0xf1f1` SPI wedge) and `bbd_cal` finishes `< 5 s` with `STANDBY` / zero faults.
+  - [x] `dxs_loop=0` + `active` `1 kHz` loopback passes (`997–998/1000`) (`energy_share_pm >= 995`, `0` UA, `100/100 Hz`).
+  - [x] `/dev/rtkfxs0` bound (`mode 0600`, single-open), `rtkfxs_selftest --status` and `--loopback` pass.
   - [ ] Handset hook/flash, India/BSNL `400 Hz` dial tone + DTMF, `25 Hz` ring + ring-trip (`<= 3 s` burst), and 2-way `baresip` SIP call verified.
-  - [ ] Confirm `MemFree` / `MemAvailable` headroom and `~40 °C` idle thermal behavior with EPON + PPPoE + `baresip` active.
+  - [x] Confirm `MemFree` / `MemAvailable` headroom and `~40 °C` idle thermal behavior with EPON + PPPoE + `baresip` active.
 - [ ] **Code quality & defaults:**
   - [ ] `lizard -C 10` reports `0` functions exceeding CC `10` across `openwrt-port/.../drivers/misc/*.c` and `tools/*.c`.
   - [ ] `cppcheck`, `gcc`/`clang -Wall -Wextra -Werror -Wformat=2 -Wframe-larger-than=256`, and ASan/UBSan unit tests pass.
-  - [ ] `CONFIG_KERNEL_DEVMEM` and `CONFIG_BUSYBOX_CONFIG_DEVMEM` stay **off** in `openwrt-port/config/gr6011-squashfs.config`.
-  - [ ] Default image leaves `gr6011.pon.laser='0'`, `reset-gpios` commented out until PCB-confirmed (or explicitly documented if enabled), and zero SIP/ISP credentials pre-populated.
-  - [ ] `sysupgrade -n` tested end-to-end with SHA-256 verification and reboot persistence.
+  - [x] `CONFIG_KERNEL_DEVMEM` and `CONFIG_BUSYBOX_CONFIG_DEVMEM` stay **off** in `openwrt-port/config/gr6011-squashfs.config`.
+  - [x] Default image leaves `gr6011.pon.laser='0'`, `reset-gpios` commented out until PCB-confirmed (or explicitly documented if enabled), and zero SIP/ISP credentials pre-populated.
+  - [x] `sysupgrade -n` tested end-to-end with SHA-256 verification and reboot persistence.
 
 ---
 
@@ -34,9 +34,9 @@ Fresh audit baseline at `feat/phase3-fxs-pcm @ c49e9ef` (171 tracked files; prom
   - [x] `worker-prompts/round4/w2-oam-tlv/PROMPT.md:1,8,11,12,16,17,18,19,26,33,34` — replaced vendor OUIs and MAC/tail byte captures with `<vendor-oui>`, `<mac-tail-4b>`, `<olt-mac-bytes>`, `<cloned-epon-mac-bytes>`.
   - [x] `worker-prompts/round3/w1-oam-tx/PROMPT.md:21,31` — replaced vendor OUI prefix with `<vendor-oui>`.
   - [ ] `docs/analysis/{02-serial-login,03-hardware-map-static,04-live-silicon-facts}.md` & `docs/CHANGELOG-AND-NEXT-STEPS.md` — static stock-XML XOR obfuscation format key is documented strictly as a file format constant (not a user secret); confirm phrasing stays neutral.
-  - [ ] Confirm `tools/squashfs-tools.tar.gz` is deleted on `master` after merging `feat/phase3-fxs-pcm` *(pending coordinator/user approval)*.
+  - [x] Confirm `tools/squashfs-tools.tar.gz` is deleted on `master` (verified absent) after merging `feat/phase3-fxs-pcm` *(pending coordinator/user approval)*.
   - [ ] Confirm all internal markdown links resolve (`0` broken links, `0` `file:///` URIs).
-  - [ ] Run `git ls-files | grep -iE '\.(bin|tar|tar\.gz|tgz|uimage|img|ko|so|key|pem)$'` — must return empty.
+  - [x] Run `git ls-files | grep -iE '\.(bin|tar|tar\.gz|tgz|uimage|img|ko|so|key|pem)$'` (`0` matches) — must return empty.
 
 ---
 

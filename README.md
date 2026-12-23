@@ -6,7 +6,7 @@ Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC c
 
 ---
 
-## Feature Support & Status (through `v28` / `a83a81c`)
+## Feature Support & Status (Phase 6 — 7-Edition Dual-Stack IPv4/IPv6)
 
 | Area | Status | Verified Details |
 |---|---|---|
@@ -16,8 +16,8 @@ Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC c
 | **BOSA I2C & DDM (`GN25L95`)** | **DONE (`v12`/`v20`)** | Native zero-phantom `i2c-0` (`mst1`, `IO_MODE_EN` `BIT(12)`, `50: UU`), Semtech `GN25L95` `hwmon0` DDM, cold-boot calibration loaded read-only from `mtd3:rtkbosa_k.bin` by `gr6011-bosa`. |
 | **Native EPON + CTC OAM + PPPoE** | **DONE (`v27`)** | `SDS_CFG=0x0c`, `IO_GPIO_EN=0x3c`, `gpio0-2` `tx-disable-gpios` (HIGH = laser OFF by default), `PBO_US` scheduler (`T-CONT 0`, `QMAP`, `SID2QID`), `oamd` (`state up`, `oam_complete=1`, `ctc_version 0x30`), isolated `pon0`, VLAN `202` PPPoE (IPv4 + IPv6). Live-tested at `101 Mbps` (4-stream HTTP, `~5.7–7.2 ms` ping, `2.5 h` soak with `0` deregs, `0` FEC errors, `ERR: 0`, `22.9 MiB` free RAM). |
 | **Native GPON (`O1 -> O5`)** | Partial (`v18`) | GPON MAC wakes (`O1_INITIAL`), PBO US/DS reach `INIT_DONE=1`, `/sys/class/pon/pon0` & `/dev/pon0omci0` live. Full `O1 -> O5` OMCI/PLOAM activation is not yet completed. |
-| **FXS / VoIP (`DUSLIC XS`)** | In progress (`v28`/`v29`) | PCM register map (`0x18008000..0xe0`, GISR `17`), `IO_MODE_EN` `BIT(14)`, VoIP SPI (`0x18009000`), `/dev/rtkfxs0` UAPI + safety FSM + `baresip` template ready. **Stage 0 & 2 passed live on `v28`** (zero writes at probe); active PCM DMA + `0x18009000` DXS SPI probe (`v29`) are in progress. |
-| **Release Hardening** | Planned | Final `CONFIG_DEVMEM` audit (already omitted from squashfs), LED mapping (`pon`/`los`/`phone`), and `sysupgrade -n` soak. |
+| **FXS / VoIP (`DUSLIC XS`)** | **DONE (`v42` / Phase 5–6)** | `/dev/rtkfxs0` (`0600`), `bbd_cal standby` (`~190–200 ms`, `fw_ver=0x02010300`), **`rtkfxs_selftest --loopback` `PASS` (`997–998/1000`, `dxs_loop=0`, `active`)**, `400 Hz` India/BSNL tones, hook/flash, `<= 2500 ms` `25 Hz` ring burst, and OpenSSL-free `baresip 4.9.0` (`libmbedcrypto`, `VmRSS ~1.9 MiB`, pinned `CPU0`). |
+| **Release Hardening & Editions** | **DONE (Phase 6)** | 7 slim dual-stack IPv4/IPv6 editions (`-Os`, `SLUB_TINY`, `odhcp6c` + `odhcpd-ipv6only`, zero `DEVMEM`/OpenSSL/`uboot-envtools`/`ubi-utils`/`ustp`), `0600` configs, `green:wan` `pon0` `netdev` LED, `pon-track`, `gr6011-setup`, and weekly Monday Releases. |
 
 ---
 
@@ -41,11 +41,13 @@ Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC c
 
 ## Release Editions & Weekly Builds
 
-Two lean SquashFS editions ship with dual-mode [`luci-app-onu`](https://github.com/Mr-T-443/luci-app-onu) (auto-detects native `rtl9603d-pon` telemetry on DG-GR6011 and preserves SFP ONU support):
+Seven lean, dual-stack **IPv4/IPv6** (`odhcp6c` + `odhcpd-ipv6only`, `-Os`, `SLUB_TINY`, zero OpenSSL) SquashFS editions ship via [`weekly-release.yml`](.github/workflows/weekly-release.yml) every **Monday at 03:00 UTC** to [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases). Every edition includes `oamd`, verified `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`), C11 **`pon-track`**, and interactive **`gr6011-setup`** (EPON-only):
 
-- **Full (`gr6011-full-fxs.config`)** — PON (`oamd`) + FXS (`/dev/rtkfxs0`, `rtkfxs-selftest`) + lean LuCI (`luci-light`, `luci-app-onu`). Optional `baresip` + `baresip-mod-rtkfxs` opt-in snippet documented in [`docs/RELEASES.md`](docs/RELEASES.md).
-- **PON-Only (`gr6011-pon-only.config`)** — PON (`oamd`) + lean LuCI, no FXS drivers/packages (use Zoiper/Linphone over LAN/WAN).
-- **Weekly Monday Auto-Build (`weekly-release.yml`)** — Builds both editions every Monday (`03:00 UTC`), publishes `weekly-YYYY-MM-DD` with `sha256sums` and `profiles.json`, and uploads verbose `V=s` logs on failure.
+- **`aio-gui-fxs`** / **`aio-gui-nofxs`** — Lean LuCI + dual-mode [`luci-app-onu`](https://github.com/Mr-T-443/luci-app-onu) + `baresip` (MbedTLS), with or without onboard FXS (`/dev/rtkfxs0`).
+- **`headless-bridge-fxs`** / **`headless-bridge-bare`** — Headless L2 bridge default (no GUI/`ppp`/`dnsmasq`; keeps `odhcp6c` + `odhcpd-ipv6only`), with FXS+VoIP or bare-metal.
+- **`headless-rb-fxs`** / **`headless-rb-nofxs`** / **`headless-rb-voip`** — Headless route/bridge with `firewall4` (`input=REJECT`), `ppp`, and `dnsmasq`: FXS+VoIP, no FXS/VoIP, or SIP-only VoIP.
+
+See [`docs/RELEASES.md`](docs/RELEASES.md) for exact image sizes, SHA-256 checksums, RAM figures, and manifest audits.
 
 ## Building from Scratch
 
@@ -84,7 +86,7 @@ Automatic builds on push are disabled to avoid wasted runner minutes. Trigger **
    sf erase 0x100000 <filesize_rounded_up_to_4KiB>
    sf write 0x81000000 0x100000 ${filesize}
    ```
-   Wait on first boot for JFFS2 `/overlay` formatting (`~30–40 s` before full steady state), then verify `free`, `df -h`, `gr6011-pon-check`, and reboot persistence.
+   Wait on first boot for JFFS2 `/overlay` formatting (`~45–60 s` before rebooting once after `sysupgrade -n`), then verify `free`, `df -h`, `gr6011-pon-check`, and reboot persistence.
 
 ---
 
@@ -122,16 +124,16 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 - **PPPoE authenticates or fails on `pon0.<VLAN>`:** Some ISPs bind PPPoE sessions to the original ONU's WAN MAC rather than the EPON LLID0 MAC. Set `gr6011.pon.wan_mac` separately from `gr6011.pon.epon_mac` and restart `gr6011-tune`.
 - **Laser stays OFF / `tx_bias = 0`:** Intentional safety default. Confirm `gr6011.pon.laser='1'` is set and `gpio0-2` is driven LOW (requires `realtek,rtl9603d-pinctrl` with `IO_GPIO_EN=0x3c`, included from `v24` onward).
 - **`devmem: not found` on squashfs:** `CONFIG_KERNEL_DEVMEM` and `CONFIG_BUSYBOX_CONFIG_DEVMEM` are intentionally omitted from `gr6011-squashfs.config`. Use debugfs (`/sys/kernel/debug/rtl9603d-pon/`, `/sys/kernel/debug/rtl9603d-pcm/`) or RAM-boot `gr6011-initramfs.config`.
-- **Phase 3 FXS status:** `fw_dxs-2.1.3.bin` and `IBB12_R600.BIN` are proprietary and **must never be committed**. Users extract them locally from their own stock `mtd5`/`mtd6` backup to `/lib/firmware/dxs/`. Active PCM DMA and `0x18009000` DXS SPI integration (`v29`) are still in bench bring-up; `v28` performs zero active writes at probe.
-- **Firewall note:** Minimal `gr6011-squashfs.config` omits `firewall4`/`nftables-json`. If terminating PPPoE directly on the DG-GR6011 instead of bridging VLAN traffic to a downstream router, install `firewall4` before exposing a public IP.
+- **Proprietary FXS firmware:** `fw_dxs-2.1.3.bin` and `IBB12_R600.BIN` are proprietary and **must never be committed**. Users extract them locally from their own stock `mtd5`/`mtd6` backup to `/lib/firmware/dxs/`. For live FXS `1 kHz` loopback, use `dxs_loop=0` + `lf_state=active` before `rtkfxs_selftest --loopback`.
+- **Firewall note:** `headless-rb-*` ships `firewall4` (`input=REJECT` default); `aio-gui-*` and `headless-bridge-*` omit `firewall4`/`nftables-json` for bridge/ONT RAM savings — use `headless-rb-*` or install `firewall4` before exposing a direct PPPoE public IP.
 - **GPON limitation:** Full `O1 -> O5` OMCI activation is not yet implemented; EPON is the production-verified mode.
 
 ---
 
 ## Documentation Index
 
-- [`docs/RELEASES.md`](docs/RELEASES.md) — Two release editions (`full-fxs` / `pon-only`) & weekly Monday auto-builds
-- [`docs/CHANGELOG-AND-NEXT-STEPS.md`](docs/CHANGELOG-AND-NEXT-STEPS.md) — `v1`→`v28` changelog, recovery & roadmap
+- [`docs/RELEASES.md`](docs/RELEASES.md) — Seven dual-stack IPv4/IPv6 release editions & weekly Monday auto-builds
+- [`docs/CHANGELOG-AND-NEXT-STEPS.md`](docs/CHANGELOG-AND-NEXT-STEPS.md) — `v1`→Phase 6 changelog, recovery & roadmap
 - [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) — Reproducible local / external server build guide
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide
 - [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md) — Transparent L2 bridge mode guide (upstream router handoff, MACs, MTU, FXS coexistence)

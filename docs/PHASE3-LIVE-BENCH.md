@@ -89,7 +89,8 @@ echo safe > /sys/kernel/debug/rtl9603d-dxs/bbd_cal
 echo standby > /sys/kernel/debug/rtl9603d-dxs/bbd_cal   # verify cal_done=1, sdd_opmode!=0x00
 cat /sys/kernel/debug/rtl9603d-dxs/telemetry            # confirm bus_wedged=0, fault_latched=0
 echo 2048 > /sys/kernel/debug/rtl9603d-dxs/pcm_cfg
-echo 1 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop
+echo active > /sys/kernel/debug/rtl9603d-dxs/lf_state
+echo 0 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop   # proven v40-p6 voice loopback (dxs_loop=1 yields idle floor on ROM mode=2)
 echo 1khz_nb_lin > /sys/kernel/debug/rtl9603d-pcm/loopback
 sleep 2
 cat /sys/kernel/debug/rtl9603d-pcm/status
@@ -138,3 +139,8 @@ echo 0 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop
   - Live RAM/STP finding: stopping `ustpd` while `br-lan` had `stp='1'` triggered `failed to stop/start userspace STP (1024)` and dropped `lan1`; setting `stp='0'` + disabling `ustpd` restored `lan1` cleanly (`0.499 ms` avg `rps_cpus=1` vs `0.513 ms` `rps_cpus=0`, `10/10` pings on `100M` test cable). Together with `vm.min_free_kbytes=2048` (RAM-only), `MemAvailable` rose `7,232 kB -> 19,552–21,592 kB` (`MemFree 16.9–19.1 MiB`).
 - [ ] **Post-merge Optimization Pass 1:** see [`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md) (staying on OpenWrt snapshot `b4e9ce1` until stable supports `realtek/rtl960x`).
 - [ ] **Handset + `baresip`**: verify optional SIP calling (LAN -> SIP 2-way call within the `64 MiB` DDR2 budget; see [`RELEASES.md`](RELEASES.md)).
+
+- [x] **Phase 6 live `headless-rb-fxs` verification (`7de4179`, GH `51412710629`, 2026-12-23):**
+  - `fw_dl=OK` (`fw_ver=0x02010300`, `fw_mode=2`, `bbd_cal standby` 6 TLVs / 21 chunks), `lf_state=active` + `dxs_loop=0` (confirmed `dxs_loop=1` yields `0` / `256` 1-LSB idle floor on ROM `mode=2`, whereas `dxs_loop=0` + `active` passes immediately).
+  - `1khz_nb_lin`: **`pass=1` (`997/1000`, `raw_peak=5120`, `byteswap_rec=0`)**; **`rtkfxs_selftest --loopback`: `PASS` (`997/1000`)**; `--rx-probe`: `rx_frames=8 raw_peak=5120`; `0/0/0` errors; `oamd` restarted cleanly twice (`laser=0`).
+  - Cosmetic note: `prod_id=0x0000 hw_rev=0x0000` persists in ROM `mode=2` when `DEV_CAP_RD` returns an 8 B `0x7b` reply instead of a 12 B async `CAP0` (`09 00 e2 08`); audio/hook/ring/SIP are unaffected.

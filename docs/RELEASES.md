@@ -1,101 +1,71 @@
 # DIGISOL DG-GR6011 Release Editions & Weekly Auto-Builds
 
-Two lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE) editions are published for the **DIGISOL DG-GR6011** (`~51 MiB` usable RAM, `14.5 MiB` `firmware` partition). Both omit `CONFIG_DEVMEM` and `firewall4`/`nftables` bloat and include **dual-mode** [`luci-app-onu`](https://github.com/Mr-T-443/luci-app-onu) (auto-detects native `rtl9603d-pon` telemetry on DG-GR6011 while preserving SFP ONU stick support).
+Seven lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE, pinned snapshot `b4e9ce1`) editions are built for the **DIGISOL DG-GR6011** (`~52.5 MiB` usable RAM, `14.5 MiB` `firmware` partition, **EPON only** — GPON `O1 -> O5` untested).
 
-> **Verify checksums before flashing:** Always run `sha256sum -c sha256sums` against the release files, confirm hardware revision first, and keep your original `16 MiB` SPI NOR backup safe.
+Every edition includes:
+- **Minimal flash & RAM defaults:** `-Os` kernel (`CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y`), `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 512` GMAC rings (`eth0` IRQ `26` pinned to `CPU1`), `vm.min_free_kbytes=2048`, `stp='0'`, `packet_steering='0'`, C-only `i2c-tools`, and **zero** `CONFIG_DEVMEM`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, or `libopenssl`.
+- **Full dual-stack IPv4 + IPv6 client support:** `odhcp6c` (DHCPv6 + PD client) and `odhcpd-ipv6only` (RA/SLAAC/DHCPv6 server), `network.lan.ip6assign='60'`, `dhcp.lan.{ra,dhcpv6}='server'`, `dhcp.lan.ra_slaac='1'`, `ra_flags='managed-config' 'other-config'`, `dhcp.wan.ignore='1'`, and `filter_aaaa='0'` where `dnsmasq` is installed (serving both delegated public ISP prefixes and ULA to LAN clients).
+- **Hardware UX & common CLI tools:** `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`, `kmod-gpio-button-hotplug`), `oamd`, tiny C11 **`pon-track`**, and interactive EPON wizard **`gr6011-setup`** (sets `0600` on `/etc/config/gr6011`, `/etc/config/network`, and `/etc/baresip/{config,accounts}`).
+- **OpenSSL-free VoIP (on VoIP editions):** `libre 4.9.0` reuses OpenWrt's existing `libmbedtls21` (`3.6.8-r2` / `libmbedcrypto`) via `openwrt-port/package/utils/re-min/strip-openssl.py` (cutting `baresip` RSS by `64.2%`: `5,376 -> 1,924 kB`).
 
----
-
-## Edition 1 — Full (`gr6011-full-fxs.config`)
-- **Artifact:** `openwrt-realtek-rtl960x-digisol_dg-gr6011-full-fxs-squashfs-sysupgrade.bin`
-- **Verified Build (Round 20, `15eb3a4`, GH Actions `51322530087`):** **`6.2M`** (built green on first attempt).
-- **Live Boot Footprint:** `50.8 MiB` total RAM, **`17.2 MiB` free** + `11.1 MiB` buff/cache with `uhttpd`, `rpcd`, `luci-light`, `luci-app-onu`, and FXS all running.
-- **Included:** Native EPON (`oamd`), FXS kernel glue (`/dev/rtkfxs0`, `CONFIG_REALTEK_RTL9603D_RTKFXS=y`), `rtkfxs-selftest`, C-only `i2c-tools`, `iperf3`, `ppp-mod-pppoe`, and lean LuCI (`luci-light` + `luci-app-onu` with optional read-only FXS summary card).
-- **Optional SIP / VoIP (`baresip` + `baresip-mod-rtkfxs`):** Left commented out by default to keep the base image lean. Uncomment these lines in your local config to bundle FXS SIP calling (or VoIP-only usage, estimated `~1.5–2.5 MiB` RSS):
-  ```kconfig
-  CONFIG_PACKAGE_baresip=y
-  CONFIG_PACKAGE_baresip-mod-g711=y
-  CONFIG_PACKAGE_baresip-mod-stdio=y
-  CONFIG_PACKAGE_baresip-mod-rtkfxs=y
-  ```
-  See [`BSNL-FXS-BARESIP.md`](BSNL-FXS-BARESIP.md) and [`BSNL-FXS-TONES.md`](BSNL-FXS-TONES.md).
-
-
-## Edition 3 — Full + VoIP (`gr6011-full-fxs-voip.config`)
-- **Artifact:** `openwrt-realtek-rtl960x-digisol_dg-gr6011-squashfs-sysupgrade.bin`
-- **Verified Build (`feat/phase3-voip` @ `0807f89`, GH Actions `51374424863`):** **`7.61 MiB` (`7,983,375 B`)**, SHA-256 `9bedae8b5b042880b9430b9dab0a47e40941b3fb30a0ef0c4a1a30024bfa3ba8`.
-- **Included:** Everything in `full-fxs` Pass 2 plus `baresip 4.9.0`, `baresip-mod-g711`, `baresip-mod-stdio`, and `baresip-mod-rtkfxs` (`account`/`menu` are built into `baresip 4.9.0` core). Upstream non-root `baresip` init is disabled so root `S98baresip-rtkfxs` owns `/dev/rtkfxs0` (`0600`).
-- **Live Silicon RAM:** `MemFree 28,672 kB` / `MemAvailable 31,248 kB` idle; **`MemFree 21,860 kB` / `MemAvailable 30,032 kB`** with `oamd` (`laser=1`) + `baresip` (`VmRSS 5,376 kB`) running. Note: `libre2` pulls `libopenssl3` (`~4.4 MiB` unpacked).
-
-## Edition 2 — PON-Only (`gr6011-pon-only.config`)
-- **Artifact:** `openwrt-realtek-rtl960x-digisol_dg-gr6011-pon-only-squashfs-sysupgrade.bin`
-- **Verified Build (Round 20, `15eb3a4`, GH Actions `51322537116`):** **`6.2M`** (`17m15s` first LuCI build, built green on first attempt).
-- **Included:** Native EPON (`oamd`), C-only `i2c-tools`, `iperf3`, `ppp-mod-pppoe`, and lean LuCI (`luci-light` + `luci-app-onu`).
-- **Excluded:** All FXS kernel drivers (`CONFIG_REALTEK_RTL9603D_{PCM,DXS,RTKFXS}` unset at build time) and `rtkfxs-selftest`.
-- **VoIP on PON-Only:** Connect an external SIP client (such as Zoiper or Linphone) on your LAN or downstream router instead of using the onboard RJ11 FXS port.
+> **Verify checksums before flashing:** Always run `sha256sum -c sha256sums`, confirm hardware revision first, and keep your original `16 MiB` SPI NOR backup safe. After `sysupgrade -n`, allow ~45–60 s on first boot for JFFS2 `/overlay` formatting on `mtd7`.
 
 ---
 
-## Weekly Monday Auto-Build (`.github/workflows/weekly-release.yml`)
-- **Schedule:** Runs automatically every **Monday at 03:00 UTC** (`cron: '0 3 * * 1'`) and supports manual `workflow_dispatch` (optional `publish_release` toggle and `openwrt_ref` input defaulting to the pinned OpenWrt commit).
-- **Matrix:** Builds both `full-fxs` and `pon-only` independently (`fail-fast: false`) using slimmed download/toolchain/feed/`ccache` caches.
-- **On success:** Publishes GitHub Release **`weekly-YYYY-MM-DD`** with both `.bin` images, `.manifest` files, combined `sha256sums`, and `profiles.json`.
-- **On failure:** Retries single-threaded with `V=s`, appends the last 120 lines to the workflow summary, and uploads **`build-verbose-<edition>-<run>.log`** as a downloadable artifact (`30`-day retention).
+## 7-Edition Release Matrix (Phase 6 — Dual-Stack IPv4/IPv6, Slim Defaults)
 
----
-
-## Live `luci-app-onu` Verification (Round 20 `full-fxs`)
-`ubus call luci.onu status` returned `"backend": "native", "online": true` with:
-- **`gn25l95` DDM:** `28.1 °C`, `3.245 V`, `rx=5 uW`.
-- **PON link:** `pon0 up`.
-- **FXS card:** `BBD_CAL=PASS`, `IDLE`, `STANDBY`, `on-hook`, `fw_ver=0x02010300`, `0/0/0` errors (`rx_overruns`/`tx_underruns`/`dma_errors`).
-
-## Round 21 Status (Baseline Complete)
-- **`luci-app-onu` `5496a79` UI overhaul verified live** (`full-fxs` `51329324418`, `6.2M`, SHA `047e2855...`; `pon-only` `51337157706`, `6.2M`, SHA `951bd984...`).
-- **`laser=1` Phase 2 + Phase 3 coexistence PASS** (2026-12-23): EPON `state up`, VLAN `202` PPPoE IPv4+IPv6 DHCPv6 PD, VLAN `1831` VoIP DHCP lease, FXS `IDLE/STANDBY/on-hook/0/0/0` under 4-stream HTTP load.
-- **Branch policy:** Stay on OpenWrt snapshot (`b4e9ce1`, `Linux 6.18.68`) until an OpenWrt stable release includes `realtek/rtl960x`.
-- **Next:** Optimization Pass 1 tracked in [`OPTIMIZATION-BACKLOG.md`](OPTIMIZATION-BACKLOG.md) (including stripping legacy `firewall3` / `25` netfilter modules dragged in by `luci-app-firewall`, disabling unused init scripts, idle `pcm0` IRQ gating, `config-6.18` pruning, and GMAC ring sizing).
-
-## Pass 2 Baseline (`master` @ `4d9f224`, GH `51365688072` / `51365696528`)
-- **`full-fxs`:** **`5,808,399 B` (`5.54 MiB`)**, SHA-256 `ce19c6e5f3bf8f143e94d8e9cd038435e5865dcf869624f8d243cda533ef2b65` (`-10.0%` vs initial `6,451,471 B`).
-- **`pon-only`:** **`5,804,303 B` (`5.54 MiB`)**, SHA-256 `5416cf9e1c9da2880b0798aecd70584d95276692842f7140672e156a02c4a7be`.
-- Zero `firewall`/`firewall4`/`ustp`/netfilter/`python`/`ubi-utils`. `MemTotal 52,500 kB`, `MemFree 29,212–29,748 kB`, `MemAvailable 31,244–32,268 kB`, `RX ring 256 / TX ring 512`, `eth0` IRQ `26` auto-pinned `2/2` (`CPU1`).
-
----
-
-## 4-Edition Release Matrix (Phase 5 — `weekly-release.yml` Monday `03:00 UTC`)
-
-All 4 editions target **OpenWrt snapshot `b4e9ce1`** (`Linux 6.18.68`, `mips_24kc_musl`, **EPON only** — GPON untested), omit `firewall`/`firewall4`/`ustp`/netfilter/`ubi-utils`/`python`, include verified **`green:wan` (`pon0` `netdev`) + `green:power` LEDs** and **`btn,reset` (`gpio1-5`)**, keep **`mbedtls`** for OpenWrt base (`apk-mbedtls`, `libustream-mbedtls`), and build **`libre` 4.9.0 with `-DUSE_OPENSSL=OFF`** (`openwrt-port/package/utils/re-min/strip-openssl.py`) to drop `libopenssl3` (`~4.4 MiB` unpacked) for lean plain-UDP SIP.
-
-| Edition | Config File | GUI (`luci-app-onu`) | FXS (`/dev/rtkfxs0`) | VoIP (`baresip`) | Default Mode |
-|---|---|---|---|---|---|
-| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Yes (lean) | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Standalone (`192.168.3.1`) |
-| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Yes (lean) | No | Yes (no `rtkfxs.so`) | Standalone (`192.168.3.1`) |
-| **`headless-bridge-fxs`** | `gr6011-headless-bridge-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Bridge default |
-| **`headless-bridge-bare`** | `gr6011-headless-bridge-bare.config` | No | No | No | Bridge default (bare-metal) |
-
-### Common CLI Tools in All 4 Editions
-- **`pon-track`** (`pon-track`, `pon-track -w [SEC]`, `pon-track -c`): tiny standalone C11 utility (`chronyc tracking`-style aligned EPON optical/OAM/FEC/IRQ/RAM status, zero external libs, zero `libm`, zero forks).
-- **`gr6011-setup`**: interactive EPON-only onboarding wizard prompting for WAN PPPoE MAC, PPPoE username/password (blank = L2 bridge), Internet VLAN ID + 802.1p priority, optional VoIP (phone user, password, VLAN ID + priority, SIP host, port on VoIP builds), and explicit laser opt-in (`0600` configs, no logged secrets).
-
-### Phase 5 Verified Live Builds (`ef0a059` / `8310a93`, OpenSSL-free MbedTLS `libre 4.9.0`)
-- **`aio-gui-fxs` (`51396690131`, `ef0a059`):** **`6,668,559 B` (`6.36 MiB`, `-1.25 MiB` vs OpenSSL VoIP)**, SHA `b765083b9ef7c0e7f07501c51ca670a3e383ea5c7f226d371e62372af7db540f` · Live: `baresip VmRSS 1,924 kB` (`-64.2%`), `libmbedcrypto` only, FD `-> /dev/rtkfxs0`, `taskset 1`, `1kHz` **`pass=1` (`998/1000`)**, `oamd` `state up`, `pon-track OPERATIONAL`, `/overlay 7.7M free`.
-- **`aio-gui-nofxs` (`51396705006`, `ef0a059`):** **`6,660,367 B` (`6.35 MiB`)**, SHA `5342e9064115e41befec1af5e038f761032be05c61153805d0eabf4c720caf14` · Live: zero `/dev/rtkfxs0`/`rtkfxs.so`/`libcrypto`/`libssl`, `baresip VmRSS 1,892 kB` (`taskset 1`), `luci.onu` online, `oamd` `state up`, `/overlay 7.7M free`.
-- **`headless-bridge-fxs` (`51396718278`, `ef0a059`):** **`5,849,359 B` (`5.58 MiB`)**, SHA `718dca26f7d974e376845a1ff590dcdefeaa64bf74059aa833c55e1ae499bbca` · Live: `topology=bridge`, zero GUI/PPP/dnsmasq/OpenSSL, `1kHz` **`pass=1` (`997/1000`)**, `MemAvailable 32,532 kB`, `/overlay 8.5M free`, `green:wan [netdev] pon0`, `eth0` IRQ `2/2`.
-- **`headless-bridge-bare` (`51385957100`, `8310a93`):** **`4,985,103 B` (`4.75 MiB`)**, SHA `ddd95d49a3a02cd9b26d5a805d17b3326bcefdccd77ff66336fb3f04342552ad` · Live: `55` pkgs, `1` kmod (`16 KiB`), `MemAvailable 34,048 kB` (`oamd up`), `/overlay 9.3M free`, `pon-track OPERATIONAL`.
-
----
-
-## 7-Edition Release Matrix (Phase 6 — Slim Defaults + Route/Bridge Headless)
-
-Every edition uses `-Os` kernel (`CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y`), `CONFIG_SLUB_TINY=y`, `RX 256 / TX 512` GMAC rings, C-only `i2c-tools`, tiny C11 `pon-track`, `gr6011-setup` (EPON-only onboarding), verified `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`), and drops `uboot-envtools`, `ubi-utils`, `ustp`, `python`, and `libopenssl`. VoIP editions reuse existing `libmbedtls` (`libmbedcrypto`).
-
-| Edition | Config File | GUI | FXS | VoIP | Route (`fw4`/`ppp`/`dnsmasq`) | Default Mode |
+| Edition | Config File | GUI (`luci-app-onu`) | FXS (`/dev/rtkfxs0`) | VoIP (`baresip`) | Route Stack (`fw4`/`ppp`/`dnsmasq`) | Default Mode |
 |---|---|---|---|---|---|---|
-| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Lean LuCI | Yes | Yes (`rtkfxs.so`) | `ppp`/`dnsmasq`/`odhcp6c`/`iperf3` *(no fw4)* | Standalone |
-| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Lean LuCI | No | Yes (SIP) | `ppp`/`dnsmasq`/`odhcp6c`/`iperf3` *(no fw4)* | Standalone |
-| **`headless-bridge-fxs`** | `gr6011-headless-bridge-fxs.config` | No | Yes | Yes (`rtkfxs.so`) | None (no `odhcp6c`) | Bridge default |
-| **`headless-bridge-bare`** | `gr6011-headless-bridge-bare.config` | No | No | No | None (no `odhcp6c`) | Bridge bare-metal |
-| **`headless-rb-fxs`** | `gr6011-headless-rb-fxs.config` | No | Yes | Yes (`rtkfxs.so`) | Yes (`fw4` + `ppp` + `dnsmasq` + `odhcp6c`) | Route/Bridge |
-| **`headless-rb-nofxs`** | `gr6011-headless-rb-nofxs.config` | No | No | No | Yes (`fw4` + `ppp` + `dnsmasq` + `odhcp6c`) | Route/Bridge |
-| **`headless-rb-voip`** | `gr6011-headless-rb-voip.config` | No | No | Yes (SIP) | Yes (`fw4` + `ppp` + `dnsmasq` + `odhcp6c`) | Route/Bridge |
+| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Lean LuCI | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | `ppp`/`dnsmasq`/`iperf3` *(no `fw4`)* | Standalone (`192.168.3.1`) |
+| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Lean LuCI | No | Yes (SIP only) | `ppp`/`dnsmasq`/`iperf3` *(no `fw4`)* | Standalone (`192.168.3.1`) |
+| **`headless-bridge-fxs`** | `gr6011-headless-bridge-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge default |
+| **`headless-bridge-bare`** | `gr6011-headless-bridge-bare.config` | No | No | No | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge bare-metal |
+| **`headless-rb-fxs`** | `gr6011-headless-rb-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
+| **`headless-rb-nofxs`** | `gr6011-headless-rb-nofxs.config` | No | No | No | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
+| **`headless-rb-voip`** | `gr6011-headless-rb-voip.config` | No | No | Yes (SIP only) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
+
+*Note on firewalls:* `aio-gui-*` and `headless-bridge-*` omit `firewall4`/`nftables` to maximize RAM/flash for bridge/ONT use; use `headless-rb-*` (or install `firewall4`) before terminating a direct PPPoE public IP on the GR6011.
+
+### Common CLI Tools in All 7 Editions
+- **`pon-track`** (`pon-track`, `pon-track -w [SEC]`, `pon-track -c`): standalone C11 utility (`chronyc tracking`-style aligned EPON optical/OAM/FEC/IRQ/RAM status; zero external libs, zero `libm`, zero forks).
+- **`gr6011-setup`**: interactive EPON-only onboarding wizard prompting for WAN PPPoE MAC, PPPoE username/password (blank = L2 bridge), Internet VLAN ID + 802.1p priority, optional VoIP (phone user, password, VLAN ID + priority, SIP host, port on VoIP builds), and explicit laser TX opt-in (`0600` configs, no logged secrets). Configures `network.lan.ip6assign='60'`, removes static `network.wan6` so PPPoE `ipv6='auto'` owns dynamic `wan_6`, enables `odhcpd` RA/SLAAC/DHCPv6, and enforces `firewall.@defaults[0].input='REJECT'` when `fw4` is present.
+
+---
+
+## Verified Phase 6 Builds (`feat/phase6-7editions-slim` @ `7de4179`, GH `51412710629`)
+
+Pre-IPv6 Phase 6 (`59bc0fa`, GH `51402765859`) trimmed `-6.1%` to `-8.7%` vs Phase 5 via `-Os` + `SLUB_TINY` + dropping `uboot-envtools`; adding full dual-stack IPv4/IPv6 (`odhcpd-ipv6only` on all 7, plus `odhcp6c` on `headless-bridge-*`) added only `+48–52 KiB` (`+80 KiB` on bridge editions):
+
+| Edition | Size (Bytes / MiB) | Pkgs | Pre-IPv6 (`59bc0fa`) | SHA-256 (`7de4179`) |
+|---|---:|---:|---:|---|
+| **`aio-gui-fxs`** | `6,312,207 B` (`6.02 MiB`) | `100` | `6,258,959 B` | `84681c473ecffa1a9dac5c93cacaea6dbcde929b8f90e6267d5c7fd2ab854bce` |
+| **`aio-gui-nofxs`** | `6,304,015 B` (`6.01 MiB`) | `97` | `6,250,767 B` | `6490c3105e32bac571f1d18a94808cd1ba09a1ff5b24d9bd862237f274b68a41` |
+| **`headless-bridge-fxs`** | `5,497,103 B` (`5.24 MiB`) | `63` | `5,415,183 B` | `47e7981221968ef19a429a5b2f60dfce60b96dff54d2ea59defefba9c7de785a` |
+| **`headless-bridge-bare`** | `4,632,847 B` (`4.42 MiB`) | `55` | `4,550,927 B` | `72d089474311efde7e85caaa955cdb5141455c70b434372075a746f9a5b46090` |
+| **`headless-rb-fxs`** | `6,267,151 B` (`5.98 MiB`) | `87` | `6,217,999 B` | `852fd2f73bd279869ef3fb538b9e992532319f4999e163901f5cfcfabfb81232` |
+| **`headless-rb-nofxs`** | `5,402,895 B` (`5.15 MiB`) | `79` | `5,349,647 B` | `4c87214d7134d6c97237c1f9125bbbec84dec47aceb5651b9c02f444f05c50f3` |
+| **`headless-rb-voip`** | `6,258,959 B` (`5.97 MiB`) | `84` | `6,205,711 B` | `2f30e6cec489afcb527a61dee53b60f66802e7066344a0de6159e1fbcb91a6e3` |
+
+- **Manifest audit (7/7):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, or `python3`. `libmbedtls21` (`3.6.8-r2`) on all 7; `odhcp6c` + `odhcpd-ipv6only` on all 7; `firewall4` + `nftables-json` + `kmod-nf-nat` only on `headless-rb-*`; `rtkfxs-selftest` + `baresip-mod-rtkfxs` only on `*-fxs`; `libre2` + `baresip` on the 5 VoIP editions; `luci-app-onu` only on `aio-gui-*`.
+- **Live silicon (`headless-rb-fxs` @ `7de4179`, JFFS2 `/overlay`):**
+  - `MemTotal 53,776 kB`, `MemFree 28,912 kB` (`29,268 kB` with `oamd`), **`MemAvailable 32,008–32,556 kB`**, `/overlay` `8.5M` (`472.0K` used, **`8.1M` free**), `lsmod=37`.
+  - `table inet fw4` active (`input=REJECT`), jailed `odhcpd` + `dnsmasq` (`filter_aaaa='0'`), `br-lan` ULA `/60` with `odhcpd.pio.br-lan` SLAAC `/64` prefix active.
+  - `green:wan` `[netdev]` `dev=pon0`, `eth0` IRQ `26` auto-pinned `smp_affinity=2`, `0600` on `/dev/rtkfxs0`, `/etc/config/gr6011`, `/etc/config/dropbear`, `/etc/baresip/config`, and `/etc/baresip/accounts`.
+  - `ldd` on `baresip` and `rtkfxs.so`: `libmbedcrypto.so.16` only (zero OpenSSL).
+  - DXS calibration (`fw_ver=0x02010300`, `fw_mode=2`, `bbd_cal standby` 6 TLVs / 21 chunks) + `dxs_loop=0` / `lf_state=active`: **`rtkfxs_selftest --loopback` `PASS` (`997/1000`, `raw_peak=5120`, `byteswap_rec=0`, `0/0/0` errors)**; `oamd restart` (x2, `laser=0`) passed cleanly.
+  - *Follow-up fix merged alongside this release doc:* `99-gr6011` now scans `network.@device[0..3]` for `name='lan1'` (instead of reading empty `@device[0].macaddr`) so `gr6011.pon.epon_mac` populates automatically on fresh boots (`laser='0'` still OFF by default).
+
+---
+
+## Weekly Monday Auto-Build & GitHub Releases (`.github/workflows/weekly-release.yml`)
+- **Schedule:** Every **Monday at 03:00 UTC** (`cron: '0 3 * * 1'`) plus manual `workflow_dispatch` (`publish_release` toggle, `openwrt_ref` defaulting to `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`).
+- **Why `/releases` was empty prior to Phase 6 merge:** `build-openwrt.yml` only uploads Actions artifacts, and `weekly-release.yml` had only been manually dispatched with `publish_release=false` on a feature branch before merging to `master`. Publishing from `master` with `publish_release=true` (and the Monday cron) creates **`weekly-YYYY-MM-DD`** on the GitHub Releases page containing all 7 `.bin` images, `.manifest` files, combined `sha256sums`, and `profiles.json`.
+- **On failure:** Retries single-threaded with `V=s`, appends the last 120 lines to the workflow summary, and uploads **`build-verbose-<edition>-<run>.log`** (`30`-day retention).
+- **Branch policy:** Stay on OpenWrt snapshot (`b4e9ce1`, `Linux 6.18.68`) until an OpenWrt stable release includes `realtek/rtl960x`.
+
+---
+
+## Historical Verified Baselines
+- **Phase 5 (`master` @ `be3ec8b`, OpenSSL-free MbedTLS 4-edition):** `aio-gui-fxs` `6,668,559 B` (`baresip VmRSS 1,924 kB`, `998/1000`), `aio-gui-nofxs` `6,660,367 B` (`1,892 kB`), `headless-bridge-fxs` `5,849,359 B` (`997/1000`, `MemAvailable 32,532 kB`), `headless-bridge-bare` `4,985,103 B` (`55` pkgs, `MemAvailable 34,048 kB`).
+- **Pass 2 (`master` @ `4d9f224`):** `full-fxs` `5,808,399 B`, `pon-only` `5,804,303 B` (`RX 256 / TX 512`, `eth0` IRQ `26` on `CPU1`).
+- **Legacy config files:** `gr6011-full-fxs.config`, `gr6011-full-fxs-voip.config`, `gr6011-pon-only.config`, `gr6011-squashfs.config`, and `gr6011-initramfs.config` remain in `openwrt-port/config/` for reference/bench debugging (`initramfs` keeps `CONFIG_DEVMEM`).

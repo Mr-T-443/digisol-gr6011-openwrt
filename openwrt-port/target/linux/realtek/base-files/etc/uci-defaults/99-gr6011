@@ -67,7 +67,15 @@ case "$edition" in
 	*) default_topo="standalone" ;;
 esac
 if [ ! -f /etc/config/gr6011 ]; then
-	lan_mac=$(uci -q get network.@device[0].macaddr || cat /sys/class/net/br-lan/address 2>/dev/null)
+	lan_mac=""
+	for idx in 0 1 2 3; do
+		if [ "$(uci -q get "network.@device[${idx}].name")" = "lan1" ]; then
+			lan_mac=$(uci -q get "network.@device[${idx}].macaddr")
+			break
+		fi
+	done
+	[ -n "$lan_mac" ] || lan_mac=$(uci -q get network.@device[0].macaddr)
+	[ -n "$lan_mac" ] || lan_mac=$(cat /sys/class/net/lan1/address /sys/class/net/br-lan/address 2>/dev/null | head -n1)
 	[ -n "$lan_mac" ] || lan_mac=""
 	touch /etc/config/gr6011
 	uci -q batch <<-EOF_GR
