@@ -1,7 +1,7 @@
 # Worker 3 (Round 7): Full Public-Repo Privacy/History Audit + Complete Documentation & Optimization Backlog
 
 > **Environment:** API-only Gemini-Helium worker with MCP tool access — NO OpenWrt compile on this machine.
-> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-audit-docs/`. Never touch `~/routerv1`, other worker folders, or live hardware (`bpir3`, `192.168.3.1`, `192.168.0.1`, `/dev/ttyUSB*`, relay).
+> **Isolation:** Work ONLY inside `~/gr6011-workers/w3-audit-docs/`. Never touch `~/routerv1`, other worker folders, or live hardware (`<upstream-router>`, `192.168.3.1`, `<upstream-ip>`, `/dev/ttyUSB*`, relay).
 > **Output:** Write full audit + exact findings + `git filter-repo` replacement plan to `~/gr6011-workers/w3-audit-docs/REPORT.md`. Push sanitized source/docs changes to branch **`chore/public-repo-scrub-and-docs`** (branched from `origin/feat/phase3-fxs-pcm @ 8b1327f`). **Never** push to `master` and **never** run `git push --force`.
 > **Chat reply:** MAXIMUM **3 short lines** (`STATUS`, `BRANCH`, `REPORT` path + blocker if any).
 
@@ -15,7 +15,7 @@
 1. **Exhaustive Privacy & Sensitivity Audit (Working Tree + ALL Git Branches + Full Git History):**
    - Scan every tracked file & every commit across `origin/master`, `origin/feat/phase3-fxs-pcm`, and all other remote branches for:
      - Hardcoded passwords / credentials / WiFi keys / SIP creds / PPPoE usernames / GitHub tokens / private keys.
-     - Device-specific MAC addresses (e.g. any real `00:17:7c:...` or OLT port MACs — distinguish public vendor OUIs / broadcast / multicast / docs examples from real device MACs!).
+     - Device-specific MAC addresses (e.g. any real `<vendor-oui>:...` or OLT port MACs — distinguish public vendor OUIs / broadcast / multicast / docs examples from real device MACs!).
      - Serial numbers, GPON SNs, LOIDs, PON IDs, `LLID` assignments specific to one OLT, `MAC_KEY`s, public IPs (`182.*`, `218.*`, etc.), ISP BRAS names, local hostnames/usernames/paths.
      - Binary artifacts, tarballs (already spotted: `tools/squashfs-tools.tar.gz` in commit `5f92140`), calibration blobs (`rtkbosa_k.bin`, `fw_dxs*`, `IBB12*`), dumps, photos.
      - Any hardcoded device-specific defaults in `openwrt-port/` code or scripts (confirm every device-specific value is dynamically read from `mtd3:config_hs.xml` or UCI!).

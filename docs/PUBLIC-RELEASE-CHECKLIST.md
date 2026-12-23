@@ -26,15 +26,15 @@ Actionable checklist for promoting `feat/phase3-fxs-pcm` to `master`, optionally
 
 ## 2. Privacy & Hygiene Verification (Before Merge & Before Every Tag)
 
-Fresh audit baseline at `feat/phase3-fxs-pcm @ 83f57d4`:
+Fresh audit baseline at `feat/phase3-fxs-pcm @ c49e9ef` (171 tracked files; prompt scrub applied on `chore/v38-prompt-scrub`):
 - Binary/archive files in `HEAD`: **`0`** (`tools/squashfs-tools.tar.gz` was removed on `feat/phase3-fxs-pcm` in `ccdbe62`, though it still exists on `origin/master` until merged!).
 - Tokens/API keys/private keys, real 6-byte unit MACs, real public IPv4/IPv6, hardcoded SIP/PPPoE creds: **`0`** at `HEAD`.
 - Remaining minor cleanup items to check before/during merge (file:line + category only):
-  - [ ] `worker-prompts/round7/w3-audit-docs/PROMPT.md:4` — local router alias and non-`192.168.3.x` RFC1918 IP in isolation line.
-  - [ ] `worker-prompts/round4/w2-oam-tlv/PROMPT.md:16,34` — verify/redact MAC prefix token (`3B_OUI_ONLY` in other lines of `round3`/`round4`, vendor OUI only).
-  - [ ] `worker-prompts/round7/w3-audit-docs/PROMPT.md:18` — truncated OUI example placeholder check.
+  - [x] `worker-prompts/round7/w3-audit-docs/PROMPT.md:4,18` — replaced local router alias, non-`192.168.3.x` RFC1918 IP, and truncated OUI example with `<upstream-router>`, `<upstream-ip>`, `<vendor-oui>`.
+  - [x] `worker-prompts/round4/w2-oam-tlv/PROMPT.md:1,8,11,12,16,17,18,19,26,33,34` — replaced vendor OUIs and MAC/tail byte captures with `<vendor-oui>`, `<mac-tail-4b>`, `<olt-mac-bytes>`, `<cloned-epon-mac-bytes>`.
+  - [x] `worker-prompts/round3/w1-oam-tx/PROMPT.md:21,31` — replaced vendor OUI prefix with `<vendor-oui>`.
   - [ ] `docs/analysis/{02-serial-login,03-hardware-map-static,04-live-silicon-facts}.md` & `docs/CHANGELOG-AND-NEXT-STEPS.md` — static stock-XML XOR obfuscation format key is documented strictly as a file format constant (not a user secret); confirm phrasing stays neutral.
-  - [ ] Confirm `tools/squashfs-tools.tar.gz` is deleted on `master` after merging `feat/phase3-fxs-pcm`.
+  - [ ] Confirm `tools/squashfs-tools.tar.gz` is deleted on `master` after merging `feat/phase3-fxs-pcm` *(pending coordinator/user approval)*.
   - [ ] Confirm all internal markdown links resolve (`0` broken links, `0` `file:///` URIs).
   - [ ] Run `git ls-files | grep -iE '\.(bin|tar|tar\.gz|tgz|uimage|img|ko|so|key|pem)$'` — must return empty.
 
