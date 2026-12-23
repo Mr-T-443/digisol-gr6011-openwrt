@@ -153,3 +153,11 @@ Verified structurally from live `v35` (`2058719`) and stock `dxs_bbd_BlockHandle
 - **Debug helper & bus rule:**
   - `mbx_raw` (`0600` in `/sys/kernel/debug/rtl9603d-dxs/mbx_raw`, ring opcode `0x01` blocked) supports live mailbox inspection without rebuilds.
   - **`pcm_off` wedge rule (`v37`):** Disabling `pcm_off` triggers the `0xf1f1` SPI wedge (`bus_wedged=0` while `pcm_on` stays active; turning `pcm_on` back on shifted reads to `0x0000`). Keep `pcm_on` active throughout DXS bench testing.
+
+### 6.1 Live `v38` (`c49e9ef`, GH Actions `51281208195`) Results & `IBB12` Anomaly
+- **CI telemetry:** `93.11%` ccache hit rate, `3.73 GB` active cache, `tools`/`toolchain` skipped.
+- **Pre-BBD `mbx_raw` reads (all succeeded, zero raw coeff payloads logged here):** `8600e60c` (`16 B`), `8600e704` (`8 B`, `0x7b`), `81000414` (`24 B`), `81000c08` (`12 B`), `81000608` (`12 B`), `81000514` (`24 B`).
+- **Digital PCM write/readback verified:** `0600e804` (`SYS_CFG`), `06000004` (`PCM_IF`), `06000104` (`PCM_CH`), `06000404` (`PCM_LOOP`) all read back identically via `8600xxxx`; `1khz_nb_lin` stayed `raw_peak=0` in `POWER_DOWN`.
+- **BBD hang isolated:** During `bbd_cal standby`, `TLV[0..2]` (`0x1001`/`0x1020`/`0x1003`) ran and hung the DSP mailbox before `TLV[3]` `0x1005` RMW (`0x81000414` timed out `-145`), leaving subsequent `r 8600e60c` timing out as well.
+- **`IBB12_R600.BIN` structural anomaly:** `TLV[5]` `0x1008` payload starts at `0x1f2` (`len=8`), overlapping the `0x55553333` end-marker byte sequence.
+- **`v39` prep note (`34e9fb8`):** `w2-v39-rtkfxs-prep` fixed built-in `=y` init-order attach and blocking `read()`/`write()` wait conditions in `rtl9603d_rtkfxs.c` and logged 3 `dxs_glue_*` gaps (`glue_load`, `glue_cal_start`, `glue_cal_poll`) for `v39`.
