@@ -78,6 +78,9 @@ struct rtkfxs_dev {
 	struct fxs_fsm fsm;
 	struct dxs_chip_id chip_id;
 	bool pcm_started;
+	u32 base_rx_ovr;
+	u32 base_tx_udr;
+	u32 base_dma_err;
 	bool lb_active;
 	bool off_hook;
 
@@ -190,6 +193,18 @@ static bool rtkfxs_pop_event_locked(struct rtkfxs_dev *fxs,
 }
 
 /* Caller holds ioctl_mutex (Level 1 -> Level 3 pcm->lock). */
+static void rtkfxs_snapshot_counter_base(struct rtkfxs_dev *fxs)
+{
+	u32 rx_ovr = 0U, tx_udr = 0U, dma_err = 0U;
+
+	if (fxs->pcm_ops && fxs->pcm_ops->get_counters)
+		fxs->pcm_ops->get_counters(fxs->pcm_ctx, &rx_ovr,
+					   &tx_udr, &dma_err);
+	fxs->base_rx_ovr = rx_ovr;
+	fxs->base_tx_udr = tx_udr;
+	fxs->base_dma_err = dma_err;
+}
+
 static int rtkfxs_ensure_pcm_started(struct rtkfxs_dev *fxs)
 {
 	int ret;
@@ -197,8 +212,10 @@ static int rtkfxs_ensure_pcm_started(struct rtkfxs_dev *fxs)
 	if (fxs->pcm_started || !fxs->pcm_ops || !fxs->pcm_ops->start)
 		return 0;
 	ret = fxs->pcm_ops->start(fxs->pcm_ctx, false);
-	if (!ret)
+	if (!ret) {
 		fxs->pcm_started = true;
+		rtkfxs_snapshot_counter_base(fxs);
+	}
 	return ret;
 }
 
@@ -499,16 +516,67 @@ static int rtkfxs_bringup_dxs(struct rtkfxs_dev *fxs)
 	return 0;
 }
 
+static void rtkfxs_sync_dxs_id(struct rtkfxs_dev *fxs)
+{
+	struct dxs_chip_id id;
+	unsigned long flags;
+
+	if (!fxs->dxs_ops->identify || fxs->chip_id.fw_ver != 0U)
+		return;
+	memset(&id, 0, sizeof(id));
+	if (fxs->dxs_ops->identify(fxs->dxs_ctx, &id) != 0)
+		return;
+	if (id.fw_ver == 0U && id.prod_id == 0U)
+		return;
+	spin_lock_irqsave(&fxs->fsm_lock, flags);
+	fxs->chip_id = id;
+	spin_unlock_irqrestore(&fxs->fsm_lock, flags);
+}
+
+static void rtkfxs_sync_dxs_status(struct rtkfxs_dev *fxs)
+{
+	bool done = false, fault = false;
+	unsigned long flags;
+
+	if (!fxs->dxs_ops)
+		return;
+	/* Sync passive debugfs bring-up state without triggering active HW ops. */
+	rtkfxs_sync_dxs_id(fxs);
+	if (!fxs->dxs_ops->cal_poll)
+		return;
+	if (fxs->dxs_ops->cal_poll(fxs->dxs_ctx, &done, &fault) != 0 || !done || fault)
+		return;
+	spin_lock_irqsave(&fxs->fsm_lock, flags);
+	if (fxs->fsm.state == RTKFXS_ST_DISABLED) {
+		(void)fxs_fsm_step(&fxs->fsm, FXS_EVT_PROBE_START, rtkfxs_now_ms(), 0U);
+		(void)fxs_fsm_step(&fxs->fsm, FXS_EVT_PROBE_OK, rtkfxs_now_ms(), 0U);
+		(void)fxs_fsm_step(&fxs->fsm, FXS_EVT_CAL_OK, rtkfxs_now_ms(), 0U);
+	}
+	spin_unlock_irqrestore(&fxs->fsm_lock, flags);
+}
+
+static u32 rtkfxs_counter_delta(u32 cur, u32 base)
+{
+	return (cur >= base) ? (cur - base) : cur;
+}
+
 static int rtkfxs_ioc_get_status(struct rtkfxs_dev *fxs, void __user *uarg)
 {
 	struct rtkfxs_status st;
 	u32 rx_ovr = 0U, tx_udr = 0U, dma_err = 0U;
 	unsigned long flags;
 
+	rtkfxs_sync_dxs_status(fxs);
 	memset(&st, 0, sizeof(st));
-	if (fxs->pcm_ops && fxs->pcm_ops->get_counters)
+	/* Only expose overrun/underrun/dma_err deltas during active /dev/rtkfxs0 streaming. */
+	if (atomic_read(&fxs->dev_open) != 0 && fxs->pcm_started &&
+	    fxs->pcm_ops && fxs->pcm_ops->get_counters) {
 		fxs->pcm_ops->get_counters(fxs->pcm_ctx, &rx_ovr,
 					   &tx_udr, &dma_err);
+		rx_ovr = rtkfxs_counter_delta(rx_ovr, fxs->base_rx_ovr);
+		tx_udr = rtkfxs_counter_delta(tx_udr, fxs->base_tx_udr);
+		dma_err = rtkfxs_counter_delta(dma_err, fxs->base_dma_err);
+	}
 
 	spin_lock_irqsave(&fxs->fsm_lock, flags);
 	st.state = (u32)fxs->fsm.state;
@@ -876,6 +944,7 @@ static int rtkfxs_open(struct inode *inode, struct file *file)
 		return -ENODEV;
 	}
 	/* Defer PCM DMA start to LF_ACTIVE / read() / write() so --status is passive. */
+	rtkfxs_snapshot_counter_base(fxs);
 	mutex_unlock(&fxs->ioctl_mutex);
 	file->private_data = fxs;
 	return 0;

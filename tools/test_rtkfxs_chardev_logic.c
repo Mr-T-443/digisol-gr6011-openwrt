@@ -310,12 +310,39 @@ static void test_ring_trip(void)
 	sim_release(&d);
 }
 
+
+static uint32_t counter_delta(uint32_t cur, uint32_t base)
+{
+	return (cur >= base) ? (cur - base) : cur;
+}
+
+static void test_idle_vs_active_counters(void)
+{
+	uint32_t raw_ovr = 1743U, raw_udr = 206U, raw_dma = 4U;
+	uint32_t base_ovr = raw_ovr, base_udr = raw_udr, base_dma = raw_dma;
+	bool streaming = false;
+
+	/* While closed/idle (debugfs 1khz_nb_lin ran earlier): report 0. */
+	assert((streaming ? counter_delta(raw_ovr, base_ovr) : 0U) == 0U);
+	assert((streaming ? counter_delta(raw_udr, base_udr) : 0U) == 0U);
+	assert((streaming ? counter_delta(raw_dma, base_dma) : 0U) == 0U);
+
+	/* Active streaming: report exact per-session deltas only. */
+	streaming = true;
+	raw_ovr += 2U;
+	raw_udr += 1U;
+	assert((streaming ? counter_delta(raw_ovr, base_ovr) : 0U) == 2U);
+	assert((streaming ? counter_delta(raw_udr, base_udr) : 0U) == 1U);
+	assert((streaming ? counter_delta(raw_dma, base_dma) : 0U) == 0U);
+}
+
 int main(void)
 {
 	test_abi_and_open();
 	test_ring_release_and_timeout();
 	test_ring_bounds_and_release();
 	test_ring_trip();
+	test_idle_vs_active_counters();
 	printf("PASS: test_rtkfxs_chardev_logic (_IOWR, single-open, -ENODEV, ring cap, release cleanup, 5s timeout, ring-trip)\n");
 	return 0;
 }

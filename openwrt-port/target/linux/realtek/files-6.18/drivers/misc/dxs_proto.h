@@ -119,6 +119,7 @@
 #define DXS_SDD_CODE_OFF_HOOK		0x01U
 #define DXS_SDD_CODE_OPMODE		0x05U
 #define DXS_SDD_CODE_ON_HOOK		0x09U
+#define DXS_SDD_CODE_EVENT_11		0x11U	/* live v41 SDD code 0x11 */
 #define DXS_SDD_CODE_FLASH		0x0aU
 
 /* Stock dxs_bbd_BlockHandler (0x805e23cc) TLV block tags. */
@@ -171,6 +172,7 @@
 #define DXS_MAX_BBD_SIZE		(4U * 1024U)
 #define DXS_CAL_TIMEOUT_MS		5000U
 #define DXS_MAX_RING_BURST_MS		10000U
+#define DXS_RING_SAFE_BURST_MS		2500U	/* v42 hard bench cap */
 #define DXS_POLL_NO_IRQ			(-1)
 #define DXS_INBOX_MIN_BYTES		16U
 
@@ -368,6 +370,7 @@ int dxs_tick(struct dxs_dev *dev, enum dxs_event_type *ev_out,
 
 /* Wire-level mailbox framing helpers (endian-safe BE on any host/target). */
 bool dxs_word_is_wedged(uint16_t val);
+const char *dxs_sdd_code_name(uint8_t code);
 uint16_t dxs_mbx_inbox_free_bytes(uint16_t reg18_val);
 uint16_t dxs_mbx_outbox_bytes(uint16_t reg18_val);
 uint32_t dxs_mbx_build_hdr(const struct dxs_mbx_hdr *h);
