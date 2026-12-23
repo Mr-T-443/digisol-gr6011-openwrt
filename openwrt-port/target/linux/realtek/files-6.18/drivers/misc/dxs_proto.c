@@ -232,6 +232,7 @@ int dxs_bbd_iter_next(const uint8_t *buf, size_t len, size_t cursor,
 
 	tag = dxs_be16(buf + cursor);
 	w1 = dxs_be16(buf + cursor + 2U);
+	/* Stock 0x80420ac4 walks TLV headers only; 0x55553333 may appear inside 0x1008 data. */
 	if (tag == DXS_BBD_TAG_END_MARKER && w1 == DXS_BBD_TAG_END_MARKER2) {
 		*next_cursor = len;
 		return DXS_OK;

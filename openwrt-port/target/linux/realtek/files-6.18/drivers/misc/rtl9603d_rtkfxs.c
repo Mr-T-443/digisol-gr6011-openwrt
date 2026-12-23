@@ -66,6 +66,8 @@ struct rtkfxs_dev {
 	wait_queue_head_t rx_wq;
 	wait_queue_head_t tx_wq;
 	wait_queue_head_t ev_wq;
+	u32 rx_seq;
+	u32 tx_seq;
 	struct delayed_work poll_work;
 
 	const struct rtl9603d_pcm_ops *pcm_ops;
@@ -88,7 +90,12 @@ struct rtkfxs_dev {
 	s16 rx_stage[RTKFXS_FRAME_SAMPLES];
 };
 
+static DEFINE_MUTEX(g_reg_lock);
 static struct rtkfxs_dev *g_rtkfxs;
+static const struct rtl9603d_pcm_ops *g_pending_pcm_ops;
+static void *g_pending_pcm_ctx;
+static const struct rtl9603d_dxs_ops *g_pending_dxs_ops;
+static void *g_pending_dxs_ctx;
 
 static u32 rtkfxs_now_ms(void)
 {
@@ -746,6 +753,8 @@ static int rtkfxs_try_rx_frame(struct rtkfxs_dev *fxs)
 	if (READ_ONCE(fxs->removing) || !fxs->pcm_ops ||
 	    !fxs->pcm_ops->rx_dequeue)
 		ret = -ENODEV;
+	else if (!fxs->pcm_started && rtkfxs_ensure_pcm_started(fxs) != 0)
+		ret = -EIO;
 	else
 		ret = fxs->pcm_ops->rx_dequeue(fxs->pcm_ctx, fxs->rx_stage);
 	mutex_unlock(&fxs->ioctl_mutex);
@@ -763,14 +772,17 @@ static ssize_t rtkfxs_read(struct file *file, char __user *ubuf,
 		return -EINVAL;
 
 	for (;;) {
+		u32 seq = READ_ONCE(fxs->rx_seq);
+
 		ret = rtkfxs_try_rx_frame(fxs);
 		if (ret != -EAGAIN)
 			break;
 		if (file->f_flags & O_NONBLOCK)
 			return -EAGAIN;
 		ret = wait_event_interruptible(fxs->rx_wq,
+					       READ_ONCE(fxs->rx_seq) != seq ||
 					       READ_ONCE(fxs->removing) ||
-					       !fxs->pcm_ops);
+					       !READ_ONCE(fxs->pcm_ops));
 		if (ret)
 			return -ERESTARTSYS;
 	}
@@ -788,6 +800,8 @@ static int rtkfxs_try_tx_frame(struct rtkfxs_dev *fxs)
 	if (READ_ONCE(fxs->removing) || !fxs->pcm_ops ||
 	    !fxs->pcm_ops->tx_enqueue)
 		ret = -ENODEV;
+	else if (!fxs->pcm_started && rtkfxs_ensure_pcm_started(fxs) != 0)
+		ret = -EIO;
 	else
 		ret = fxs->pcm_ops->tx_enqueue(fxs->pcm_ctx, fxs->tx_stage);
 	mutex_unlock(&fxs->ioctl_mutex);
@@ -807,14 +821,17 @@ static ssize_t rtkfxs_write(struct file *file, const char __user *ubuf,
 		return -EFAULT;
 
 	for (;;) {
+		u32 seq = READ_ONCE(fxs->tx_seq);
+
 		ret = rtkfxs_try_tx_frame(fxs);
 		if (ret != -EAGAIN)
 			break;
 		if (file->f_flags & O_NONBLOCK)
 			return -EAGAIN;
 		ret = wait_event_interruptible(fxs->tx_wq,
+					       READ_ONCE(fxs->tx_seq) != seq ||
 					       READ_ONCE(fxs->removing) ||
-					       !fxs->pcm_ops);
+					       !READ_ONCE(fxs->pcm_ops));
 		if (ret)
 			return -ERESTARTSYS;
 	}
@@ -858,12 +875,7 @@ static int rtkfxs_open(struct inode *inode, struct file *file)
 		atomic_set(&fxs->dev_open, 0);
 		return -ENODEV;
 	}
-	if (fxs->pcm_ops && fxs->pcm_ops->start &&
-	    rtkfxs_ensure_pcm_started(fxs) != 0) {
-		mutex_unlock(&fxs->ioctl_mutex);
-		atomic_set(&fxs->dev_open, 0);
-		return -EIO;
-	}
+	/* Defer PCM DMA start to LF_ACTIVE / read() / write() so --status is passive. */
 	mutex_unlock(&fxs->ioctl_mutex);
 	file->private_data = fxs;
 	return 0;
@@ -917,20 +929,35 @@ static const struct file_operations rtl9603d_rtkfxs_fops = {
 
 int rtl9603d_rtkfxs_register_pcm(const struct rtl9603d_pcm_ops *ops, void *ctx)
 {
-	if (!g_rtkfxs || !ops)
+	if (!ops)
 		return -ENODEV;
+	mutex_lock(&g_reg_lock);
+	if (!g_rtkfxs) {
+		g_pending_pcm_ops = ops;
+		g_pending_pcm_ctx = ctx;
+		mutex_unlock(&g_reg_lock);
+		return 0;
+	}
 	mutex_lock(&g_rtkfxs->ioctl_mutex);
 	g_rtkfxs->pcm_ops = ops;
 	g_rtkfxs->pcm_ctx = ctx;
 	mutex_unlock(&g_rtkfxs->ioctl_mutex);
+	mutex_unlock(&g_reg_lock);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(rtl9603d_rtkfxs_register_pcm);
 
 void rtl9603d_rtkfxs_unregister_pcm(void *ctx)
 {
-	if (!g_rtkfxs)
+	mutex_lock(&g_reg_lock);
+	if (g_pending_pcm_ctx == ctx) {
+		g_pending_pcm_ops = NULL;
+		g_pending_pcm_ctx = NULL;
+	}
+	if (!g_rtkfxs) {
+		mutex_unlock(&g_reg_lock);
 		return;
+	}
 	mutex_lock(&g_rtkfxs->ioctl_mutex);
 	if (g_rtkfxs->pcm_ctx == ctx) {
 		g_rtkfxs->pcm_ops = NULL;
@@ -941,45 +968,70 @@ void rtl9603d_rtkfxs_unregister_pcm(void *ctx)
 	mutex_unlock(&g_rtkfxs->ioctl_mutex);
 	wake_up_interruptible(&g_rtkfxs->rx_wq);
 	wake_up_interruptible(&g_rtkfxs->tx_wq);
+	mutex_unlock(&g_reg_lock);
 }
 EXPORT_SYMBOL_GPL(rtl9603d_rtkfxs_unregister_pcm);
 
 int rtl9603d_rtkfxs_register_dxs(const struct rtl9603d_dxs_ops *ops, void *ctx)
 {
-	if (!g_rtkfxs || !ops)
+	if (!ops)
 		return -ENODEV;
+	mutex_lock(&g_reg_lock);
+	if (!g_rtkfxs) {
+		g_pending_dxs_ops = ops;
+		g_pending_dxs_ctx = ctx;
+		mutex_unlock(&g_reg_lock);
+		return 0;
+	}
 	mutex_lock(&g_rtkfxs->ioctl_mutex);
 	g_rtkfxs->dxs_ops = ops;
 	g_rtkfxs->dxs_ctx = ctx;
 	mutex_unlock(&g_rtkfxs->ioctl_mutex);
+	mutex_unlock(&g_reg_lock);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(rtl9603d_rtkfxs_register_dxs);
 
 void rtl9603d_rtkfxs_unregister_dxs(void *ctx)
 {
-	if (!g_rtkfxs)
+	mutex_lock(&g_reg_lock);
+	if (g_pending_dxs_ctx == ctx) {
+		g_pending_dxs_ops = NULL;
+		g_pending_dxs_ctx = NULL;
+	}
+	if (!g_rtkfxs) {
+		mutex_unlock(&g_reg_lock);
 		return;
+	}
 	mutex_lock(&g_rtkfxs->ioctl_mutex);
 	if (g_rtkfxs->dxs_ctx == ctx) {
 		g_rtkfxs->dxs_ops = NULL;
 		g_rtkfxs->dxs_ctx = NULL;
 	}
 	mutex_unlock(&g_rtkfxs->ioctl_mutex);
+	mutex_unlock(&g_reg_lock);
 }
 EXPORT_SYMBOL_GPL(rtl9603d_rtkfxs_unregister_dxs);
 
 void rtl9603d_rtkfxs_notify_pcm_rx(void)
 {
-	if (g_rtkfxs)
-		wake_up_interruptible(&g_rtkfxs->rx_wq);
+	struct rtkfxs_dev *fxs = READ_ONCE(g_rtkfxs);
+
+	if (!fxs)
+		return;
+	WRITE_ONCE(fxs->rx_seq, READ_ONCE(fxs->rx_seq) + 1U);
+	wake_up_interruptible(&fxs->rx_wq);
 }
 EXPORT_SYMBOL_GPL(rtl9603d_rtkfxs_notify_pcm_rx);
 
 void rtl9603d_rtkfxs_notify_pcm_tx(void)
 {
-	if (g_rtkfxs)
-		wake_up_interruptible(&g_rtkfxs->tx_wq);
+	struct rtkfxs_dev *fxs = READ_ONCE(g_rtkfxs);
+
+	if (!fxs)
+		return;
+	WRITE_ONCE(fxs->tx_seq, READ_ONCE(fxs->tx_seq) + 1U);
+	wake_up_interruptible(&fxs->tx_wq);
 }
 EXPORT_SYMBOL_GPL(rtl9603d_rtkfxs_notify_pcm_tx);
 
@@ -1012,9 +1064,20 @@ static int __init rtl9603d_rtkfxs_init(void)
 		return ret;
 	}
 	fxs->misc_registered = true;
-	g_rtkfxs = fxs;
+	mutex_lock(&g_reg_lock);
+	fxs->pcm_ops = g_pending_pcm_ops;
+	fxs->pcm_ctx = g_pending_pcm_ctx;
+	fxs->dxs_ops = g_pending_dxs_ops;
+	fxs->dxs_ctx = g_pending_dxs_ctx;
+	g_pending_pcm_ops = NULL;
+	g_pending_pcm_ctx = NULL;
+	g_pending_dxs_ops = NULL;
+	g_pending_dxs_ctx = NULL;
+	WRITE_ONCE(g_rtkfxs, fxs);
+	mutex_unlock(&g_reg_lock);
 	rtkfxs_schedule_poll(fxs);
-	pr_info("rtkfxs0: registered (single-open, mode 0600, unbound until pcm/dxs attach)\n");
+	pr_info("rtkfxs0: registered (single-open, mode 0600, pcm=%u dxs=%u)\n",
+		!!fxs->pcm_ops, !!fxs->dxs_ops);
 	return 0;
 }
 
@@ -1029,14 +1092,16 @@ static void __exit rtl9603d_rtkfxs_exit(void)
 	WRITE_ONCE(fxs->removing, true);
 	cancel_delayed_work_sync(&fxs->poll_work);
 
+	mutex_lock(&g_reg_lock);
 	mutex_lock(&fxs->ioctl_mutex);
 	rtkfxs_force_ring_off(fxs);
 	if (fxs->dxs_ops && fxs->dxs_ops->set_linefeed)
 		(void)fxs->dxs_ops->set_linefeed(fxs->dxs_ctx,
 						 RTKFXS_LF_DISABLED);
 	rtkfxs_stop_pcm_if_started(fxs);
-	g_rtkfxs = NULL;
+	WRITE_ONCE(g_rtkfxs, NULL);
 	mutex_unlock(&fxs->ioctl_mutex);
+	mutex_unlock(&g_reg_lock);
 
 	wake_up_interruptible(&fxs->rx_wq);
 	wake_up_interruptible(&fxs->tx_wq);

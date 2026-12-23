@@ -984,7 +984,7 @@ static void rtl9603d_pcm_reset_counters(struct rtl9603d_pcm *pcm)
 	rtl9603d_pcm_ring_reset(&pcm->rx_ring);
 }
 
-static void rtl9603d_pcm_stop_hw(struct rtl9603d_pcm *pcm)
+static void rtl9603d_pcm_stop_hw(struct rtl9603d_pcm *pcm, bool stop_cr)
 {
 	if (pcm->dma_active && pcm->mmio_readable) {
 		unsigned long now = jiffies;
@@ -998,7 +998,8 @@ static void rtl9603d_pcm_stop_hw(struct rtl9603d_pcm *pcm)
 				   rtl9603d_pcm_read(pcm, RTL9603D_PCM_CHCNR03) &
 				   ~(u32)RTL9603D_PCMCHCNR_CH0_ALL);
 		rtl9603d_pcm_write(pcm, RTL9603D_PCM_IMR03, 0U);
-		rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, 0U);
+		if (stop_cr)
+			rtl9603d_pcm_write(pcm, RTL9603D_PCM_CR, 0U);
 		udelay(50);
 		rtl9603d_pcm_clear_isr(pcm);
 	}
@@ -1174,7 +1175,9 @@ static int rtl9603d_pcm_ops_start(void *ctx, bool int_loopback)
 	struct rtl9603d_pcm *pcm = ctx;
 	int ret;
 
-	(void)int_loopback;
+	/* RTL9603CVD has no verified PCMCR internal loopback bit; use DXS loop. */
+	if (int_loopback)
+		return -EOPNOTSUPP;
 	mutex_lock(&pcm->lock);
 	pcm->linear_mode = true;
 	pcm->alaw_mode = false;
@@ -1188,8 +1191,9 @@ static void rtl9603d_pcm_ops_stop(void *ctx)
 {
 	struct rtl9603d_pcm *pcm = ctx;
 
+	/* Keep PCMCR clocked on close: live v37 proved PCMCR=0 triggers 0xf1f1 wedge. */
 	mutex_lock(&pcm->lock);
-	rtl9603d_pcm_stop_hw(pcm);
+	rtl9603d_pcm_stop_hw(pcm, false);
 	mutex_unlock(&pcm->lock);
 }
 
@@ -1545,7 +1549,8 @@ static int rtl9603d_pcm_enable_cmd(struct rtl9603d_pcm *pcm, const char *buf)
 	if (sysfs_streq(buf, "pcm_on") || sysfs_streq(buf, "pcm_on_lb"))
 		return rtl9603d_pcm_start_dma(pcm);
 	if (sysfs_streq(buf, "pcm_off")) {
-		rtl9603d_pcm_stop_hw(pcm);
+		dev_warn(pcm->dev, "pcm_off clears PCMCR (known v37 0xf1f1 DXS SPI wedge trigger)\n");
+		rtl9603d_pcm_stop_hw(pcm, true);
 		return 0;
 	}
 	return rtl9603d_pcm_fmt_cmd(pcm, buf);
@@ -1738,7 +1743,7 @@ static void rtl9603d_pcm_remove(struct platform_device *pdev)
 	}
 #endif
 	mutex_lock(&pcm->lock);
-	rtl9603d_pcm_stop_hw(pcm);
+	rtl9603d_pcm_stop_hw(pcm, true);
 	rtl9603d_pcm_restore_iomode(pcm);
 	rtl9603d_pcm_restore_ip_en(pcm);
 	if (pcm->reset_gpio) {

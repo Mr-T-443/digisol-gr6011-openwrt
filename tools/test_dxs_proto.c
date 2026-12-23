@@ -600,8 +600,22 @@ static void test_v36_bbd6_and_events(void)
 	assert(lp[7] == 1U);
 }
 
+static void test_1008_embedded_marker(void)
+{
+	uint8_t buf[24] = { 0 };
+	struct dxs_bbd_tlv tlv;
+	size_t next = 0U;
+
+	buf[0] = 0x10U; buf[1] = 0x08U; buf[2] = 0x00U; buf[3] = 0x02U;
+	buf[7] = 0x08U;
+	buf[8] = 0x55U; buf[9] = 0x55U; buf[10] = 0x33U; buf[11] = 0x33U;
+	assert(dxs_bbd_iter_next(buf, sizeof(buf), 0U, &tlv, &next) == DXS_OK);
+	assert(tlv.tag == 0x1008U && tlv.val_offset == 8U && tlv.len == 8U && next == 16U);
+}
+
 int main(void)
 {
+	test_1008_embedded_marker();
 	test_containers_and_chunks();
 	test_live_v32_boot_events();
 	test_mailbox_framing_and_events();
