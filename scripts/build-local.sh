@@ -88,7 +88,7 @@ cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/l
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
 # Apply GR6011-only kernel slimming fragment on release editions (leaves initramfs/other boards intact).
-if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-full-fxs-voip.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
   if [ -f "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" ]; then
     cat "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" >> "${OW}/target/linux/realtek/rtl960x/config-6.18"
   fi
@@ -127,8 +127,10 @@ if grep -q '^CONFIG_PACKAGE_luci' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FIL
 fi
 
 if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
-  if [ ! -d "${OW}/feeds/telephony" ]; then
+  if [ ! -f "${OW}/feeds/telephony/net/baresip/Makefile" ]; then
     (cd "${OW}" && ./scripts/feeds update telephony)
+  else
+    (cd "${OW}" && ./scripts/feeds update -i)
   fi
   (cd "${OW}" && ./scripts/feeds install -p telephony baresip)
 fi

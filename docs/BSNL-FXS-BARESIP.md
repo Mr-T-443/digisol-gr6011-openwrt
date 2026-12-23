@@ -24,10 +24,9 @@ CONFIG_REALTEK_RTL9603D_PCM=y
 CONFIG_REALTEK_RTL9603D_DXS=y
 CONFIG_REALTEK_RTL9603D_RTKFXS=y
 CONFIG_PACKAGE_rtkfxs-selftest=y
+# Use openwrt-port/config/gr6011-full-fxs-voip.config (baresip 4.9.0 builds account/menu into core)
 CONFIG_PACKAGE_baresip=y
 CONFIG_PACKAGE_baresip-mod-g711=y
-CONFIG_PACKAGE_baresip-mod-account=y
-CONFIG_PACKAGE_baresip-mod-menu=y
 CONFIG_PACKAGE_baresip-mod-stdio=y
 CONFIG_PACKAGE_baresip-mod-rtkfxs=y
 ```

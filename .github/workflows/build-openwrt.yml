@@ -92,6 +92,15 @@ jobs:
           restore-keys: |
             openwrt-feeds-
 
+      - name: Cache OpenWrt telephony feed
+        if: contains(github.event.inputs.config_file || '', 'voip')
+        uses: actions/cache@v6
+        with:
+          path: openwrt/feeds/telephony
+          key: openwrt-feeds-telephony-${{ env.OPENWRT_COMMIT }}
+          restore-keys: |
+            openwrt-feeds-telephony-
+
       - name: Cache OpenWrt host tools and toolchain
         id: cache-tc
         uses: actions/cache@v6
@@ -143,7 +152,7 @@ jobs:
             openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
 
           git -C openwrt apply ../openwrt-port/phase1.patch
-          if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
+          if [ "${CONFIG_FILE}" = "gr6011-full-fxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-full-fxs-voip.config" ] || [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ]; then
             if [ -f openwrt-port/config/gr6011-kernel-slim.frag ]; then
               cat openwrt-port/config/gr6011-kernel-slim.frag >> openwrt/target/linux/realtek/rtl960x/config-6.18
             fi
@@ -182,7 +191,12 @@ jobs:
             (cd openwrt && ./scripts/feeds install -p luci luci-light)
           fi
           if grep -q '^CONFIG_PACKAGE_baresip' "openwrt-port/config/${CONFIG_FILE}"; then
-            (cd openwrt && ./scripts/feeds update telephony && ./scripts/feeds install -p telephony baresip)
+            if [ ! -f openwrt/feeds/telephony/net/baresip/Makefile ]; then
+              (cd openwrt && ./scripts/feeds update telephony)
+            else
+              (cd openwrt && ./scripts/feeds update -i)
+            fi
+            (cd openwrt && ./scripts/feeds install -p telephony baresip)
           fi
 
           # Preserve cached host tools/toolchain stamps against fresh git checkout mtimes.
@@ -250,7 +264,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for prefix in openwrt-ccache- openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds-; do
+          for prefix in openwrt-ccache- openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds- openwrt-feeds-telephony-; do
             gh cache list --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" --limit 100 --json id,key,createdAt \
               --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
               | while read -r id; do
