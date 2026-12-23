@@ -161,3 +161,9 @@ Verified structurally from live `v35` (`2058719`) and stock `dxs_bbd_BlockHandle
 - **BBD hang isolated:** During `bbd_cal standby`, `TLV[0..2]` (`0x1001`/`0x1020`/`0x1003`) ran and hung the DSP mailbox before `TLV[3]` `0x1005` RMW (`0x81000414` timed out `-145`), leaving subsequent `r 8600e60c` timing out as well.
 - **`IBB12_R600.BIN` structural anomaly:** `TLV[5]` `0x1008` payload starts at `0x1f2` (`len=8`), overlapping the `0x55553333` end-marker byte sequence.
 - **`v39` prep note (`34e9fb8`):** `w2-v39-rtkfxs-prep` fixed built-in `=y` init-order attach and blocking `read()`/`write()` wait conditions in `rtl9603d_rtkfxs.c` and logged 3 `dxs_glue_*` gaps (`glue_load`, `glue_cal_start`, `glue_cal_poll`) for `v39`.
+
+### 6.2 Live `v39` (`9ca320c`, GH Actions `51290930746`) Milestone — `bbd_cal standby` PASS (`198 ms`)
+- **Build & device node:** Built in **`15m23s`** (down from `26m58s`) after adding `__KERNEL__` guards in `fxs_fsm.{h,c}` (`9ca320c`). `/dev/rtkfxs0` (`0600`, single-open, `pcm=1 dxs=1`) registered cleanly on first boot, and `rtkfxs_selftest --status` passed passively with zero DMA churn.
+- **Root cause of `v38` hang isolated:** `fw_dl` left `0x8600e60c` unresponsive (`POST_FW_ALIVE=FAIL`). Skipping `fw_dl` and issuing only `w20 0000` + `w06 0084` made all 6 BBD TLVs (`1001`, `1020`, `1003`, `1005`, `1008`, `1009`) and RMW readbacks pass with `ALIVE_AFTER_*=OK`.
+- **Live calibration success (`198 ms`):** `bbd_cal standby` completed with SDD opmode transitions `0x06 -> 0x00 -> 0x02` (`fw_state=cal-done`, `linefeed=standby`, `cal_done=1`, `dcdc_ok=1`, `dcdc_fault=0`, `fault_latched=0`, `bus_wedged=0`).
+- **Next (`v40`):** `ACTIVE` (`sdd_opmode=0x03`) delivered live non-zero PCM RX samples (`raw_peak=255`, `0x00ff/0x0000` 1-LSB idle floor across `edge`/`xof`/`rof`/`ch` sweeps). `v40` targets the `fw_dl` mailbox hang and `1 kHz` loopback direction/framing.

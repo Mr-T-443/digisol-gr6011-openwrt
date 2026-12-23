@@ -1,6 +1,6 @@
-# Phase 3 Live Silicon Bench Record (`v28`–`v38`) — FXS / `DUSLIC XS`
+# Phase 3 Live Silicon Bench Record (`v28`–`v39`) — FXS / `DUSLIC XS`
 
-Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v38` (`4c19249`; CI `c49e9ef` pending live flash), plus the offline bring-up sequence and remaining checklist to full FXS calling.
+Factual record of live-silicon results for the **DIGISOL DG-GR6011** (`RTL9603CVD` / `RTL9601D-VD`, chip ID `0x96032000`, `Linux 6.18.68`, `mips_24kc_musl` BE, `64 MiB` DDR2 SiP) on branch `feat/phase3-fxs-pcm` through `v39` (`9ca320c`, GH Actions `51290930746`), plus the offline bring-up sequence and remaining checklist to full FXS calling.
 
 > **Privacy & Legal Boundary:** Zero vendor firmware bytes (`fw_dxs-2.1.3.bin`, `IBB12_R600.BIN`), zero device-specific MACs, zero LLIDs, zero public IPs, zero hostnames, and zero SIP credentials are stored here. Users extract firmware locally from their own stock `mtd5`/`mtd6` backup into `/lib/firmware/dxs/`.
 
@@ -14,7 +14,7 @@ Related docs:
 
 ---
 
-## 1. Verified Live Silicon Results (`v28`–`v38`)
+## 1. Verified Live Silicon Results (`v28`–`v39`)
 
 | Build | Commit | Live Result Summary |
 |---|---|---|
@@ -29,6 +29,7 @@ Related docs:
 | **`v36`** | `624d4e4` | Tested offline (`laser=0`, empty RJ11): **`echo_test=OK`**, **`fw_dl=OK`** (`fw_ver=0x02010300`, `fw_mode=2`, `fw_sec=3768`, `fw_chunks=942`), **`bbd_cal safe=OK`** (all 6 TLVs, `21` frames, `bus_wedged=0`). `bbd_cal standby` uploaded all 6 TLVs cleanly without wedge, timed out after 5 s in provisional `wait_outbox_timeout` (`r18=0x0010`, latched `POWER_DOWN`). Async `CAP0` printed `09 00 e2 08 00 00 00 01 80 81 00 00`, but `read_caps()` wrongly polled `0x86000304`. |
 | **`v37`** | `1b87183` | Tested offline (`laser=0`, empty RJ11): fixed `SYS_CFG` (`06 00 e8 04 00 00 00 4c`), `PCM_IF` (`06 00 00 04 c7 01 00 00`), `PCM_CH` (`06 00 01 04 80 00 <rx> <tx>`), `PCM_LOOP` (`06 00 04 04 00 00 00 01`), linefeed (`01 00 07 04 00 <opmode> 00 00`), SDD cal poll (`09 00 24 04 ... 05`), and async `CAP0` (`cap0=0x00000001 cap1=0x80810000`, `hw_rev=0x0001`, fixed!). `bbd_cal safe=OK`, `dxs_loop` in `POWER_DOWN` stayed `raw_peak=0`; `bbd_cal standby` timed out (`cal_sdd_timeout`, `sdd_opmode=0x00`, `reg18=0x0010`). Confirmed **`pcm_off` triggers the `0xf1f1` wedge** (`bus_wedged=0` while `pcm_on` stays active; turning `pcm_on` back on shifted to `0x0000`). |
 | **`v38`** | `c49e9ef` | Built via GitHub Actions `51281208195` (`93.11%` ccache hit, `3.73 GB` active cache, `tools`/`toolchain` skipped). Offline (`laser=0`, empty RJ11, `pcm_on` active): **`mbx_raw` works 100% before `bbd_cal`** (`8600e60c`, `8600e704=0x7b`, `81000414`, `81000c08`, `81000608`, `81000514` all returned live defaults); `0600e804`/`06000004`/`06000104`/`06000404` read back identically (`1khz_nb_lin` stayed `raw_peak=0` in `POWER_DOWN`). **`bbd_cal standby` hung the DSP mailbox during `TLV[0..2]`** (`0x1001`/`0x1020`/`0x1003`) before `TLV[3]` `0x1005` RMW (`0x81000414` `-145`), and `r 8600e60c` also timed out afterward. Flagged `IBB12_R600.BIN` structural anomaly (`TLV[5]` `0x1008` payload at `0x1f2` overlaps `0x55553333` end-marker bytes). |
+| **`v39`** | `9ca320c` | Built via GitHub Actions `51290930746` in **`15m23s`** (down from `26m58s`; `__KERNEL__` guard fix in `fxs_fsm.{h,c}`). **`/dev/rtkfxs0`** (`0600`, single-open, `pcm=1 dxs=1`) registered cleanly on first boot; **`rtkfxs_selftest --status` passed passively** (zero DMA churn). Isolated `v38` hang root cause: **`fw_dl` left `0x8600e60c` dead (`POST_FW_ALIVE=FAIL`)**; skipping `fw_dl` (`w20 0000` + `w06 0084`) made **all 6 BBD TLVs (`1001`,`1020`,`1003`,`1005`,`1008`,`1009`) + RMW readbacks pass** (`ALIVE_AFTER_*=OK`). **`bbd_cal standby` PASSED in `198 ms`!** SDD transitions `0x06 -> 0x00 -> 0x02` (`fw_state=cal-done`, `linefeed=standby`, `cal_done=1`, `dcdc_ok=1`, `dcdc_fault=0`, `fault_latched=0`, `bus_wedged=0`). `ACTIVE` (`sdd_opmode=0x03`) delivered live non-zero PCM RX (`raw_peak=255`, `0x00ff/0x0000` 1-LSB idle floor across `edge`/`xof`/`rof`/`ch` sweeps). |
 
 ### 1.1 `v31`–`v32` PCM Controller Verification (`0x18008000..0x180080e0`, GISR `17`)
 
@@ -117,6 +118,6 @@ echo 0 > /sys/kernel/debug/rtl9603d-dxs/dxs_loop
 - [x] **`bbd_cal safe` dry-validate + `pcm_cfg` + `dxs_loop` non-wedge** (`v35`): `514 B` validated cleanly with zero `r18=0x0000` wedge; exact 6-TLV layout starts at `0x14` (after `0x010` 4 B header).
 - [x] **`bbd_cal safe` 6-TLV upload & async `CAP0`** (`v36`–`v37`): `21` frames uploaded cleanly (`bus_wedged=0`); `cap0=0x00000001 cap1=0x80810000`, `hw_rev=0x0001`; `pcm_off` isolated as `0xf1f1` wedge trigger.
 - [x] **`v38` live run (`c49e9ef`, GH Actions `51281208195`):** `mbx_raw` & digital PCM readbacks passed before `bbd_cal`; `bbd_cal standby` hung the DSP mailbox in `TLV[0..2]` before `0x1005` RMW (`-145`).
-- [ ] **`v39` BBD bisect & `RTKFXS=y` prep:** bisect `TLV[0..2]` (`0x1001`/`0x1020`/`0x1003`), bump `mbx_raw` write limit, verify `IBB12` `0x1008` / `0x55553333` overlap, and close the 3 `dxs_glue_*` gaps (`w2-v39-rtkfxs-prep` `34e9fb8` already fixed built-in `=y` init-order and blocking `read()`/`write()` waits in `rtl9603d_rtkfxs.c`).
-- [ ] **`CONFIG_REALTEK_RTL9603D_RTKFXS=y`** (next step once `dxs_loop` `1 kHz` passes): enable `/dev/rtkfxs0` + `rtkfxs-selftest` and pass `--status`, `--loopback`, and `--tone`.
+- [x] **`v39` live silicon milestone (`9ca320c`, GH Actions `51290930746`, `15m23s`):** `/dev/rtkfxs0` (`0600`, `pcm=1 dxs=1`) + passive `--status` OK; `fw_dl` isolated as `0x8600e60c` hang (`POST_FW_ALIVE=FAIL`); skipping `fw_dl` passed all 6 BBD TLVs + RMW readbacks (`ALIVE_AFTER_*=OK`); **`bbd_cal standby` PASSED in `198 ms`** (`0x06 -> 0x00 -> 0x02`, `cal_done=1`, `dcdc_ok=1`, `bus_wedged=0`); `ACTIVE` delivered non-zero PCM RX (`raw_peak=255`, `0x00ff/0x0000` idle floor).
+- [ ] **`v40` `fw_dl` + `1 kHz` loopback fix:** fix `fw_dl` hang (or skip safely when `fw_mode=2`), fix `PCM_LOOP` / `PCM_CH` direction & framing so `1 kHz` TX loops back over `ACTIVE`, and pass `rtkfxs_selftest --loopback` and `--tone`.
 - [ ] **Handset + `baresip`**: verify hook/flash, India/BSNL `400 Hz` dial tone + DTMF, `25 Hz` ring + ring-trip (`<= 3 s` test burst), and LAN -> SIP 2-way call within the `64 MiB` DDR2 budget.
