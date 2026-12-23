@@ -753,6 +753,8 @@ static int rtkfxs_try_rx_frame(struct rtkfxs_dev *fxs)
 	if (READ_ONCE(fxs->removing) || !fxs->pcm_ops ||
 	    !fxs->pcm_ops->rx_dequeue)
 		ret = -ENODEV;
+	else if (!fxs->pcm_started && rtkfxs_ensure_pcm_started(fxs) != 0)
+		ret = -EIO;
 	else
 		ret = fxs->pcm_ops->rx_dequeue(fxs->pcm_ctx, fxs->rx_stage);
 	mutex_unlock(&fxs->ioctl_mutex);
@@ -798,6 +800,8 @@ static int rtkfxs_try_tx_frame(struct rtkfxs_dev *fxs)
 	if (READ_ONCE(fxs->removing) || !fxs->pcm_ops ||
 	    !fxs->pcm_ops->tx_enqueue)
 		ret = -ENODEV;
+	else if (!fxs->pcm_started && rtkfxs_ensure_pcm_started(fxs) != 0)
+		ret = -EIO;
 	else
 		ret = fxs->pcm_ops->tx_enqueue(fxs->pcm_ctx, fxs->tx_stage);
 	mutex_unlock(&fxs->ioctl_mutex);
@@ -871,12 +875,7 @@ static int rtkfxs_open(struct inode *inode, struct file *file)
 		atomic_set(&fxs->dev_open, 0);
 		return -ENODEV;
 	}
-	if (fxs->pcm_ops && fxs->pcm_ops->start &&
-	    rtkfxs_ensure_pcm_started(fxs) != 0) {
-		mutex_unlock(&fxs->ioctl_mutex);
-		atomic_set(&fxs->dev_open, 0);
-		return -EIO;
-	}
+	/* Defer PCM DMA start to LF_ACTIVE / read() / write() so --status is passive. */
 	mutex_unlock(&fxs->ioctl_mutex);
 	file->private_data = fxs;
 	return 0;
