@@ -37,3 +37,7 @@ tools/*/
 *.local
 __pycache__/
 *.pyc
+
+# Private per-unit configuration notes (never commit)
+conf_gr6011.md
+**/conf_gr6011.md

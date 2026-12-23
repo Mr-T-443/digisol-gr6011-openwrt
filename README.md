@@ -182,7 +182,8 @@ gr6011-pon-check
 
 ## Documentation Index
 
-- [`docs/RELEASES.md`](docs/RELEASES.md) — 7-edition matrix, short names, SHAs & weekly Monday auto-builds
+- [`OPENWRT-CONFIG-GUIDE.md`](OPENWRT-CONFIG-GUIDE.md) — Placeholder-based GUI/CLI configuration guide (EPON, dual-stack, `fw4`, `siproxd`)
+- [`docs/RELEASES.md`](docs/RELEASES.md) — 7-edition matrix, short names, SHAs & auto-incrementing releases
 - [`docs/INSTALLATION.md`](docs/INSTALLATION.md) — Stock-to-OpenWrt installation, `16 MiB` flash map, upgrades & rollback
 - [`docs/VOIP-SIP-FXS-GUIDE.md`](docs/VOIP-SIP-FXS-GUIDE.md) — Complete VoIP guide (`siproxd` recommended, softphones, double-router, experimental FXS)
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide

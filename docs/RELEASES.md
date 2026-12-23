@@ -37,6 +37,24 @@ Every edition includes:
 
 ---
 
+## Current Verified Release `weekly-2026-12-23` (`master` @ `0dba90f`, GH `51447238264`)
+
+Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases/tag/weekly-2026-12-23) (16 assets: 7 `.bin`, 7 `.manifest`, `profiles.json`, `sha256sums`; all 7 verified with `sha256sum -c sha256sums`). Future runs publish unique incrementing semver tags (`v0.1.1`, `v0.1.2`, ...) and never overwrite existing releases.
+
+| Edition | Size (Bytes / MiB) | Pkgs | VoIP | `fw4` / `luci-fw` | SHA-256 (`0dba90f`) |
+|---|---:|---:|---|---|---|
+| **`aio-gui-fxs`** | `6,836,495 B` (`6.52 MiB`) | `116` | `baresip` + `rtkfxs.so` | `fw4` + `luci-app-firewall` | `f99f3ad437a84b5e90bb57babce2f2713ba341c699a3039f96a1762e95bdecdf` |
+| **`aio-gui-nofxs`** | `6,070,543 B` (`5.79 MiB`) | `114` | **`siproxd`** (`MAX_CLIENTS=32`) | `fw4` + `luci-app-firewall` | `3f65c45b52e18de4122b534f4fb6a4353ea844308e5b4d01bf86cde255d408c1` |
+| **`headless-bridge-fxs`** | `5,501,199 B` (`5.25 MiB`) | `63` | `baresip` + `rtkfxs.so` | *(omitted — bridge only)* | `f4d6a3d5c7455b098488fa33aba134cfb2ba7a9812474ff2076dc1f55b434a39` |
+| **`headless-bridge-bare`** | `4,636,943 B` (`4.42 MiB`) | `55` | None | *(omitted — bridge only)* | `bf7fb84ff6564294c621683a42e9e8e0dcc48a341f671f52cf4cfcec483d9da3` |
+| **`headless-rb-fxs`** | `6,271,247 B` (`5.98 MiB`) | `87` | `baresip` + `rtkfxs.so` | `fw4` | `8803e06b4056febf6880514eb99d7c6afa341e44c6cda17dc6850567985161a9` |
+| **`headless-rb-nofxs`** | `5,406,991 B` (`5.16 MiB`) | `79` | None | `fw4` | `ae41c02b72056d73e1a2b5875e559d3678cbd3f15a71aad561a553d3e45c97d0` |
+| **`headless-rb-voip`** | `5,501,199 B` (`5.25 MiB`) | `84` | **`siproxd`** (`MAX_CLIENTS=32`) | `fw4` | `e076751b02769da642e430d070ed8e16f2bac019a28cb8f672349e9bfc39e23a` |
+
+- **Manifest audit (7/7):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, or legacy `firewall` (`fw3`). `siproxd` (`2025.07.24~0bb5dd4a-r1`, `CONFIG_SIPROXD_MAX_CLIENTS=32`) replaces `baresip` on `aio-gui-nofxs` (`-753,664 B` vs `8ca34b8`) and `headless-rb-voip` (`-761,856 B` vs `8ca34b8`). `baresip 4.9.0` + `rtkfxs-selftest` only on `*-fxs`. `firewall4` on all 5 router editions; omitted on both `headless-bridge-*`.
+- **Live-verified `aio-gui-nofxs` (`0dba90f`, `siproxd`, SHA-256 `3f65c45b...`):** Clean `sysupgrade -n` + reboot persistence confirmed (`/dev/mtdblock7` `8.7M` / `8.3M` free, `MemAvailable 30,296 kB`, `oamd` `auth ok` `laser=1`, `pppoe-wan` IPv4 `6.85 ms` avg + `wan_6` DHCPv6 PD `37.60 ms` avg `0%` loss, `2` global `br-lan` IPv6 addrs, `fw4` `voip` zone UDP `68`/`5060`/`7070-7089`, split-DNS active, jailed `siproxd` `0.0.0.0:5060` `VmRSS 2,220 kB` + `ujail 1,248 kB`, `libosip2`/`libltdl` only — zero OpenSSL/FXS, `0600` configs, `green:wan [netdev]`, IRQ `26` -> `CPU1`).
+
+---
 ## Previous Verified Release `weekly-2026-12-23` (`master` @ `8ca34b8`, GH `51436035644`)
 
 *(Note: Table below shows verified `8ca34b8` SHAs prior to switching `aio-gui-nofxs` and `headless-rb-voip` from `baresip` to `siproxd`.)*
@@ -69,9 +87,10 @@ Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-g
 
 ---
 
-## Weekly Monday Auto-Build & GitHub Releases (`.github/workflows/weekly-release.yml`)
-- **Schedule:** Every **Monday at 03:00 UTC** (`cron: '0 3 * * 1'`) plus manual `workflow_dispatch` (`publish_release` toggle, `openwrt_ref` defaulting to `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`).
-- **GitHub Releases active:** Release **`weekly-2026-12-23`** (rebuilt at `8ca34b8`, GH `51436035644`) is published on `/releases` with all 7 `.bin` images, `.manifest` files, combined `sha256sums`, and `profiles.json`. (Prior runs used `publish_release=false` on feature branches.)
+## Auto-Incrementing Versioned Releases (`.github/workflows/weekly-release.yml`)
+- **Schedule:** Every **Monday at 03:00 UTC** (`cron: '0 3 * * 1'`) plus manual `workflow_dispatch` (`publish_release` toggle, optional `release_version`, `openwrt_ref` defaulting to `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`).
+- **Non-overwriting versioning:** Each published release resolves the highest existing `vX.Y.Z` tag across GitHub Releases and git tags, increments the patch number (`v0.1.1`, `v0.1.2`, ...; starts at `v0.1.1` leaving historical `weekly-2026-12-23` intact), and refuses to overwrite if a tag or release already exists.
+- **GitHub Releases active:** Historical baseline **`weekly-2026-12-23`** (`0dba90f`, GH `51447238264`) holds all 7 `siproxd`-updated `.bin` images, `.manifest` files, combined `sha256sums`, and `profiles.json`.
 - **On failure:** Retries single-threaded with `V=s`, appends the last 120 lines to the workflow summary, and uploads **`build-verbose-<edition>-<run>.log`** (`30`-day retention).
 - **Branch policy:** Stay on OpenWrt snapshot (`b4e9ce1`, `Linux 6.18.68`) until an OpenWrt stable release includes `realtek/rtl960x`.
 

@@ -6,10 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish GitHub Release (weekly-YYYY-MM-DD)'
+        description: 'Publish GitHub Release with auto-incrementing version (e.g. v0.1.1)'
         required: false
         default: true
         type: boolean
+      release_version:
+        description: 'Optional explicit tag (e.g. v0.2.0); blank auto-increments latest vX.Y.Z patch (never overwrites)'
+        required: false
+        default: ''
+        type: string
       openwrt_ref:
         description: 'OpenWrt snapshot commit/branch to build against (default: pinned verified snapshot)'
         required: false
@@ -405,10 +410,78 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Resolve next incrementing release version (never overwrite)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPLICIT_VER: ${{ github.event.inputs.release_version || '' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          explicit = os.environ.get("EXPLICIT_VER", "").strip()
+          today = subprocess.check_output(["date", "-u", "+%Y-%m-%d"], text=True).strip()
+
+          def gh_json(endpoint):
+              out = subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", endpoint],
+                  text=True,
+              )
+              pages = json.loads(out)
+              items = []
+              for page in pages:
+                  if isinstance(page, list):
+                      items.extend(page)
+              return items
+
+          rel_tags = {r.get("tag_name", "") for r in gh_json(f"repos/{repo}/releases") if r.get("tag_name")}
+          git_tags = {t.get("name", "") for t in gh_json(f"repos/{repo}/tags") if t.get("name")}
+          existing = rel_tags | git_tags
+
+          if explicit:
+              if not re.match(r"^v[0-9]+\.[0-9]+\.[0-9]+$", explicit):
+                  sys.exit(f"ERROR: release_version '{explicit}' must match vX.Y.Z")
+              if explicit in existing:
+                  sys.exit(f"ERROR: tag/release '{explicit}' already exists; refusing to overwrite")
+              tag = explicit
+          else:
+              semver = []
+              for name in existing:
+                  m = re.match(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$", name)
+                  if m:
+                      semver.append(tuple(int(x) for x in m.groups()))
+              if semver:
+                  maj, min_, pat = max(semver)
+                  pat += 1
+              else:
+                  maj, min_, pat = 0, 1, 1
+              tag = f"v{maj}.{min_}.{pat}"
+              while tag in existing:
+                  pat += 1
+                  tag = f"v{maj}.{min_}.{pat}"
+
+          print(f"Resolved new unique release tag: {tag} (date {today})")
+          with open(os.environ["GITHUB_ENV"], "a") as fh:
+              fh.write(f"RELEASE_TAG={tag}\n")
+              fh.write(f"RELEASE_DATE={today}\n")
+          PY
+
+      - name: Verify release tag does not already exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "ERROR: release ${RELEASE_TAG} already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "ERROR: git tag ${RELEASE_TAG} already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+
       - name: Build combined sha256sums and profiles.json
         run: |
-          TAG="weekly-$(date -u +%Y-%m-%d)"
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          TAG="${RELEASE_TAG}"
           cd release-assets
           cat sha256sums-* > sha256sums
           rm -f sha256sums-*
@@ -416,6 +489,7 @@ jobs:
           import json, os, datetime
           files = sorted(f for f in os.listdir(".") if f.endswith(".bin"))
           data = {
+              "version": "${TAG}",
               "tag": "${TAG}",
               "date_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "openwrt_ref": "${{ env.OPENWRT_COMMIT }}",
@@ -465,9 +539,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: "DG-GR6011 Weekly Build (${{ env.RELEASE_TAG }})"
+          name: "DG-GR6011 ${{ env.RELEASE_TAG }} (${{ env.RELEASE_DATE }})"
+          make_latest: "true"
           body: |
-            Automated weekly Monday build for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt snapshot `${{ env.OPENWRT_COMMIT }}`, **EPON only**).
+            Automated versioned build **`${{ env.RELEASE_TAG }}`** (`${{ env.RELEASE_DATE }}`, never overwrites prior releases) for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt snapshot `${{ env.OPENWRT_COMMIT }}`, **EPON only**).
 
             All 7 editions default to minimum flash/RAM settings (`-Os` kernel, `SLUB_TINY`, `RX 256 / TX 512` rings, no `uboot-envtools`/`ubi-utils`/`ustp`/`python`/OpenSSL), full dual-stack IPv4/IPv6 client support (`odhcp6c`, `odhcpd-ipv6only`, RA/SLAAC/DHCPv6-PD/ULA), `oamd`, verified LED (`green:wan` `pon0` `netdev`) + reset button (`gpio1-5`), `pon-track`, and `gr6011-setup`. No-FXS VoIP builds ship **`siproxd`** (`MAX_CLIENTS=32`); experimental FXS builds link `baresip`/`libre` against existing `libmbedtls` (zero OpenSSL).
 
