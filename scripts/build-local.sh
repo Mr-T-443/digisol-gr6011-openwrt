@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Standalone local/server build script for DIGISOL DG-GR6011 OpenWrt (realtek/rtl960x).
-# Matches .github/workflows/build-openwrt.yml exactly.
+# Matches .github/workflows/build-openwrt.yml.
 #
 # Usage:
 #   ./scripts/build-local.sh [gr6011-squashfs.config|gr6011-initramfs.config] [workdir]
@@ -13,7 +13,23 @@ OPENWRT_COMMIT="b4e9ce1383970bbc50b59e082eefb453ff5f34e3"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OW="${WORKDIR}/openwrt"
 
-mkdir -p "${WORKDIR}"
+export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/openwrt-ccache}"
+export CCACHE_SLOPPINESS="time_macros,file_macro"
+export CCACHE_NOHASHDIR="true"
+mkdir -p "${CCACHE_DIR}" "${WORKDIR}"
+
+sync_dir() {
+  local src="$1" dst="$2"
+  if command -v rsync >/dev/null 2>&1; then
+    mkdir -p "${dst}"
+    rsync -a --checksum --delete "${src}/" "${dst}/"
+  else
+    rm -rf "${dst}"
+    mkdir -p "$(dirname "${dst}")"
+    cp -a "${src}" "${dst}"
+  fi
+}
+
 if [ ! -d "${OW}/.git" ]; then
   mkdir -p "${OW}"
   git -C "${OW}" init -q
@@ -21,41 +37,50 @@ if [ ! -d "${OW}/.git" ]; then
   git -C "${OW}" fetch --depth 1 origin "${OPENWRT_COMMIT}"
   git -C "${OW}" checkout -q FETCH_HEAD
 else
-  # Reset tracked files cleanly before re-applying port files
   git -C "${OW}" checkout -f -q "${OPENWRT_COMMIT}"
   git -C "${OW}" clean -fd -q target/linux/realtek/
 fi
 
 cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtl9603d_epon.h" \
   "${REPO_ROOT}/openwrt-port/package/oamd/src/rtl9603d_epon.h"
-cp -r "${REPO_ROOT}/openwrt-port/target/linux/realtek/"* "${OW}/target/linux/realtek/"
-rm -rf "${OW}/package/oamd"
-cp -r "${REPO_ROOT}/openwrt-port/package/oamd" "${OW}/package/oamd"
+sync_dir "${REPO_ROOT}/openwrt-port/target/linux/realtek" "${OW}/target/linux/realtek"
+sync_dir "${REPO_ROOT}/openwrt-port/package/oamd" "${OW}/package/oamd"
 
 # Stage optional rtkfxs-selftest package (enable with CONFIG_PACKAGE_rtkfxs-selftest=y).
-rm -rf "${OW}/package/utils/rtkfxs-selftest"
 mkdir -p "${OW}/package/utils/rtkfxs-selftest/src"
-cp -r "${REPO_ROOT}/openwrt-port/package/utils/rtkfxs-selftest/"*   "${OW}/package/utils/rtkfxs-selftest/"
-cp "${REPO_ROOT}/tools/rtkfxs_selftest.c"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
-cp "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
-cmp -s "${REPO_ROOT}/tools/rtkfxs_selftest.c"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
-cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
+sync_dir "${REPO_ROOT}/openwrt-port/package/utils/rtkfxs-selftest" "${OW}/package/utils/rtkfxs-selftest"
+mkdir -p "${OW}/package/utils/rtkfxs-selftest/src"
+if command -v rsync >/dev/null 2>&1; then
+  rsync -a --checksum "${REPO_ROOT}/tools/rtkfxs_selftest.c" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
+  rsync -a --checksum "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
+else
+  cp -a "${REPO_ROOT}/tools/rtkfxs_selftest.c" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
+  cp -a "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
+fi
+cmp -s "${REPO_ROOT}/tools/rtkfxs_selftest.c" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs_selftest.c"
+cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/package/utils/rtkfxs-selftest/src/rtkfxs.h"
 
 # Stage optional baresip-mod-rtkfxs package (opt-in; do not force =y in config).
-rm -rf "${OW}/package/baresip-mod-rtkfxs"
-cp -r "${REPO_ROOT}/openwrt-port/package/baresip-mod-rtkfxs" "${OW}/package/baresip-mod-rtkfxs"
-cp "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/baresip-mod-rtkfxs/src/rtkfxs.h"
-cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/package/baresip-mod-rtkfxs/src/rtkfxs.h"
-cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"   "${OW}/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"
+sync_dir "${REPO_ROOT}/openwrt-port/package/baresip-mod-rtkfxs" "${OW}/package/baresip-mod-rtkfxs"
+if command -v rsync >/dev/null 2>&1; then
+  rsync -a --checksum "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/package/baresip-mod-rtkfxs/src/rtkfxs.h"
+else
+  cp -a "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/package/baresip-mod-rtkfxs/src/rtkfxs.h"
+fi
+cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/package/baresip-mod-rtkfxs/src/rtkfxs.h"
+cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h" "${OW}/target/linux/realtek/files-6.18/include/uapi/linux/rtkfxs.h"
 
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
-if [ ! -d "${OW}/feeds/packages" ]; then
+if [ ! -f "${OW}/feeds/packages/utils/i2c-tools/Makefile" ]; then
   (cd "${OW}" && ./scripts/feeds update packages)
+else
+  (cd "${OW}" && ./scripts/feeds update -i)
 fi
 (cd "${OW}" && ./scripts/feeds install -p packages iperf3 i2c-tools)
+python3 "${REPO_ROOT}/openwrt-port/package/utils/i2c-tools-min/strip-python.py" \
+  "${OW}/feeds/packages/utils/i2c-tools/Makefile"
 
-# Fetch telephony feed only when a baresip package is opted in.
 if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
   if [ ! -d "${OW}/feeds/telephony" ]; then
     (cd "${OW}" && ./scripts/feeds update telephony)
