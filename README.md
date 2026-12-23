@@ -71,6 +71,8 @@ Automatic builds on push are disabled to avoid wasted runner minutes. Trigger **
 
 ## Backup, Installation & First Boot
 
+See [`docs/INSTALLATION.md`](docs/INSTALLATION.md) for the complete `16 MiB` flash map, `4 KiB` erase-rounding table for all 7 editions, and notes on Telnet/Web UI feasibility.
+
 > **Safety first:** Back up the entire `16 MiB` SPI NOR flash (`mtd0..mtd7` / full dump) **before** erasing anything. Never modify `boot`, `env`, `env2`, `config`, or `opt3`. Never deassert optical TX without fiber or an attenuator attached.
 
 1. **Back up stock flash** over UART/telnet or a SOIC-8 clip (`tools/gr6011_stock_collect.py` dumps MTDs read-only; prompt or set `ONT_PASSWORD`). Verify sizes and SHA-256 checksums locally.
@@ -133,6 +135,7 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 ## Documentation Index
 
 - [`docs/RELEASES.md`](docs/RELEASES.md) — Seven dual-stack IPv4/IPv6 release editions & weekly Monday auto-builds
+- [`docs/INSTALLATION.md`](docs/INSTALLATION.md) — Stock-to-OpenWrt installation, `16 MiB` flash map, upgrades & rollback
 - [`docs/CHANGELOG-AND-NEXT-STEPS.md`](docs/CHANGELOG-AND-NEXT-STEPS.md) — `v1`→Phase 6 changelog, recovery & roadmap
 - [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) — Reproducible local / external server build guide
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide
