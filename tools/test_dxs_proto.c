@@ -613,6 +613,23 @@ static void test_1008_embedded_marker(void)
 	assert(tlv.tag == 0x1008U && tlv.val_offset == 8U && tlv.len == 8U && next == 16U);
 }
 
+static void test_v42_ring_and_sdd(void)
+{
+	uint8_t rf[8];
+	static const uint8_t c0[4] = { 0x00U, 0x00U, 0x00U, 0x01U };
+	static const uint8_t c1[4] = { 0x80U, 0x81U, 0x00U, 0x00U };
+	struct dxs_mbx_caps caps;
+
+	assert(DXS_RING_SAFE_BURST_MS == 2500U);
+	assert(dxs_build_lf_frame(0U, DXS_LF_RINGING, false, rf) == DXS_ERR_PERM);
+	assert(dxs_build_lf_frame(0U, DXS_LF_RINGING, true, rf) == DXS_OK);
+	assert(rf[0] == 0x01U && rf[1] == 0x00U && rf[2] == 0x07U && rf[3] == 0x04U);
+	assert(rf[4] == 0x00U && rf[5] == DXS_OPMODE_RING && rf[6] == 0x00U && rf[7] == 0x00U);
+	assert(strcmp(dxs_sdd_code_name(DXS_SDD_CODE_EVENT_11), "sdd-11") == 0);
+	assert(dxs_mbx_decode_caps(c0, c1, &caps) == DXS_OK);
+	assert(caps.cap0 == 0x00000001U && caps.cap1 == 0x80810000U);
+}
+
 int main(void)
 {
 	test_1008_embedded_marker();
@@ -621,6 +638,7 @@ int main(void)
 	test_mailbox_framing_and_events();
 	test_lifecycle_and_safety();
 	test_v36_bbd6_and_events();
+	test_v42_ring_and_sdd();
 	printf("test_dxs_proto: ALL CHECKS PASSED\n");
 	return 0;
 }

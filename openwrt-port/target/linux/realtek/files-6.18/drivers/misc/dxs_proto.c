@@ -695,6 +695,22 @@ int dxs_tick(struct dxs_dev *dev, enum dxs_event_type *ev_out,
 
 /* ---- Wire-level mailbox framing helpers ---- */
 
+const char *dxs_sdd_code_name(uint8_t code)
+{
+	switch (code & 0x1fU) {
+	case DXS_SDD_CODE_OFF_HOOK:
+		return "off-hook";
+	case DXS_SDD_CODE_OPMODE:
+		return "opmode";
+	case DXS_SDD_CODE_ON_HOOK:
+		return "on-hook";
+	case DXS_SDD_CODE_EVENT_11:
+		return "sdd-11";
+	default:
+		return "sdd-other";
+	}
+}
+
 bool dxs_word_is_wedged(uint16_t val)
 {
 	return val == DXS_REG_WEDGED_F1 || val == DXS_REG_WEDGED_FF;

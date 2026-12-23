@@ -43,6 +43,7 @@
 #include <linux/seq_file.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #include "dxs_proto.c"
 #if IS_ENABLED(CONFIG_REALTEK_RTL9603D_RTKFXS)
@@ -192,6 +193,10 @@ struct rtl9603d_dxs {
 	bool power_down_safe;
 	bool pcm_configured;
 	bool dxs_loop_en;
+	bool ring_active;
+	u64 ring_start_ns;
+	u32 ring_limit_ms;
+	struct delayed_work ring_stop_work;
 	u16 echo_readback;
 	u32 ip_en_boot;
 	u32 fw_size;
@@ -745,6 +750,8 @@ static int rtl9603d_dxs_wait_reg24_ready(struct rtl9603d_dxs *d,
 	return -ETIMEDOUT;
 }
 
+static void rtl9603d_dxs_stop_ring_locked(struct rtl9603d_dxs *d, enum dxs_linefeed target_lf);
+
 static void rtl9603d_dxs_power_down_safe(struct rtl9603d_dxs *d, u8 flt_code)
 {
 	u8 frame[8];
@@ -762,6 +769,8 @@ static void rtl9603d_dxs_power_down_safe(struct rtl9603d_dxs *d, u8 flt_code)
 	d->fw_state = DXS_FW_ST_FAULT_POWER_DOWN;
 	d->linefeed = DXS_LF_DISABLED;
 	d->dxs_loop_en = false;
+	d->ring_active = false;
+	d->ring_limit_ms = 0U;
 	d->power_down_safe = true;
 	d->telem.fault_latched = true;
 	d->telem.dcdc_ok = false;
@@ -780,6 +789,42 @@ static void rtl9603d_dxs_queue_ev(struct rtl9603d_dxs *d,
 	d->last_ev_pending = true;
 }
 
+static void rtl9603d_dxs_record_hook(struct rtl9603d_dxs *d, bool off_hook)
+{
+	d->telem.off_hook = off_hook;
+	d->telem.hook_events++;
+	if (off_hook && d->ring_active) {
+		dev_info(d->dev, "DXS hook OFF_HOOK during ring -> instant ring-trip!\n");
+		rtl9603d_dxs_stop_ring_locked(d, DXS_LF_ACTIVE);
+	} else {
+		dev_info(d->dev, "DXS hook %s (cnt=%u)\n",
+			 off_hook ? "OFF_HOOK" : "ON_HOOK",
+			 (u32)d->telem.hook_events);
+	}
+	rtl9603d_dxs_queue_ev(d, off_hook ? DXS_EV_OFF_HOOK : DXS_EV_ON_HOOK, 0U);
+}
+
+static void rtl9603d_dxs_record_sdd(struct rtl9603d_dxs *d, u8 code)
+{
+	d->telem.sdd_events++;
+	d->telem.last_sdd_code = code;
+	if ((code & 0x1fU) == DXS_SDD_CODE_EVENT_11)
+		dev_info(d->dev, "DXS SDD event 0x%02x (%s, cnt=%u)\n",
+			 (unsigned int)code, dxs_sdd_code_name(code),
+			 (u32)d->telem.sdd_events);
+}
+
+static void rtl9603d_dxs_record_dtmf(struct rtl9603d_dxs *d, u8 code)
+{
+	char ch = (code >= 0x20U && code <= 0x7eU) ? (char)code : '.';
+
+	d->telem.last_dtmf = code;
+	d->telem.dtmf_events++;
+	dev_info(d->dev, "DXS DTMF 0x%02x ('%c', cnt=%u)\n",
+		 (unsigned int)code, ch, (u32)d->telem.dtmf_events);
+	rtl9603d_dxs_queue_ev(d, DXS_EV_DTMF, code);
+}
+
 static void rtl9603d_dxs_record_event(struct rtl9603d_dxs *d,
 				      enum dxs_event_type ev, u8 code)
 {
@@ -789,26 +834,21 @@ static void rtl9603d_dxs_record_event(struct rtl9603d_dxs *d,
 		d->telem.boot_ready = true;
 		break;
 	case DXS_EV_SDD:
-		d->telem.sdd_events++;
-		d->telem.last_sdd_code = code;
+		rtl9603d_dxs_record_sdd(d, code);
 		break;
 	case DXS_EV_OFF_HOOK:
-		d->telem.off_hook = true;
-		d->telem.hook_events++;
-		rtl9603d_dxs_queue_ev(d, DXS_EV_OFF_HOOK, 0U);
+		rtl9603d_dxs_record_hook(d, true);
 		break;
 	case DXS_EV_ON_HOOK:
-		d->telem.off_hook = false;
-		d->telem.hook_events++;
-		rtl9603d_dxs_queue_ev(d, DXS_EV_ON_HOOK, 0U);
+		rtl9603d_dxs_record_hook(d, false);
 		break;
 	case DXS_EV_HOOK_FLASH:
 		d->telem.hook_events++;
+		dev_info(d->dev, "DXS hook FLASH (cnt=%u)\n", (u32)d->telem.hook_events);
+		rtl9603d_dxs_queue_ev(d, DXS_EV_HOOK_FLASH, 0U);
 		break;
 	case DXS_EV_DTMF:
-		d->telem.last_dtmf = code;
-		d->telem.dtmf_events++;
-		rtl9603d_dxs_queue_ev(d, DXS_EV_DTMF, code);
+		rtl9603d_dxs_record_dtmf(d, code);
 		break;
 	case DXS_EV_FAULT: {
 		u8 flt = code ? code : 1U;
@@ -919,18 +959,26 @@ static int rtl9603d_dxs_commit_caps(struct rtl9603d_dxs *d,
 		rtl9603d_dxs_set_fail(d, "cap_decode");
 		return -EIO;
 	}
+	if (caps.cap0 != 0U)
+		d->caps.cap0 = caps.cap0;
+	if (caps.cap1 != 0U)
+		d->caps.cap1 = caps.cap1;
+	if (caps.prod_id != 0U)
+		d->caps.prod_id = caps.prod_id;
+	if (caps.hw_rev != 0U)
+		d->caps.hw_rev = caps.hw_rev;
 	if (d->fw_ver != 0U)
-		caps.fw_ver = d->fw_ver;
-	d->caps = caps;
-	d->telem.mbx_cap0 = caps.cap0;
-	d->telem.mbx_cap1 = caps.cap1;
-	d->telem.mbx_fw_ver = caps.fw_ver;
+		d->caps.fw_ver = d->fw_ver;
+	else if (caps.fw_ver != 0U)
+		d->caps.fw_ver = caps.fw_ver;
+	d->telem.mbx_cap0 = d->caps.cap0;
+	d->telem.mbx_cap1 = d->caps.cap1;
+	d->telem.mbx_fw_ver = d->caps.fw_ver;
 	return 0;
 }
 
 static int rtl9603d_dxs_read_caps(struct rtl9603d_dxs *d, u64 limit_ns)
 {
-	static const u8 zero4[4] = { 0 };
 	u8 c0[16] = { 0 };
 	size_t c0_len = 0U;
 	int ret;
@@ -969,9 +1017,12 @@ static int rtl9603d_dxs_read_caps(struct rtl9603d_dxs *d, u64 limit_ns)
 		return rtl9603d_dxs_commit_caps(d, c0 + DXS_MBX_HDR_LEN,
 						c0 + DXS_MBX_HDR_LEN + 4U);
 	}
+	if (d->caps.fw_ver == 0U && d->fw_ver != 0U) {
+		d->caps.fw_ver = d->fw_ver;
+		d->telem.mbx_fw_ver = d->fw_ver;
+	}
 	if (d->telem.mbx_cap0 != 0U && d->telem.mbx_cap0 != 0x7bU)
 		return 0;
-	(void)zero4;
 	dev_info(d->dev, "DXS DEV_CAP=0x%08x (no async CAP0 yet; keeping cap0/cap1 untouched)\n",
 		 (u32)dxs_be32(c0 + DXS_MBX_HDR_LEN));
 	return 0;
@@ -983,6 +1034,10 @@ static void rtl9603d_dxs_drain_events(struct rtl9603d_dxs *d, bool log)
 
 	if (!d->spi_inited)
 		return;
+	if (d->ring_active &&
+	    (u64)(ktime_get_boottime_ns() - d->ring_start_ns) >=
+	    (u64)d->ring_limit_ms * 1000000ULL)
+		rtl9603d_dxs_stop_ring_locked(d, DXS_LF_STANDBY);
 	for (i = 0; i < RTL9603D_DXS_EV_DRAIN_MAX; i++) {
 		u16 st = 0U;
 		u8 buf[RTL9603D_DXS_HEX_CAP] = { 0 };
@@ -2192,9 +2247,80 @@ static int rtl9603d_dxs_run_lf_state(struct rtl9603d_dxs *d,
 		rtl9603d_dxs_power_down_safe(d, 8U);
 		return ret;
 	}
+	d->ring_active = false;
+	d->ring_limit_ms = 0U;
 	d->linefeed = lf;
 	d->power_down_safe = (lf == DXS_LF_DISABLED);
 	dev_info(d->dev, "DXS linefeed set to %s\n", rtl9603d_dxs_lf_name(lf));
+	return 0;
+}
+
+static void rtl9603d_dxs_stop_ring_locked(struct rtl9603d_dxs *d,
+					  enum dxs_linefeed target_lf)
+{
+	u8 frame[8];
+
+	d->ring_active = false;
+	d->ring_limit_ms = 0U;
+	if (!d->spi_inited || !rtl9603d_dxs_powered(d, NULL))
+		return;
+	if (target_lf == DXS_LF_RINGING)
+		target_lf = DXS_LF_STANDBY;
+	if (dxs_build_lf_frame(0U, target_lf, false, frame) == DXS_OK)
+		(void)rtl9603d_dxs_send_mbx(d, frame, sizeof(frame),
+					    RTL9603D_DXS_MBX_PROBE_NS);
+	d->linefeed = target_lf;
+	d->power_down_safe = (target_lf == DXS_LF_DISABLED);
+	dev_info(d->dev, "DXS ring stopped -> %s\n", rtl9603d_dxs_lf_name(target_lf));
+}
+
+static void rtl9603d_dxs_ring_stop_work(struct work_struct *work)
+{
+	struct rtl9603d_dxs *d = container_of(to_delayed_work(work),
+					      struct rtl9603d_dxs,
+					      ring_stop_work);
+
+	mutex_lock(&d->lock);
+	if (d->ring_active) {
+		dev_info(d->dev, "DXS ring burst expired (%u ms cap) -> STANDBY\n",
+			 (u32)d->ring_limit_ms);
+		rtl9603d_dxs_stop_ring_locked(d, DXS_LF_STANDBY);
+	}
+	mutex_unlock(&d->lock);
+}
+
+static int rtl9603d_dxs_start_ring_locked(struct rtl9603d_dxs *d, u32 dur_ms)
+{
+	u8 frame[8];
+	u32 cap_ms;
+	int ret = rtl9603d_dxs_ensure_ready(d);
+
+	if (ret)
+		return ret;
+	if (d->telem.fault_latched || !d->telem.cal_done)
+		return -EPERM;
+	if (d->telem.off_hook)
+		return -EBUSY;
+
+	cap_ms = (dur_ms == 0U || dur_ms > DXS_RING_SAFE_BURST_MS) ?
+		 DXS_RING_SAFE_BURST_MS : dur_ms;
+	dev_warn(d->dev, "WARNING: energizing RJ11 with 25 Hz AC ring burst (capped <= %u ms; keep hands clear!)\n",
+		 (u32)cap_ms);
+	if (dxs_build_lf_frame(0U, DXS_LF_RINGING, true, frame) != DXS_OK)
+		return -EPERM;
+
+	ret = rtl9603d_dxs_send_mbx(d, frame, sizeof(frame),
+				    RTL9603D_DXS_MBX_PROBE_NS);
+	if (ret) {
+		rtl9603d_dxs_power_down_safe(d, 9U);
+		return ret;
+	}
+	d->ring_active = true;
+	d->ring_start_ns = ktime_get_boottime_ns();
+	d->ring_limit_ms = cap_ms;
+	d->linefeed = DXS_LF_RINGING;
+	d->power_down_safe = false;
+	mod_delayed_work(system_wq, &d->ring_stop_work, msecs_to_jiffies(cap_ms));
 	return 0;
 }
 
@@ -2431,8 +2557,8 @@ static int rtl9603d_dxs_telemetry_show(struct seq_file *s, void *unused)
 		if (!bus_wedged)
 			rtl9603d_dxs_drain_events(d, false);
 	}
-	seq_printf(s, "ip_en_rst=0x%08x powered=%u bus_wedged=%u\n",
-		   (u32)ip_live, powered, bus_wedged);
+	seq_printf(s, "ip_en_rst=0x%08x powered=%u bus_wedged=%u ring_active=%u ring_cap_ms=%u\n",
+		   (u32)ip_live, powered, bus_wedged, d->ring_active, (u32)DXS_RING_SAFE_BURST_MS);
 	seq_printf(s, "hook=%s linefeed=%s boot_ready=%u dcdc_ok=%u dcdc_fault=%u fault_latched=%u last_fault=%u\n",
 		   d->telem.off_hook ? "off-hook" : "on-hook",
 		   rtl9603d_dxs_lf_name(d->linefeed), d->telem.boot_ready,
@@ -2735,6 +2861,8 @@ static int rtl9603d_dxs_lf_cmd(struct rtl9603d_dxs *d, const char *b)
 		return rtl9603d_dxs_run_lf_state(d, DXS_LF_ACTIVE);
 	if (sysfs_streq(b, "recover"))
 		return rtl9603d_dxs_run_recover(d);
+	if (sysfs_streq(b, "ring_test"))
+		return rtl9603d_dxs_start_ring_locked(d, DXS_RING_SAFE_BURST_MS);
 	if (sysfs_streq(b, "ring") || sysfs_streq(b, "ringing"))
 		return -EPERM;
 	return -EINVAL;
@@ -2884,13 +3012,20 @@ static int rtl9603d_dxs_glue_identify(void *ctx, struct dxs_chip_id *out)
 	if (!d || !out)
 		return -EINVAL;
 	mutex_lock(&d->lock);
-	ret = rtl9603d_dxs_ensure_ready(d);
-	if (!ret && d->caps.prod_id == 0U)
-		ret = rtl9603d_dxs_read_caps(d, RTL9603D_DXS_MBX_PROBE_NS);
-	if (!ret) {
+	if (d->caps.fw_ver != 0U || d->fw_ver != 0U) {
 		out->prod_id = d->caps.prod_id;
 		out->hw_rev = d->caps.hw_rev;
-		out->fw_ver = d->caps.fw_ver;
+		out->fw_ver = d->caps.fw_ver ? d->caps.fw_ver : d->fw_ver;
+		ret = 0;
+	} else if (!d->spi_inited || !rtl9603d_dxs_powered(d, NULL)) {
+		ret = -ENOLINK;
+	} else {
+		ret = rtl9603d_dxs_read_caps(d, RTL9603D_DXS_MBX_PROBE_NS);
+		if (!ret) {
+			out->prod_id = d->caps.prod_id;
+			out->hw_rev = d->caps.hw_rev;
+			out->fw_ver = d->caps.fw_ver ? d->caps.fw_ver : d->fw_ver;
+		}
 	}
 	mutex_unlock(&d->lock);
 	return ret;
@@ -3036,9 +3171,18 @@ static int rtl9603d_dxs_glue_set_lf(void *ctx, enum rtkfxs_linefeed lf)
 static int rtl9603d_dxs_glue_set_ring(void *ctx,
 				      const struct rtkfxs_ring_req *req)
 {
-	(void)ctx;
-	(void)req;
-	return -EPERM;
+	struct rtl9603d_dxs *d = ctx;
+	int ret = 0;
+
+	if (!d || !req)
+		return -EINVAL;
+	mutex_lock(&d->lock);
+	if (req->enable == 0U)
+		rtl9603d_dxs_stop_ring_locked(d, DXS_LF_STANDBY);
+	else
+		ret = rtl9603d_dxs_start_ring_locked(d, req->duration_ms);
+	mutex_unlock(&d->lock);
+	return ret;
 }
 
 static int rtl9603d_dxs_glue_poll_ev(void *ctx, enum rtkfxs_event_type *ev,
@@ -3086,6 +3230,7 @@ static int rtl9603d_dxs_probe(struct platform_device *pdev)
 	d->linefeed = DXS_LF_DISABLED;
 	d->power_down_safe = true;
 	mutex_init(&d->lock);
+	INIT_DELAYED_WORK(&d->ring_stop_work, rtl9603d_dxs_ring_stop_work);
 
 	d->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(d->base))
@@ -3120,6 +3265,7 @@ static void rtl9603d_dxs_remove(struct platform_device *pdev)
 	struct rtl9603d_dxs *d = platform_get_drvdata(pdev);
 
 	debugfs_remove_recursive(d->dbg_dir);
+	cancel_delayed_work_sync(&d->ring_stop_work);
 #if IS_ENABLED(CONFIG_REALTEK_RTL9603D_RTKFXS)
 	rtl9603d_rtkfxs_unregister_dxs(d);
 #endif

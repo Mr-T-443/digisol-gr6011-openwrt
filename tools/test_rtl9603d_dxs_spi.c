@@ -282,6 +282,12 @@ int main(void)
 		       lp[0] == 0x06U && lp[2] == 0x04U && lp[7] == 0x01U);
 		test_v38_bbd_rmw();
 	}
+	{
+		uint8_t rf[8];
+		assert(dxs_build_lf_frame(0U, DXS_LF_RINGING, true, rf) == DXS_OK);
+		assert(rf[5] == DXS_OPMODE_RING && DXS_RING_SAFE_BURST_MS == 2500U);
+		assert(strcmp(dxs_sdd_code_name(0x11U), "sdd-11") == 0);
+	}
 	printf("PASS: test_rtl9603d_dxs_spi (v33: reg20 DL=3/RUN=0, reg06=84, reg08/0a, boot/SDD events)\n");
 	return 0;
 }
