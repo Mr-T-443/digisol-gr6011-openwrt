@@ -141,6 +141,7 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide
 - [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md) — Transparent L2 bridge mode guide (upstream router handoff, MACs, MTU, FXS coexistence)
 - [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md) — Step-by-step GPON (`O1 -> O5` + OMCI) porting guide & LLM contributor prompt
+- [`docs/VOIP-SIP-FXS-GUIDE.md`](docs/VOIP-SIP-FXS-GUIDE.md) — Complete VoIP/SIP/FXS setup, SIPS/TLS status, routing & troubleshooting guide
 - [`docs/BSNL-FXS-BARESIP.md`](docs/BSNL-FXS-BARESIP.md) — Low-RAM `baresip` SIP template for `64 MiB` DDR2
 - [`docs/OPTIMIZATION-BACKLOG.md`](docs/OPTIMIZATION-BACKLOG.md) — Profiling plan, benchmark commands & before/after tracker
 - [`docs/analysis/04-live-silicon-facts.md`](docs/analysis/04-live-silicon-facts.md) — Verified silicon facts, switch map & `v6`→`v15` benchmarks

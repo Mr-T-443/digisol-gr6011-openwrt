@@ -107,7 +107,7 @@ Wait **`~45–60 s`** on first boot while JFFS2 formats `/overlay` on `mtd7`, th
 
 ### Step 7 — First-Boot Security & EPON Setup
 1. Run `passwd` to set a root password.
-2. *(FXS editions only)* Extract proprietary `fw_dxs-2.1.3.bin` and `IBB12_R600.BIN` locally from your own stock `mtd5`/`mtd6` backup and place them in `/lib/firmware/dxs/`.
+2. *(FXS editions only)* Extract proprietary `fw_dxs-2.1.3.bin` and `IBB12_R600.BIN` locally from your own stock `mtd5`/`mtd6` backup and place them in `/lib/firmware/dxs/`. See [`VOIP-SIP-FXS-GUIDE.md`](VOIP-SIP-FXS-GUIDE.md) for VoIP/SIP/FXS setup.
 3. Attach the optical fiber and run **`gr6011-setup`** (prompts for WAN MAC clone, PPPoE credentials or blank for L2 bridge, VLAN ID + 802.1p priority, optional VoIP settings, and explicit `laser=1` opt-in).
 - *Verify:* Run `pon-track` and confirm `Optical TX: ON`, `State: OPERATIONAL (oamd up, CTC 0x30, auth ok)`, `0` unexpected errors, and (on `aio-gui-*`) `http://192.168.3.1` displays the `PON / ONU` dashboard.
 
