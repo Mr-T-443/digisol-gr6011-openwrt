@@ -51,4 +51,19 @@ if grep -q 'SIP_OUTBOUND=' "$setup"; then
 	exit 1
 fi
 grep -q "gr6011.voip.bind_sip='1'" "$setup"
+# Ensure epon_mac is NOT overwritten by wan_mac, nofxs configures UCI baresip,
+# gr6011-dxs-cal requires /dev/rtkfxs0, and hotplug supports upstream baresip.
+sh -n "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+sh -n "$root/openwrt-port/target/linux/realtek/base-files/etc/init.d/gr6011-dxs-cal"
+sh -n "$root/openwrt-port/target/linux/realtek/base-files/etc/hotplug.d/iface/95-gr6011-voip-routes"
+if grep -q 'gr6011.pon.epon_mac="\$wan_mac"' "$setup"; then
+	echo "FAIL: gr6011-setup must not overwrite epon_mac with wan_mac" >&2
+	exit 1
+fi
+grep -q 'set baresip.voip=account' "$setup"
+grep -q 'chmod 600 /etc/config/baresip' "$setup"
+grep -q 'chown baresip:baresip /etc/baresip/config /etc/baresip/accounts' "$setup"
+grep -q '\[ -c /dev/rtkfxs0 \] && \[ -x /etc/init.d/gr6011-dxs-cal \]' "$setup"
+grep -q '\[ -c /dev/rtkfxs0 \] && \[ -x /etc/init.d/gr6011-dxs-cal \]' "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q 'voip_svc="/etc/init.d/baresip"' "$root/openwrt-port/target/linux/realtek/base-files/etc/hotplug.d/iface/95-gr6011-voip-routes"
 echo "gr6011-setup tests passed"

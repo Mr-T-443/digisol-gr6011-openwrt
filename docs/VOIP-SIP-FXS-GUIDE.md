@@ -67,7 +67,9 @@ When prompted for VoIP:
 What `gr6011-setup` configures automatically:
 - Creates `pon0.<VOIP_VID>` (`8021q`, `egress_qos_mapping='0:<PRI>'`) and UCI interface `network.voip` (`proto='dhcp'`, `defaultroute='0'`, `peerdns='0'`).
 - Sets `gr6011.voip.dns_domain='<ISP_SIP_HOST>'` and `gr6011.voip.bind_sip='1'` (`chmod 600 /etc/config/gr6011`).
-- Runs `gr6011-voip-setup` to write `0600` `/etc/baresip/config` (with `module stdio.so` commented out for clean `procd` execution and `rtp_ports 10000-10020`) and `/etc/baresip/accounts` (`regint=1200`, `PCMA/8000/1,PCMU/8000/1`, omitting `:5060` in the registrar URI and omitting `;outbound=` by default for IMS/SBC compatibility).
+- Keeps `gr6011.pon.epon_mac` (OLT registration MAC) separate from `gr6011.pon.wan_mac` (PPPoE VLAN MAC) so cloning a WAN MAC does not break EPON LLID registration.
+- On **FXS editions**, runs `gr6011-voip-setup` to write `0600` `/etc/baresip/config` (with `module stdio.so` commented out for clean `procd` execution and `rtp_ports 10000-10020`) and `/etc/baresip/accounts` (`regint=1200`, `PCMA/8000/1,PCMU/8000/1`, omitting `:5060` in the registrar URI and omitting `;outbound=` by default for IMS/SBC compatibility).
+- On **`nofxs` editions** (`aio-gui-nofxs`, `headless-rb-voip`), uses upstream `/etc/init.d/baresip` (which regenerates `/etc/baresip/accounts` from UCI `/etc/config/baresip` and runs as user `baresip`). `gr6011-setup` replaces upstream placeholder sample accounts in `/etc/config/baresip` (`option enable '0'` by default, `chmod 600`), writes matching `0600` `/etc/baresip/{config,accounts}` (`chown baresip:baresip`), and leaves `S97gr6011-dxs-cal` disabled.
 - On `fw4` editions, creates the isolated `firewall.voip` zone (`input='REJECT'`, `output='ACCEPT'`, `forward='REJECT'`, `masq='0'`) allowing only UDP `68` (DHCP renew), `5060` (SIP), and `10000-10020` (RTP).
 
 **Optional extra VoIP subnets (multi-subnet ISP networks):**
@@ -82,9 +84,15 @@ ACTION=ifup INTERFACE=voip /etc/hotplug.d/iface/95-gr6011-voip-routes
 
 Enable and start `baresip`:
 ```sh
+# FXS editions (baresip-rtkfxs):
 /etc/init.d/baresip-rtkfxs enable
 /etc/init.d/baresip-rtkfxs check
 /etc/init.d/baresip-rtkfxs restart
+
+# nofxs editions (upstream /etc/init.d/baresip):
+uci set baresip.main.enable='1' && uci commit baresip
+/etc/init.d/baresip enable
+/etc/init.d/baresip restart
 ```
 
 ---
@@ -115,7 +123,7 @@ SIP_RTP_PORTS='10000-10020' \
 /usr/sbin/gr6011-voip-setup
 ```
 
-**Why `95-gr6011-voip-routes` is needed:** When `defaultroute='0'` and `peerdns='0'` are set on `network.voip` (to stop VoIP DHCP from hijacking internet routing/DNS), OpenWrt's `netifd` parks the DHCP gateway and DNS servers under `inactive.route` and `inactive["dns-server"]` in `ifstatus voip`. The bundled hotplug script automatically reads both active and `inactive` fields, pins `/32` routes for each VoIP DNS server, adds `gr6011.voip.routes`, updates `dnsmasq` split-DNS + `rebind_domain` for `gr6011.voip.dns_domain`, and keeps `baresip`'s `sip_listen` bound to the current VoIP VLAN IP when `gr6011.voip.bind_sip='1'`.
+**Why `95-gr6011-voip-routes` is needed:** When `defaultroute='0'` and `peerdns='0'` are set on `network.voip` (to stop VoIP DHCP from hijacking internet routing/DNS), OpenWrt's `netifd` parks the DHCP gateway and DNS servers under `inactive.route` and `inactive["dns-server"]` in `ifstatus voip`. The bundled hotplug script automatically reads both active and `inactive` fields, pins `/32` routes for each VoIP DNS server, adds `gr6011.voip.routes`, updates `dnsmasq` split-DNS + `rebind_domain` for `gr6011.voip.dns_domain`, and keeps `baresip`'s `sip_listen` bound to the current VoIP VLAN IP when `gr6011.voip.bind_sip='1'` (restarting either `baresip-rtkfxs` on FXS editions or upstream `baresip` on `nofxs` editions when enabled).
 
 **Using a downstream router/PBX instead of onboard `baresip`:** On non-VoIP editions (or if you prefer `siproxd` / Asterisk downstream), bridge the VoIP VLAN transparently in `/etc/config/network`:
 ```sh
@@ -189,7 +197,11 @@ sed -E 's/(auth_pass=|Authorization:|Proxy-Authorization:|response="|nonce="|opa
 rm -f /tmp/bs.log
 /etc/init.d/baresip-rtkfxs start
 ```
-Expect `SIP/2.0 200 OK` on the authenticated `REGISTER` reply.
+Expect the standard challenge/auth flow:
+1. Initial `REGISTER sip:<ISP_SIP_HOST>` → `SIP/2.0 401 Unauthorized` (`WWW-Authenticate: Digest ...`).
+2. Authenticated `REGISTER` (`algorithm=MD5`) → **`SIP/2.0 200 OK` (`Expires: 1200`, `[1 binding]`)**.
+
+*(Live-verified end-to-end on both `aio-gui-fxs` and `aio-gui-nofxs` @ `8ca34b8` against a strict C-DOT SBC registrar with `VmRSS ~1.9–2.0 MiB`.)*
 
 ---
 
@@ -199,6 +211,7 @@ Expect `SIP/2.0 200 OK` on the authenticated `REGISTER` reply.
 |---|---|---|
 | **`401 Unauthorized`** on `REGISTER` | Username format mismatch (e.g., leading `+` when registrar expects bare digits) or wrong SIP password | Verify exact `SIP_USER` / `SIP_AUTH_USER` (try without `+`) and password in `/etc/baresip/accounts` (`0600`). |
 | **`503 Service Unavailable`** + `Retry-After: 600` | Strict IMS/SBC (e.g., C-DOT) rejected `;outbound=` (`Route: <...;lr>` header) or hit rate-limit cooldown after rapid retries | Remove `;outbound=` from `/etc/baresip/accounts`, stop `baresip` for the full `Retry-After` window (`10 min`), then run **one** clean `REGISTER`. |
+| **Competing softphone / dropped calls** | Another device (e.g., mobile SIP app) registered on the same single-binding ISP account | Disable the duplicate SIP app registration while testing or running the GR6011 as the active SIP endpoint (or bridge the VoIP VLAN to your PBX/proxy if calling from softphones). |
 | **`Address in use [125]`** | Another `baresip` instance is already holding UDP `5060` | Run `/etc/init.d/baresip-rtkfxs stop` (or `killall baresip`) before running a manual foreground trace. |
 | **`device busy (16)`** on `rtkfxs_selftest` | `/dev/rtkfxs0` is single-open and currently held by `baresip` | Stop `baresip-rtkfxs` before running `rtkfxs_selftest`; use `ubus call luci.onu status` or `/sys/kernel/debug/rtl9603d-dxs/status` for read-only checks while running. |
 | **DNS timeout for `<ISP_SIP_HOST>`** | VoIP DNS servers routed over `pppoe-wan`, or `dnsmasq` DNS-rebind protection dropped private RFC1918 answers | Check `gr6011.voip.dns_domain` and `gr6011.voip.routes`, confirm `95-gr6011-voip-routes` ran (`logread -e gr6011-voip-routes`), and check `dhcp.@dnsmasq[0].rebind_domain`. |

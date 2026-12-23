@@ -149,7 +149,7 @@ if [ "$has_voip" = yes ]; then
 		voip_user=$(ask "VoIP username / phone number (exact auth ID, e.g. no leading + if SBC requires it)" "")
 		case "$voip_user" in ''|*[!a-zA-Z0-9._+-]*) die "Invalid VoIP username" ;; esac
 		voip_pass=$(ask_secret "VoIP password")
-		case "$voip_pass" in ''|*[[:space:][:cntrl:]]*|*';'*|*'"'*|*'<'*|*'>'*) die "Invalid VoIP password" ;; esac
+		case "$voip_pass" in ''|*[[:space:][:cntrl:]]*|*';'*|*'"'*|*"'"*|*'<'*|*'>'*) die "Invalid VoIP password" ;; esac
 		voip_vid=$(ask "VoIP VLAN ID (1-4094)" "")
 		valid_vid "$voip_vid" || die "Invalid VoIP VLAN ID"
 		voip_pri=$(ask "VoIP VLAN priority (0-7)" "0")
@@ -206,8 +206,9 @@ fi
 uci -q set gr6011.pon=pon
 uci -q set gr6011.pon.mode='epon'
 uci -q set gr6011.pon.laser="$laser_val"
+# Keep epon_mac (LLID0 / OLT registration) separate from wan_mac (PPPoE VLAN MAC).
+# Override gr6011.pon.epon_mac explicitly via UCI only if your OLT requires cloning it.
 if [ -n "$wan_mac" ]; then
-	uci -q set gr6011.pon.epon_mac="$wan_mac"
 	uci -q set gr6011.pon.wan_mac="$wan_mac"
 fi
 uci -q set gr6011.pon.topology="$([ -n "$pppoe_user" ] && echo pppoe || echo bridge)"
@@ -370,7 +371,31 @@ EOF
 		printf '<sip:%s@%s>;auth_user=%s;auth_pass=%s;regint=1200;audio_codecs=PCMA/8000/1,PCMU/8000/1\n' \
 			"$voip_user" "$sip_reg" "$voip_user" "$voip_pass" > /etc/baresip/accounts
 		chmod 600 /etc/baresip/config /etc/baresip/accounts
-		echo "Configured SIP-only /etc/baresip/accounts (no onboard FXS driver on ${edition})." >&2
+		if id baresip >/dev/null 2>&1; then
+			chown baresip:baresip /etc/baresip/config /etc/baresip/accounts 2>/dev/null || true
+		fi
+		# Upstream /etc/init.d/baresip regenerates /etc/baresip/accounts from UCI on start;
+		# replace placeholder sample accounts and keep enable='0' until explicitly enabled.
+		if [ -x /etc/init.d/baresip ]; then
+			[ -f /etc/config/baresip ] || touch /etc/config/baresip
+			while uci -q delete baresip.@account[0]; do :; done
+			uci -q batch <<-EOF_BARESIP
+				set baresip.main=baresip
+				set baresip.main.enable='0'
+				set baresip.main.options=''
+				set baresip.voip=account
+				set baresip.voip.user='${voip_user}'
+				set baresip.voip.password='${voip_pass}'
+				set baresip.voip.server='${sip_reg}'
+				set baresip.voip.transport='udp'
+				set baresip.voip.mediaenc=''
+				set baresip.voip.append='auth_user=${voip_user};regint=1200;audio_codecs=PCMA/8000/1,PCMU/8000/1'
+				set baresip.voip.ignore='0'
+				commit baresip
+			EOF_BARESIP
+			chmod 600 /etc/config/baresip
+		fi
+		echo "Configured SIP-only /etc/baresip/accounts and UCI /etc/config/baresip (enable=0; no onboard FXS driver on ${edition})." >&2
 	else
 		uci -q batch <<EOF
 set network.br_voip${voip_vid}=device
@@ -430,5 +455,5 @@ unset pppoe_pass voip_pass
 [ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd enable && /etc/init.d/odhcpd restart
 [ -x /etc/init.d/firewall ] && { [ -n "$pppoe_user" ] || [ "$voip_en" = "y" ]; } && /etc/init.d/firewall enable && /etc/init.d/firewall reload
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable && /etc/init.d/oamd restart
-[ -x /etc/init.d/gr6011-dxs-cal ] && /etc/init.d/gr6011-dxs-cal enable
+[ -c /dev/rtkfxs0 ] && [ -x /etc/init.d/gr6011-dxs-cal ] && /etc/init.d/gr6011-dxs-cal enable
 echo "Setup applied. Run 'pon-track' to monitor EPON optical/OAM metrics." >&2
