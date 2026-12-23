@@ -489,8 +489,31 @@ static void test_ts_override_parse(void)
 	assert(!ok);
 }
 
+static void test_v41_rx_byteswap_norm(void)
+{
+	static const uint16_t raw_v40[8] = {
+		0x0012U, 0x0011U, 0x0006U, 0x00f6U,
+		0x00ecU, 0x00eeU, 0x00f9U, 0x0009U
+	};
+	int16_t norm[8];
+	int peak = 0;
+	unsigned int i;
+
+	for (i = 0U; i < 8U; i++) {
+		uint16_t sw = (uint16_t)((raw_v40[i] >> 8) | (raw_v40[i] << 8));
+		int v;
+
+		norm[i] = (int16_t)sw;
+		v = norm[i] < 0 ? -norm[i] : norm[i];
+		if (v > peak)
+			peak = v;
+	}
+	assert(norm[0] == 0x1200 && norm[4] == -0x1400 && peak == 5120);
+}
+
 int main(void)
 {
+	test_v41_rx_byteswap_norm();
 	static struct mock_pcm m;
 
 	assert((uint16_t)alaw2lin(0x00U) == 0xea80U);

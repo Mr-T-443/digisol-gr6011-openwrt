@@ -793,6 +793,18 @@ static bool rtl9603d_pcm_handle_tx_isr(struct rtl9603d_pcm *pcm, u32 isr)
 	return woke;
 }
 
+static void rtl9603d_pcm_copy_samples(s16 *dst, const s16 *src, bool swap)
+{
+	if (swap) {
+		unsigned int i;
+
+		for (i = 0U; i < RTL9603D_PCM_SAMPLES; i++)
+			dst[i] = (s16)swab16((u16)src[i]);
+	} else {
+		memcpy(dst, src, RTL9603D_PCM_PAGE_BYTES);
+	}
+}
+
 static void rtl9603d_pcm_rx_capture_page(struct rtl9603d_pcm *pcm,
 					 unsigned int page)
 {
@@ -801,7 +813,7 @@ static void rtl9603d_pcm_rx_capture_page(struct rtl9603d_pcm *pcm,
 	dma_rmb();
 	pcm->rx_ok[page]++;
 	pcm->win_rx_pages++;
-	memcpy(pcm->rx_snap, src, RTL9603D_PCM_PAGE_BYTES);
+	rtl9603d_pcm_copy_samples(pcm->rx_snap, src, pcm->rx_byteswap);
 	if (rtl9603d_pcm_ring_push(&pcm->rx_ring, src, true,
 				   pcm->rx_byteswap) != 0 &&
 	    pcm->rtkfxs_bound)
@@ -1452,8 +1464,8 @@ static int rtl9603d_pcm_status_show(struct seq_file *s, void *unused)
 		   pcm->dma_active ? "active-dma" : "read-only-idle",
 		   (size_t)pcm->span, pcm->irq, pcm->irq_requested,
 		   pcm->rtkfxs_bound);
-	seq_printf(s, "pcm_off_gates_ip_en=0 tsr_cfg=0x%08x\n",
-		   (u32)rtl9603d_pcm_tsr_val(pcm));
+	seq_printf(s, "pcm_off_gates_ip_en=0 tsr_cfg=0x%08x rx_byteswap=%u\n",
+		   (u32)rtl9603d_pcm_tsr_val(pcm), pcm->rx_byteswap);
 	seq_printf(s, "ip_en_rst_boot=0x%08x ip_en_rst_live=0x%08x bit26=%u base_1805=%u mmio_readable=%u\n",
 		   (u32)pcm->ip_en_rst_boot, (u32)ip_live,
 		   !!(ip_live & RTL9603D_IP_EN_PCM_BIT26),
@@ -1546,6 +1558,14 @@ static int rtl9603d_pcm_enable_cmd(struct rtl9603d_pcm *pcm, const char *buf)
 		return rtl9603d_pcm_apply_iomode(pcm);
 	if (sysfs_streq(buf, "reset"))
 		return rtl9603d_pcm_pulse_reset(pcm);
+	if (sysfs_streq(buf, "swap_on")) {
+		pcm->rx_byteswap = true;
+		return 0;
+	}
+	if (sysfs_streq(buf, "swap_off")) {
+		pcm->rx_byteswap = false;
+		return 0;
+	}
 	if (sysfs_streq(buf, "pcm_on") || sysfs_streq(buf, "pcm_on_lb"))
 		return rtl9603d_pcm_start_dma(pcm);
 	if (sysfs_streq(buf, "pcm_off")) {
@@ -1693,6 +1713,7 @@ static int rtl9603d_pcm_probe(struct platform_device *pdev)
 
 	pcm->dev = dev;
 	pcm->linear_mode = true;
+	pcm->rx_byteswap = true;
 	mutex_init(&pcm->lock);
 	spin_lock_init(&pcm->dma_lock);
 
