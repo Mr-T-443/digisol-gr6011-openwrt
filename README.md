@@ -105,7 +105,7 @@ uci commit gr6011
 gr6011-pon-check
 ```
 
-For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream router, plus optional RFC 4638 baby-jumbo MTU `1508`), see [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md). Replace VLAN ID and ISP credentials with your own provider's values.
+For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream router, plus optional RFC 4638 baby-jumbo MTU `1508`), see [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) and the full L2 bridge guide in [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md). Replace VLAN ID and ISP credentials with your own provider's values.
 
 ---
 
@@ -134,6 +134,7 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 - [`docs/CHANGELOG-AND-NEXT-STEPS.md`](docs/CHANGELOG-AND-NEXT-STEPS.md) — `v1`→`v28` changelog, recovery & roadmap
 - [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) — Reproducible local / external server build guide
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide
+- [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md) — Transparent L2 bridge mode guide (upstream router handoff, MACs, MTU, FXS coexistence)
 - [`docs/BSNL-FXS-BARESIP.md`](docs/BSNL-FXS-BARESIP.md) — Low-RAM `baresip` SIP template for `64 MiB` DDR2
 - [`docs/OPTIMIZATION-BACKLOG.md`](docs/OPTIMIZATION-BACKLOG.md) — Profiling plan, benchmark commands & before/after tracker
 - [`docs/analysis/04-live-silicon-facts.md`](docs/analysis/04-live-silicon-facts.md) — Verified silicon facts, switch map & `v6`→`v15` benchmarks

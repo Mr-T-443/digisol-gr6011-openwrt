@@ -90,6 +90,9 @@ uci commit network && /etc/init.d/network reload
 - Untagged traffic on `lan1` stays on `br-lan` (`192.168.3.1/24`) for SSH/management.
 - Tagged VLAN `202` frames bridge strictly between `pon0.202` and `lan1.202` without
   mixing with `br-lan`.
+- For full ISP-agnostic bridge topologies (tagged and untagged handoff, MAC cloning placement,
+  MTU `1508`, FXS coexistence, performance caveats, and verification), see
+  [`BRIDGE-MODE.md`](BRIDGE-MODE.md).
 
 ---
 
