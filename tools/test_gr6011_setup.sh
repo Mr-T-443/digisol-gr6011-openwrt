@@ -66,4 +66,20 @@ grep -q 'chown baresip:baresip /etc/baresip/config /etc/baresip/accounts' "$setu
 grep -q '\[ -c /dev/rtkfxs0 \] && \[ -x /etc/init.d/gr6011-dxs-cal \]' "$setup"
 grep -q '\[ -c /dev/rtkfxs0 \] && \[ -x /etc/init.d/gr6011-dxs-cal \]' "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
 grep -q 'voip_svc="/etc/init.d/baresip"' "$root/openwrt-port/target/linux/realtek/base-files/etc/hotplug.d/iface/95-gr6011-voip-routes"
+grep -q 'CONFIG_PACKAGE_siproxd=y' "$root/openwrt-port/config/gr6011-aio-gui-nofxs.config"
+grep -q 'CONFIG_SIPROXD_MAX_CLIENTS=32' "$root/openwrt-port/config/gr6011-aio-gui-nofxs.config"
+grep -q 'CONFIG_PACKAGE_siproxd=y' "$root/openwrt-port/config/gr6011-headless-rb-voip.config"
+grep -q 'CONFIG_SIPROXD_MAX_CLIENTS=32' "$root/openwrt-port/config/gr6011-headless-rb-voip.config"
+grep -q 'set siproxd.general.interface_outbound=' "$setup"
+grep -q 'rtp_port_low' "$setup"
+grep -q 'rtp_port_high' "$setup"
+grep -q 'chmod 600 /etc/config/siproxd' "$setup"
+grep -q 'siproxd' "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q '/etc/init.d/siproxd restart' "$root/openwrt-port/target/linux/realtek/base-files/etc/hotplug.d/iface/95-gr6011-voip-routes"
+if grep -q '^CONFIG_PACKAGE_baresip=y' "$root/openwrt-port/config/gr6011-aio-gui-nofxs.config"; then
+	echo "FAIL: aio-gui-nofxs should use siproxd, not baresip" >&2; exit 1
+fi
+if grep -q '^CONFIG_PACKAGE_baresip=y' "$root/openwrt-port/config/gr6011-headless-rb-voip.config"; then
+	echo "FAIL: headless-rb-voip should use siproxd, not baresip" >&2; exit 1
+fi
 echo "gr6011-setup tests passed"

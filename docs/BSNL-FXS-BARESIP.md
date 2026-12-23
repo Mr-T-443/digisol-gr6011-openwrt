@@ -2,7 +2,7 @@
 
 Lightweight SIP/VoIP guide for the **DIGISOL DG-GR6011** ONU running OpenWrt `Linux 6.18.68` (`~22.9 MiB` free RAM idle on `64 MiB` DDR2 SiP).
 
-> **New complete guide:** For step-by-step setup (including `S97gr6011-dxs-cal`, `95-gr6011-voip-routes`, `SIP` vs `SIPS/TLS`, `fw4` `voip` zone, and troubleshooting), see [`VOIP-SIP-FXS-GUIDE.md`](VOIP-SIP-FXS-GUIDE.md).
+> **New complete guide:** **Experimental notice:** Onboard FXS is experimental and can break easily. For reliable calling over softphones/IP phones, prefer **`aio-gui-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)** with **`siproxd`**. Full setup guide: [`VOIP-SIP-FXS-GUIDE.md`](VOIP-SIP-FXS-GUIDE.md).
 >
 > **Zero secrets policy:** Do not commit real SIP usernames, passwords, phone numbers, or provider credentials into git. Populate `<SIP_USER>`, `<SIP_AUTH_USER>`, `<SIP_PASSWORD>`, `<SIP_REGISTRAR>`, and `<SIP_OUTBOUND_PROXY>` locally on the router (`/etc/baresip/accounts`, `chmod 0600`).
 

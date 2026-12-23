@@ -46,36 +46,50 @@ jobs:
             has_fxs: 'true'
             has_gui: 'true'
             has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
           - edition: aio-gui-nofxs
             config_file: gr6011-aio-gui-nofxs.config
             has_fxs: 'false'
             has_gui: 'true'
             has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
           - edition: headless-bridge-fxs
             config_file: gr6011-headless-bridge-fxs.config
             has_fxs: 'true'
             has_gui: 'false'
             has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
           - edition: headless-bridge-bare
             config_file: gr6011-headless-bridge-bare.config
             has_fxs: 'false'
             has_gui: 'false'
             has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
           - edition: headless-rb-fxs
             config_file: gr6011-headless-rb-fxs.config
             has_fxs: 'true'
             has_gui: 'false'
             has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
           - edition: headless-rb-nofxs
             config_file: gr6011-headless-rb-nofxs.config
             has_fxs: 'false'
             has_gui: 'false'
             has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
           - edition: headless-rb-voip
             config_file: gr6011-headless-rb-voip.config
             has_fxs: 'false'
             has_gui: 'false'
             has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
 
     steps:
       - name: Checkout repository
@@ -236,7 +250,7 @@ jobs:
             (cd openwrt && ./scripts/feeds install -p luci luci-light)
           fi
 
-          if [ "${{ matrix.has_voip }}" = "true" ]; then
+          if [ "${{ matrix.has_baresip }}" = "true" ]; then
             if [ ! -f openwrt/feeds/telephony/net/baresip/Makefile ]; then
               (cd openwrt && ./scripts/feeds update telephony)
             fi
@@ -244,6 +258,12 @@ jobs:
               openwrt/feeds/telephony/libs/re/Makefile
             (cd openwrt && ./scripts/feeds update -i)
             (cd openwrt && ./scripts/feeds install -p telephony baresip)
+          elif [ "${{ matrix.has_siproxd }}" = "true" ]; then
+            if [ ! -f openwrt/feeds/telephony/net/siproxd/Makefile ]; then
+              (cd openwrt && ./scripts/feeds update telephony)
+            fi
+            (cd openwrt && ./scripts/feeds update -i)
+            (cd openwrt && ./scripts/feeds install -p telephony siproxd)
           fi
 
           if [ -d openwrt/staging_dir/host/stamp ] && [ -x openwrt/staging_dir/host/bin/ccache ] \
@@ -254,7 +274,7 @@ jobs:
           cp "openwrt-port/config/${{ matrix.config_file }}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(oamd|pon-track|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|luci-app-onu|luci-app-firewall|uhttpd|dnsmasq|firewall|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_SIPROXD_MAX_CLIENTS=|CONFIG_PACKAGE_(oamd|pon-track|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|siproxd|libosip2|libltdl|luci-app-onu|luci-app-firewall|uhttpd|dnsmasq|firewall|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
           # Enforce firewall4 on every non-bridge (router/standalone) edition; forbid legacy firewall3.
           if grep -q '^CONFIG_PACKAGE_firewall=y' openwrt/.config; then
             echo "ERROR: legacy firewall (fw3) unexpectedly enabled!" >&2
@@ -280,6 +300,35 @@ jobs:
               fi
               ;;
           esac
+          # Enforce VoIP stack split: siproxd (no-FXS VoIP) vs baresip (FXS only).
+          if [ "${{ matrix.has_siproxd }}" = "true" ]; then
+            grep -q '^CONFIG_PACKAGE_siproxd=y' openwrt/.config || {
+              echo "ERROR: ${{ matrix.edition }} is missing CONFIG_PACKAGE_siproxd=y!" >&2
+              exit 1
+            }
+            grep -q '^CONFIG_SIPROXD_MAX_CLIENTS=32' openwrt/.config || {
+              echo "ERROR: ${{ matrix.edition }} must set CONFIG_SIPROXD_MAX_CLIENTS=32!" >&2
+              exit 1
+            }
+            if grep -q '^CONFIG_PACKAGE_baresip=y' openwrt/.config; then
+              echo "ERROR: siproxd edition ${{ matrix.edition }} should not bundle baresip!" >&2
+              exit 1
+            fi
+          elif [ "${{ matrix.has_baresip }}" = "true" ]; then
+            grep -q '^CONFIG_PACKAGE_baresip=y' openwrt/.config || {
+              echo "ERROR: FXS edition ${{ matrix.edition }} is missing CONFIG_PACKAGE_baresip=y!" >&2
+              exit 1
+            }
+            if grep -q '^CONFIG_PACKAGE_siproxd=y' openwrt/.config; then
+              echo "ERROR: FXS edition ${{ matrix.edition }} should not bundle siproxd!" >&2
+              exit 1
+            fi
+          else
+            if grep -qE '^CONFIG_PACKAGE_(baresip|siproxd)=y' openwrt/.config; then
+              echo "ERROR: non-VoIP edition ${{ matrix.edition }} unexpectedly enabled VoIP!" >&2
+              exit 1
+            fi
+          fi
 
       - name: Download sources
         run: make -C openwrt download -j"$(nproc)"
@@ -377,8 +426,9 @@ jobs:
                       "features": ["epon", "ipv4-ipv6", "fw4", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "luci-app-firewall", "fxs", "voip-baresip-mbedtls"],
                   },
                   "aio-gui-nofxs": {
+                      "short_name": "gui-v-nofxs",
                       "config": "gr6011-aio-gui-nofxs.config",
-                      "features": ["epon", "ipv4-ipv6", "fw4", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "luci-app-firewall", "voip-baresip-mbedtls-nofxs"],
+                      "features": ["epon", "ipv4-ipv6", "fw4", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "luci-app-firewall", "voip-siproxd"],
                   },
                   "headless-bridge-fxs": {
                       "config": "gr6011-headless-bridge-fxs.config",
@@ -397,8 +447,9 @@ jobs:
                       "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "route-bridge", "fw4", "pppoe", "dnsmasq"],
                   },
                   "headless-rb-voip": {
+                      "short_name": "rb-v-nofxs",
                       "config": "gr6011-headless-rb-voip.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "route-bridge", "fw4", "pppoe", "dnsmasq", "voip-baresip-mbedtls-nofxs"],
+                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "route-bridge", "fw4", "pppoe", "dnsmasq", "voip-siproxd"],
                   },
               },
               "images": files,
@@ -418,15 +469,17 @@ jobs:
           body: |
             Automated weekly Monday build for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt snapshot `${{ env.OPENWRT_COMMIT }}`, **EPON only**).
 
-            All 7 editions default to minimum flash/RAM settings (`-Os` kernel, `SLUB_TINY`, `RX 256 / TX 512` rings, no `uboot-envtools`/`ubi-utils`/`ustp`/`python`/OpenSSL), full dual-stack IPv4/IPv6 client support (`odhcp6c`, `odhcpd-ipv6only`, RA/SLAAC/DHCPv6-PD/ULA), `oamd`, verified LED (`green:wan` `pon0` `netdev`) + reset button (`gpio1-5`), `pon-track`, and `gr6011-setup`. VoIP builds link `libre` against existing `libmbedtls` (zero OpenSSL).
+            All 7 editions default to minimum flash/RAM settings (`-Os` kernel, `SLUB_TINY`, `RX 256 / TX 512` rings, no `uboot-envtools`/`ubi-utils`/`ustp`/`python`/OpenSSL), full dual-stack IPv4/IPv6 client support (`odhcp6c`, `odhcpd-ipv6only`, RA/SLAAC/DHCPv6-PD/ULA), `oamd`, verified LED (`green:wan` `pon0` `netdev`) + reset button (`gpio1-5`), `pon-track`, and `gr6011-setup`. No-FXS VoIP builds ship **`siproxd`** (`MAX_CLIENTS=32`); experimental FXS builds link `baresip`/`libre` against existing `libmbedtls` (zero OpenSSL).
 
-            - **`aio-gui-fxs`**: Lean LuCI (`luci-app-onu`, `luci-app-firewall`) + `fw4` + FXS + VoIP (`rtkfxs.so`).
-            - **`aio-gui-nofxs`**: Lean LuCI (`luci-app-onu`, `luci-app-firewall`) + `fw4` + VoIP SIP option, no FXS.
-            - **`headless-bridge-fxs`**: Headless bridge-only default (no `fw4`) + FXS + VoIP (`rtkfxs.so`).
-            - **`headless-bridge-bare`**: Bare-metal headless bridge-only default (no `fw4`/GUI/FXS/VoIP/PPP/dnsmasq; keeps `odhcp6c` + `odhcpd-ipv6only`).
-            - **`headless-rb-fxs`**: Headless route/bridge (`fw4`, `ppp`, `dnsmasq`) + FXS + VoIP (`rtkfxs.so`).
-            - **`headless-rb-nofxs`**: Headless route/bridge (`fw4`, `ppp`, `dnsmasq`), no FXS/VoIP.
-            - **`headless-rb-voip`**: Headless route/bridge (`fw4`, `ppp`, `dnsmasq`) + VoIP SIP only, no FXS.
+            > **Warning:** **GPON is untested/experimental** (EPON only is verified). **FXS (RJ11 landline port) is experimental** and can break easily. For reliable calling, use **`aio-gui-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**, which ship **`siproxd`** (SIP/UDP proxy, `MAX_CLIENTS=32`, zero ISP creds on router).
+
+            - **`aio-gui-nofxs`** (`gui-v-nofxs`): **Recommended** — Lean LuCI (`luci-app-onu`, `luci-app-firewall`) + `fw4` + **`siproxd`** SIP/RTP proxy (no FXS).
+            - **`headless-rb-voip`** (`rb-v-nofxs`): **Recommended headless** — Route/bridge (`fw4`, `ppp`, `dnsmasq`) + **`siproxd`** SIP/RTP proxy (no FXS).
+            - **`headless-rb-nofxs`** (`rb-nofxs`): Headless route/bridge (`fw4`, `ppp`, `dnsmasq`), no FXS/VoIP.
+            - **`headless-bridge-bare`** (`b-bare`): Bare-metal headless bridge-only (no `fw4`/GUI/FXS/VoIP/PPP/dnsmasq; keeps `odhcp6c` + `odhcpd-ipv6only`).
+            - **`aio-gui-fxs`** (`gui-fxs`, *experimental*): Lean LuCI + `fw4` + FXS + `baresip` (`rtkfxs.so`).
+            - **`headless-rb-fxs`** (`rb-fxs`, *experimental*): Headless route/bridge + `fw4` + FXS + `baresip` (`rtkfxs.so`).
+            - **`headless-bridge-fxs`** (`b-fxs`, *experimental*): Headless bridge-only (no `fw4`) + FXS + `baresip` (`rtkfxs.so`).
 
             Verify checksums with `sha256sum -c sha256sums` before flashing. See `docs/RELEASES.md`.
           files: release-assets/*

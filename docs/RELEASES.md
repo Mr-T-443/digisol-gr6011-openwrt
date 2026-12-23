@@ -6,7 +6,10 @@ Every edition includes:
 - **Minimal flash & RAM defaults:** `-Os` kernel (`CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y`), `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 512` GMAC rings (`eth0` IRQ `26` pinned to `CPU1`), `vm.min_free_kbytes=2048`, `stp='0'`, `packet_steering='0'`, C-only `i2c-tools`, and **zero** `CONFIG_DEVMEM`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, or `libopenssl`.
 - **Full dual-stack IPv4 + IPv6 client support:** `odhcp6c` (DHCPv6 + PD client) and `odhcpd-ipv6only` (RA/SLAAC/DHCPv6 server), `network.lan.ip6assign='60'`, `dhcp.lan.{ra,dhcpv6}='server'`, `dhcp.lan.ra_slaac='1'`, `ra_flags='managed-config' 'other-config'`, `dhcp.wan.ignore='1'`, and `filter_aaaa='0'` where `dnsmasq` is installed (serving both delegated public ISP prefixes and ULA to LAN clients).
 - **Hardware UX & common CLI tools:** `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`, `kmod-gpio-button-hotplug`), `oamd`, tiny C11 **`pon-track`**, and interactive EPON wizard **`gr6011-setup`** (sets `0600` on `/etc/config/gr6011`, `/etc/config/network`, and `/etc/baresip/{config,accounts}`).
-- **OpenSSL-free VoIP (on VoIP editions):** `libre 4.9.0` reuses OpenWrt's existing `libmbedtls21` (`3.6.8-r2` / `libmbedcrypto`) via `openwrt-port/package/utils/re-min/strip-openssl.py` (cutting `baresip` RSS by `64.2%`: `5,376 -> 1,924 kB`).
+- **VoIP stack split:**
+  - **Recommended no-FXS VoIP (`aio-gui-nofxs` / `gui-v-nofxs`, `headless-rb-voip` / `rb-v-nofxs`):** Ships **`siproxd`** (`CONFIG_SIPROXD_MAX_CLIENTS=32`, RTP `7070-7089`, zero ISP SIP creds on router) — clean, lightweight SIP/UDP proxy for softphones/IP phones over LAN (replaces `baresip` post-`8ca34b8`).
+  - **Experimental FXS (`*-fxs`):** Ships OpenSSL-free `baresip 4.9.0` + `baresip-mod-rtkfxs` (`libre 4.9.0` linked against `libmbedtls21` via `strip-openssl.py`, `VmRSS ~1.9 MiB`). Experimental — tricky to configure and can break easily.
+- **GPON warning:** **EPON only** is verified; GPON (`O1 -> O5` + OMCI) is very early stage and untested (no GPON hardware available).
 
 > **Verify checksums before flashing:** Always run `sha256sum -c sha256sums`, confirm hardware revision first, and keep your original `16 MiB` SPI NOR backup safe. After `sysupgrade -n`, allow ~45–60 s on first boot for JFFS2 `/overlay` formatting on `mtd7`. For first-time stock-to-OpenWrt installation, see [`INSTALLATION.md`](INSTALLATION.md).
 
@@ -14,15 +17,17 @@ Every edition includes:
 
 ## 7-Edition Release Matrix (Phase 6 — Dual-Stack IPv4/IPv6, Slim Defaults)
 
-| Edition | Config File | GUI (`luci-app-onu`) | FXS (`/dev/rtkfxs0`) | VoIP (`baresip`) | Route Stack (`fw4`/`ppp`/`dnsmasq`) | Default Mode |
-|---|---|---|---|---|---|---|
-| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Lean LuCI + `luci-app-firewall` | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Standalone (`192.168.3.1`) |
-| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Lean LuCI + `luci-app-firewall` | No | Yes (SIP only) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Standalone (`192.168.3.1`) |
-| **`headless-bridge-fxs`** | `gr6011-headless-bridge-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge default |
-| **`headless-bridge-bare`** | `gr6011-headless-bridge-bare.config` | No | No | No | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge bare-metal |
-| **`headless-rb-fxs`** | `gr6011-headless-rb-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
-| **`headless-rb-nofxs`** | `gr6011-headless-rb-nofxs.config` | No | No | No | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
-| **`headless-rb-voip`** | `gr6011-headless-rb-voip.config` | No | No | Yes (SIP only) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
+| Short Name | Edition (Artifact Name) | Config File | GUI (`luci-app-onu`) | FXS (`/dev/rtkfxs0`) | VoIP Stack | Route Stack (`fw4`/`ppp`/`dnsmasq`) | Default Mode |
+|---|---|---|---|---|---|---|---|
+| **`gui-v-nofxs`** | **`aio-gui-nofxs`** *(rec.)* | `gr6011-aio-gui-nofxs.config` | Lean LuCI + `luci-app-firewall` | No | **`siproxd`** (`MAX_CLIENTS=32`) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Bridge |
+| **`rb-v-nofxs`** | **`headless-rb-voip`** *(rec.)* | `gr6011-headless-rb-voip.config` | No | No | **`siproxd`** (`MAX_CLIENTS=32`) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Router / Bridge |
+| **`rb-nofxs`** | `headless-rb-nofxs` | `gr6011-headless-rb-nofxs.config` | No | No | None | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Router / Bridge |
+| **`b-bare`** | `headless-bridge-bare` | `gr6011-headless-bridge-bare.config` | No | No | None | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge only |
+| **`gui-fxs`** *(exp.)* | `aio-gui-fxs` | `gr6011-aio-gui-fxs.config` | Lean LuCI + `luci-app-firewall` | Experimental + `rtkfxs-selftest` | `baresip` + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Bridge |
+| **`rb-fxs`** *(exp.)* | `headless-rb-fxs` | `gr6011-headless-rb-fxs.config` | No | Experimental + `rtkfxs-selftest` | `baresip` + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Router / Bridge |
+| **`b-fxs`** *(exp.)* | `headless-bridge-fxs` | `gr6011-headless-bridge-fxs.config` | No | Experimental + `rtkfxs-selftest` | `baresip` + `rtkfxs.so` | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge only |
+
+*Code legend:* `aio`/`gui` = LuCI web UI · `headless` = SSH/CLI only · `r/b` (`rb`) = router + bridge (`fw4`/PPPoE/`dnsmasq`) · `b` = bridge only (no `fw4`/PPPoE/`dnsmasq`) · `nofxs` = no RJ11 phone port · `fxs` = experimental RJ11 phone port · `v`/`voip` = SIP/UDP calling via `siproxd` · `bare` = bare-metal bridge.
 
 *Firewall policy:* All 5 router/standalone editions (`aio-gui-*` with `luci-app-firewall` and `headless-rb-*`) plus legacy router configs include `firewall4` (`nftables`, `input=REJECT` default, zero legacy `fw3`). Only the 2 bridge-only editions (`headless-bridge-fxs`, `headless-bridge-bare`) omit `firewall4`.
 
@@ -32,7 +37,10 @@ Every edition includes:
 
 ---
 
-## Published Release `weekly-2026-12-23` (`master` @ `8ca34b8`, GH `51436035644`)
+## Previous Verified Release `weekly-2026-12-23` (`master` @ `8ca34b8`, GH `51436035644`)
+
+*(Note: Table below shows verified `8ca34b8` SHAs prior to switching `aio-gui-nofxs` and `headless-rb-voip` from `baresip` to `siproxd`.)*
+
 
 Pre-IPv6 Phase 6 (`59bc0fa`, GH `51402765859`) trimmed `-6.1%` to `-8.7%` vs Phase 5 via `-Os` + `SLUB_TINY` + dropping `uboot-envtools`; adding full dual-stack IPv4/IPv6 (`odhcpd-ipv6only` on all 7, plus `odhcp6c` on `headless-bridge-*`) added only `+48–52 KiB` (`+80 KiB` on bridge editions):
 

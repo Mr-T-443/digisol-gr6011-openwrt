@@ -67,3 +67,14 @@ if [ "$(uci -q get gr6011.voip.bind_sip 2>/dev/null)" = "1" ] && [ -f /etc/bares
 		"$voip_svc" start >/dev/null 2>&1 &
 	fi
 fi
+
+prev_ip=""
+[ -f /var/run/voip.ip ] && prev_ip=$(cat /var/run/voip.ip 2>/dev/null || true)
+printf '%s' "$ip" > /var/run/voip.ip
+
+if [ -x /etc/init.d/siproxd ] && /etc/init.d/siproxd enabled 2>/dev/null; then
+	if [ "$prev_ip" != "$ip" ] || ! pidof siproxd >/dev/null 2>&1; then
+		/etc/init.d/siproxd restart >/dev/null 2>&1 &
+		logger -t gr6011-voip-routes "Restarted siproxd for ${dev} (${ip})"
+	fi
+fi

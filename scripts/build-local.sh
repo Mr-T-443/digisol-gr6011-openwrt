@@ -136,7 +136,7 @@ if grep -q '^CONFIG_PACKAGE_luci' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FIL
   (cd "${OW}" && ./scripts/feeds install -p luci luci-light)
 fi
 
-if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
+if grep -q '^CONFIG_PACKAGE_baresip=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
   if [ ! -f "${OW}/feeds/telephony/net/baresip/Makefile" ]; then
     (cd "${OW}" && ./scripts/feeds update telephony)
   fi
@@ -144,6 +144,13 @@ if grep -q '^CONFIG_PACKAGE_baresip' "${REPO_ROOT}/openwrt-port/config/${CONFIG_
     "${OW}/feeds/telephony/libs/re/Makefile"
   (cd "${OW}" && ./scripts/feeds update -i)
   (cd "${OW}" && ./scripts/feeds install -p telephony baresip)
+fi
+if grep -q '^CONFIG_PACKAGE_siproxd=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
+  if [ ! -f "${OW}/feeds/telephony/net/siproxd/Makefile" ]; then
+    (cd "${OW}" && ./scripts/feeds update telephony)
+  fi
+  (cd "${OW}" && ./scripts/feeds update -i)
+  (cd "${OW}" && ./scripts/feeds install -p telephony siproxd)
 fi
 
 cp "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" "${OW}/.config"

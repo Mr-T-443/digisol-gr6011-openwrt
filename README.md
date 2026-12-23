@@ -1,153 +1,202 @@
 # DIGISOL DG-GR6011 OpenWrt Port
 
-From-scratch OpenWrt (`Linux 6.18.68`, `realtek/rtl960x`) port for the **DIGISOL DG-GR6011** single-LAN + FXS ONU (rebranded VSOL HG322G, `HW_PRIVATE_HWVER=HG-R14010G`, `HW_HWVER=V1.3`, PCB `M12.210005`, SoC silkscreen `RTL9601D`, chip id `0x96032000` / `RTL9603CVD`).
+**Platform:** `realtek/rtl960x` · **Kernel:** `Linux 6.18.68` (`mips_24kc_musl` BE) · **EPON:** Verified · **GPON:** Experimental / Untested · **FXS:** Experimental · **License:** `GPL-2.0`
 
-Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC clone, WAN VLAN credentials, and optional FXS firmware) is read at runtime from the device's own stock `mtd3:config` partition, UCI, or user-supplied `/lib/firmware/dxs/` files — no personal identifiers, ISP credentials, or vendor blobs are stored in this repository.
+From-scratch OpenWrt port for the **DIGISOL DG-GR6011** single-LAN + FXS ONU (VSOL HG322G PCB `M12.210005`, `HW_PRIVATE_HWVER=HG-R14010G`, chip ID `0x96032000` / `RTL9603CVD`, silkscreen `RTL9601D`, `64 MiB` DDR2 SiP, `16 MiB` SPI NOR).
 
----
+> [!WARNING]
+> **Read before choosing an edition:**
+> - **GPON is very early stage and untested.** The maintainer only has an **EPON** line and no GPON OLT/equipment to verify GPON (`O1 -> O5` + OMCI). Contributors can see [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md).
+> - **Onboard FXS (RJ11 landline port) is experimental.** It somewhat works, is tricky to set up (requires locally extracted proprietary DXS blobs), and can break easily.
+> - **Need reliable calling / VoIP?** Pick a **`nofxs` + VoIP (`siproxd`)** edition — **`aio-gui-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**. They ship **`siproxd`** (plain SIP over UDP proxy, `MAX_CLIENTS=32`) with zero ISP SIP credentials stored on the router, so you can call cleanly from softphones (Zoiper/Linphone) or IP phones over your LAN.
 
-## Feature Support & Status (Phase 6 — 7-Edition Dual-Stack IPv4/IPv6)
-
-| Area | Status | Verified Details |
-|---|---|---|
-| **Boot, Flash & Overlay** | **DONE (`v14`+)** | Cold-boots directly from `0xb4100000` (no TFTP). Dynamic `firmware` (`0x100000..0xf80000`, `14.5 MiB`) with writable JFFS2 `/overlay` (`~8.5 MiB` free after `v27`). Stock `boot`/`env`/`env2`/`config`/`opt3` stay read-only. |
-| **CPU, L2 Cache & SMP** | **DONE (`v15`)** | 128 KiB L2 cache enabled (`Config2 80001307 -> 80000347`). Dual-VPE MIPS MT SMP (`697.95 BogoMIPS` x 2 VPEs) via custom dual-bank `irq-rtl9603d-gisr.c` (`0x18003000`/`0x18003040`, `.irq_set_affinity`, `STATUSF_IP2` on `CPU1`). |
-| **LAN GbE (`lan1`)** | **DONE (`v15`)** | Switch port 3 / internal PHY 3, factory MAC read dynamically from stock `mtd3:config_hs.xml`, `eth0` IRQ 26 pinned to `CPU1` by `gr6011-tune`. Peak `iperf3`: **`645 Mbps` RX / `468 Mbps` TX / `591 Mbps` bidir**, `0` drops/errors, steady `~40 °C`. |
-| **BOSA I2C & DDM (`GN25L95`)** | **DONE (`v12`/`v20`)** | Native zero-phantom `i2c-0` (`mst1`, `IO_MODE_EN` `BIT(12)`, `50: UU`), Semtech `GN25L95` `hwmon0` DDM, cold-boot calibration loaded read-only from `mtd3:rtkbosa_k.bin` by `gr6011-bosa`. |
-| **Native EPON + CTC OAM + PPPoE** | **DONE (`v27`)** | `SDS_CFG=0x0c`, `IO_GPIO_EN=0x3c`, `gpio0-2` `tx-disable-gpios` (HIGH = laser OFF by default), `PBO_US` scheduler (`T-CONT 0`, `QMAP`, `SID2QID`), `oamd` (`state up`, `oam_complete=1`, `ctc_version 0x30`), isolated `pon0`, VLAN `202` PPPoE (IPv4 + IPv6). Live-tested at `101 Mbps` (4-stream HTTP, `~5.7–7.2 ms` ping, `2.5 h` soak with `0` deregs, `0` FEC errors, `ERR: 0`, `22.9 MiB` free RAM). |
-| **Native GPON (`O1 -> O5`)** | Partial (`v18`) | GPON MAC wakes (`O1_INITIAL`), PBO US/DS reach `INIT_DONE=1`, `/sys/class/pon/pon0` & `/dev/pon0omci0` live. Full `O1 -> O5` OMCI/PLOAM activation is not yet completed — see [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md). |
-| **FXS / VoIP (`DUSLIC XS`)** | **DONE (`v42` / Phase 5–6)** | `/dev/rtkfxs0` (`0600`), `bbd_cal standby` (`~190–200 ms`, `fw_ver=0x02010300`), **`rtkfxs_selftest --loopback` `PASS` (`997–998/1000`, `dxs_loop=0`, `active`)**, `400 Hz` India/BSNL tones, hook/flash, `<= 2500 ms` `25 Hz` ring burst, and OpenSSL-free `baresip 4.9.0` (`libmbedcrypto`, `VmRSS ~1.9 MiB`, pinned `CPU0`). |
-| **Release Hardening & Editions** | **DONE (Phase 6)** | 7 slim dual-stack IPv4/IPv6 editions (`-Os`, `SLUB_TINY`, `odhcp6c` + `odhcpd-ipv6only`, `fw4` on all router editions, zero `DEVMEM`/OpenSSL/`fw3`/`uboot-envtools`/`ubi-utils`/`ustp`), `0600` configs, `green:wan` `pon0` `netdev` LED, `S97gr6011-dxs-cal`, `95-gr6011-voip-routes`, `pon-track`, `gr6011-setup`, live-verified `SIP/2.0 200 OK` on `aio-gui-fxs` & `aio-gui-nofxs`, and weekly Monday Releases (`weekly-2026-12-23`). |
+Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC clone, WAN VLAN credentials, and optional FXS firmware) is read at runtime from `mtd3:config`, UCI, or local `/lib/firmware/dxs/` files — **zero** personal identifiers, ISP credentials, or vendor firmware blobs are committed to this repo.
 
 ---
 
-## Hardware Compatibility & Revision Identification
+## Network Layouts
 
-**Verify your hardware before flashing.** Different revisions or sibling ONUs (such as `RTL9607C`-based boards) use different register offsets and pinmux layouts.
+```mermaid
+flowchart LR
+  subgraph ISP["ISP Fiber (EPON)"]
+    OLT["EPON OLT"]
+  end
 
-- **SoC:** Silkscreen `RTL9601D` (LQFP-128, integrated `64 MiB` DDR2 SiP @ `525 MHz`); chip ID **`0x96032000`** (`RTL9603CVD`, dual-VPE MIPS interAptiv V2.0 @ `1050 MHz`, no MIPS CM/GIC/CPC).
-- **SPI NOR Flash:** `16 MiB` SOIC-8 **`FM25Q128A`** (`FMSH/A14018`, `4 KiB` erase sectors; uses SFDP on Linux 6.18).
-- **Bootloader:** Preloader Bismarck3.5 + U-Boot `2011.12.NA` (prompt `9603CVD# `, load address `0x81000000`, XIP `0xb4000000`).
-- **Switch / LAN:** 6-port `RTL9603CVD` switch core (`port 3` / PHY 3 = RJ45 `lan1`, `port 4` = PON, `port 5` = CPU / GMAC0).
-- **Optics / BOSA:** Semtech **`GN25L95`** on `i2c_mst1` (`IO_MODE_EN` `BIT(12)` at `0x1b023014`, `I2C_CONFIG` `0x23008`). Hard `TX_DISABLE` is on **`gpio0-2`** (`IO_GPIO_EN` at **`0x1b00003c`**, **not** `RTL9607C`'s `0x38`).
-- **FXS / SLIC:** MaxLinear **`DUSLIC XS`** (`PEF32001`, `IBB12`, silkscreen `SLD3` / `RNTSA-09`). Standard PCM (`0x18008000..0xe0`, GISR `17`, `IO_MODE_EN` `[14:13] -> BIT(14)`), dedicated VoIP HW SPI (`0x18009000..0x1c`), polling mode (`nIrqNum = -1`), reset candidate `gpio0-5` (never `gpio1-3` = `green:power` or `gpio0-2` = `TX_DISABLE`).
-- **How to confirm before flashing:**
-  1. Over UART (`115200 8N1`), confirm U-Boot prints `9603CVD# `, `DRAM size=0x4000000` (`64 MiB`), and `FMSH/A14018` (`16 MiB` SPI NOR).
-  2. Under stock Linux, confirm `chip Id 0x00009603, 0x96032000`, `GIC isn't present!`, `BOSA_PART_NUMBER=GN25L95`, and `mtd0..mtd7` layout matches `docs/analysis/04-live-silicon-facts.md`.
+  subgraph RMODE["Recommended: Router + VoIP Proxy (gui-v-nofxs / rb-v-nofxs)"]
+    GR1["DG-GR6011<br/>PPPoE + fw4 + IPv4/IPv6 + siproxd"]
+    SW["Switch / APs"]
+    CL["PCs · Servers · Softphones (Zoiper / Linphone)"]
+    OLT <-->|"pon0 (VLAN PPPoE + VoIP)"| GR1 <-->|"lan1 (192.168.3.1/24)"| SW <--> CL
+  end
 
----
-
----
-
-## Release Editions & Weekly Builds
-
-Seven lean, dual-stack **IPv4/IPv6** (`odhcp6c` + `odhcpd-ipv6only`, `-Os`, `SLUB_TINY`, zero OpenSSL) SquashFS editions ship via [`weekly-release.yml`](.github/workflows/weekly-release.yml) every **Monday at 03:00 UTC** to [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases). Every edition includes `oamd`, verified `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`), C11 **`pon-track`**, and interactive **`gr6011-setup`** (EPON-only):
-
-- **`aio-gui-fxs`** / **`aio-gui-nofxs`** — Lean LuCI + dual-mode [`luci-app-onu`](https://github.com/Mr-T-443/luci-app-onu) + `firewall4` (`luci-app-firewall`, `input=REJECT`) + `baresip` (MbedTLS), with or without onboard FXS (`/dev/rtkfxs0`).
-- **`headless-bridge-fxs`** / **`headless-bridge-bare`** — Headless L2 bridge default (no GUI/`ppp`/`dnsmasq`; keeps `odhcp6c` + `odhcpd-ipv6only`), with FXS+VoIP or bare-metal.
-- **`headless-rb-fxs`** / **`headless-rb-nofxs`** / **`headless-rb-voip`** — Headless route/bridge with `firewall4` (`input=REJECT`), `ppp`, and `dnsmasq`: FXS+VoIP, no FXS/VoIP, or SIP-only VoIP.
-
-See [`docs/RELEASES.md`](docs/RELEASES.md) for exact image sizes, SHA-256 checksums, RAM figures, and manifest audits.
-
-## Building from Scratch
-
-Pinned OpenWrt commit: **`b4e9ce1383970bbc50b59e082eefb453ff5f34e3`** (`Linux 6.18.68`, `mips_24kc_musl` big-endian).
-
-### Option 1 — Local / Build Server (`scripts/build-local.sh`)
-Install Debian/Ubuntu build dependencies (see [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md)), then run:
-```sh
-git clone https://github.com/Mr-T-443/digisol-gr6011-openwrt.git
-cd digisol-gr6011-openwrt
-./scripts/build-local.sh gr6011-squashfs.config
-# Optional RAM-boot diagnostic image (enables devmem):
-# ./scripts/build-local.sh gr6011-initramfs.config
+  subgraph BMODE["Bridge-Only Option (b-bare)"]
+    GR2["DG-GR6011<br/>L2 Bridge"]
+    RT["Your Own Router"]
+    OLT <-->|"pon0"| GR2 <-->|"lan1 (tagged VLANs)"| RT
+  end
 ```
-Artifacts appear in `build-openwrt/openwrt/bin/targets/realtek/rtl960x/` alongside `sha256sums`. Subsequent builds reuse `build-openwrt/openwrt/{dl,staging_dir,build_dir,.ccache}` and typically finish in a few minutes.
-
-### Option 2 — GitHub Actions (`workflow_dispatch`)
-Automatic builds on push are disabled to avoid wasted runner minutes. Trigger **Build OpenWrt (DG-GR6011)** manually from the **Actions** tab and pick `config_file=gr6011-squashfs.config` (or `gr6011-initramfs.config`). The workflow uses `ccache`, `dl/`, and toolchain caches.
 
 ---
 
-## Backup, Installation & First Boot
+## Release Editions, Short Names & Code Legend
 
-See [`docs/INSTALLATION.md`](docs/INSTALLATION.md) for the complete `16 MiB` flash map, `4 KiB` erase-rounding table for all 7 editions, and the statically verified Telnet slot-1 (`r1`) pivot procedure.
+### Short-Code Legend
 
-> **Safety first:** Back up the entire `16 MiB` SPI NOR flash (`mtd0..mtd7` / full dump) **before** erasing anything. Never modify `boot`, `env`, `env2`, `config`, or `opt3`. Never deassert optical TX without fiber or an attenuator attached.
+| Code / Suffix | Meaning |
+|---|---|
+| **`aio`** / **`gui`** | All-in-one router with lean LuCI web UI (`luci-app-onu`, `luci-app-firewall`) + `iperf3` |
+| **`headless`** | CLI / SSH only (no web UI — saves flash & RAM) |
+| **`r/b`** (`rb`) | **Router + Bridge mode** (`fw4`, PPPoE, `dnsmasq`, IPv4 + IPv6) |
+| **`b`** (`bridge`) | **Bridge mode only** (no `fw4`, no PPPoE, no `dnsmasq` — pair with a downstream router) |
+| **`nofxs`** | **No telephone (RJ11 FXS) port driver** — you cannot plug an analog landline phone into the modem |
+| **`fxs`** | **Experimental** onboard RJ11 phone port (`/dev/rtkfxs0` + `baresip-mod-rtkfxs`) |
+| **`v`** (`voip`) | **VoIP over SIP (UDP)** via **`siproxd`** proxy (for softphones/IP phones; zero SIP creds on router) |
+| **`bare`** | **Bare-metal bridge** — no GUI, no router stack, no FXS, no VoIP |
 
-1. **Back up stock flash** over UART/telnet or a SOIC-8 clip (`tools/gr6011_stock_collect.py` dumps MTDs read-only; prompt or set `ONT_PASSWORD`). Verify sizes and SHA-256 checksums locally.
-2. **RAM-boot first (zero flash risk):** Interrupt U-Boot (`9603CVD# `) over UART (`115200 8N1`), set `serverip`/`ipaddr` in RAM only (do **not** run `saveenv`), serve `openwrt-*-initramfs-kernel.bin` over TFTP at `192.168.3.2`:
+### 7 Release Editions (`weekly-release.yml` — Mondays at 03:00 UTC)
+
+Download verified images and `sha256sums` from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases).
+
+| Short Name | Artifact Name (`gr6011-...`) | Web GUI | Mode | Phone / VoIP | Best For |
+|---|---|---|---|---|---|
+| **`gui-v-nofxs`** | **`aio-gui-nofxs`** | Yes | `r/b` (Router / Bridge) | **`siproxd`** (SIP/UDP proxy) | **Recommended:** GUI + router + calling via softphones/IP phones |
+| **`rb-v-nofxs`** | **`headless-rb-voip`** | No | `r/b` (Router / Bridge) | **`siproxd`** (SIP/UDP proxy) | **Recommended headless:** router + calling via softphones/IP phones |
+| **`rb-nofxs`** | `headless-rb-nofxs` | No | `r/b` (Router / Bridge) | None | Headless router / PPPoE without VoIP |
+| **`b-bare`** | `headless-bridge-bare` | No | `b` (Bridge only) | None | Leanest EPON bridge behind your own router |
+| **`gui-fxs`** *(exp.)* | `aio-gui-fxs` | Yes | `r/b` (Router / Bridge) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port with web GUI |
+| **`rb-fxs`** *(exp.)* | `headless-rb-fxs` | No | `r/b` (Router / Bridge) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port (headless) |
+| **`b-fxs`** *(exp.)* | `headless-bridge-fxs` | No | `b` (Bridge only) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port behind a router |
+
+*Firewall policy:* All 5 router (`r/b`) editions ship **`firewall4`** (`nftables`, `input=REJECT`, zero legacy `fw3`). Only the 2 bridge-only (`b`) editions omit `firewall4`.
+
+---
+
+## Feature Support & Status
+
+| Area | Status | Details |
+|---|---|---|
+| **Boot, Flash & Overlay** | **Verified (`v14`+)** | Cold-boots directly from `0xb4100000` (no TFTP). `14.5 MiB` dynamic `firmware` (`0x100000..0xf80000`) with writable JFFS2 `/overlay` (`~7.5–8.1 MiB` free). Stock `boot`/`env`/`env2`/`config`/`opt3` stay read-only. |
+| **CPU, L2 Cache & SMP** | **Verified (`v15`)** | 128 KiB L2 cache (`Config2 80001307 -> 80000347`), dual-VPE MIPS MT SMP (`697.95 BogoMIPS × 2`) via custom dual-bank `irq-rtl9603d-gisr.c`. |
+| **LAN GbE (`lan1`)** | **Verified (`v15`)** | Port 3 / PHY 3, factory MAC read from `mtd3:config_hs.xml`, `eth0` IRQ `26` pinned to `CPU1`. Peak `iperf3`: **`645 Mbps` RX / `468 Mbps` TX / `591 Mbps` bidir**, `0` drops, `~40 °C`. |
+| **BOSA I2C & DDM (`GN25L95`)** | **Verified (`v12`/`v20`)** | Native zero-phantom `i2c-0` (`mst1`, `IO_MODE_EN` `BIT(12)`, `50: UU`), `hwmon0` DDM, read-only cold-boot `mtd3:rtkbosa_k.bin` loader (`gr6011-bosa`). |
+| **EPON + CTC OAM + PPPoE** | **Verified (`v27` / Phase 6)** | `SDS_CFG=0x0c`, `IO_GPIO_EN=0x3c`, `gpio0-2` `tx-disable-gpios` (`laser=0` default), `PBO_US` scheduler, `oamd` (`CTC 0x30`), dual-stack IPv4 + IPv6 PD on `pon0.<VLAN>`. Live-tested `101 Mbps` HTTP (`~5–7 ms` ping, `2.5 h` soak `0` deregs / `0` FEC errors). |
+| **VoIP (`siproxd`, no-FXS)** | **Default in `gui-v-nofxs` & `rb-v-nofxs`** | Plain SIP/UDP proxy (`CONFIG_SIPROXD_MAX_CLIENTS=32`, RTP `7070-7089`), wired into `gr6011-setup`, `95-gr6011-voip-routes`, and `fw4` `voip` zone — zero ISP SIP creds on router. |
+| **GPON (`O1 -> O5` + OMCI)** | **Experimental / Untested** | MAC wakes (`O1_INITIAL`), PBO `INIT_DONE=1`, `/dev/pon0omci0` exposed — PLOAM/GEM/OMCI activation is incomplete and untested (no GPON line available). See [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md). |
+| **FXS (`DUSLIC XS` RJ11)** | **Experimental (`v42` / Phase 6)** | `/dev/rtkfxs0` (`0600`), `S97gr6011-dxs-cal`, `rtkfxs_selftest --loopback` `PASS` (`997–998/1000`), `baresip 4.9.0` (`libmbedcrypto`, `~1.9 MiB` RSS). Tricky to set up and breaks easily — requires local vendor DXS blobs. |
+| **UX & CLI Tools** | **Verified (Phase 6)** | `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`), C11 **`pon-track`**, **`gr6011-setup`** wizard, `95-gr6011-voip-routes`, `0600` configs. |
+
+---
+
+## Package Lists (Verified Manifest Inventory)
+
+Every edition enforces `-Os`, `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 512` GMAC rings, C-only `i2c-tools`, and `libmbedtls21` (no OpenSSL).
+
+### Common Base (All 7 Editions — `55` Packages)
+`apk-mbedtls`, `base-files`, `busybox`, `ca-bundle`, `dropbear`, `ethtool`, `fstools`, `fwtool`, `getrandom`, `i2c-tools`, `jshn`, `jsonfilter`, `kernel`, `kmod-gpio-button-hotplug`, `libblobmsg-json20261127`, `libc`, `libgcc1`, `libi2c`, `libjson-c5`, `libjson-script20261127`, `libmbedtls21`, `libnl-tiny1`, `libubox20261127`, `libubus20261123`, `libuci20250120`, `libuclient20201210`, `libucode20261009`, `libudebug`, `libustream-mbedtls20201210`, `logd`, `mtd`, `netifd`, `oamd`, `odhcp6c`, `odhcpd-ipv6only`, `openwrt-keyring`, `pon-track`, `procd`, `procd-seccomp`, `procd-ujail`, `ubox`, `ubus`, `ubusd`, `uci`, `uclient-fetch`, `ucode`, `ucode-mod-digest`, `ucode-mod-fs`, `ucode-mod-ubus`, `ucode-mod-uci`, `ucode-mod-uloop`, `urandom-seed`, `urngd`, `usign`, `zlib`
+
+### Added by Feature Group
+
+| Group | Editions | Added Packages |
+|---|---|---|
+| **Router (`r/b`) Stack** (`+24`) | `gui-v-nofxs`, `rb-v-nofxs`, `rb-nofxs`, `gui-fxs`, `rb-fxs` | `dnsmasq`, `firewall4`, `jansson4`, `kmod-lib-crc-ccitt`, `kmod-nf-conntrack`, `kmod-nf-flow`, `kmod-nf-log`, `kmod-nf-nat`, `kmod-nf-reject`, `kmod-nf-reject6`, `kmod-nfnetlink`, `kmod-nft-core`, `kmod-nft-fib`, `kmod-nft-nat`, `kmod-nft-offload`, `kmod-ppp`, `kmod-pppoe`, `kmod-pppox`, `kmod-slhc`, `libmnl0`, `libnftnl11`, `nftables-json`, `ppp`, `ppp-mod-pppoe` |
+| **Web GUI Stack** (`+29`) | `gui-v-nofxs`, `gui-fxs` | `cgi-io`, `iperf3`, `libiperf3`, `libiwinfo-data`, `libiwinfo20230701`, `liblucihttp-ucode`, `liblucihttp0`, `luci-app-firewall`, `luci-app-onu`, `luci-base`, `luci-lib-uqr`, `luci-mod-admin-full`, `luci-mod-network`, `luci-mod-status`, `luci-mod-system`, `luci-proto-ipv6`, `luci-proto-ppp`, `luci-theme-bootstrap`, `onud`, `rpcd`, `rpcd-mod-file`, `rpcd-mod-iwinfo`, `rpcd-mod-luci`, `rpcd-mod-rrdns`, `rpcd-mod-ucode`, `ucode-mod-html`, `ucode-mod-log`, `uhttpd`, `uhttpd-mod-ubus` |
+| **No-FXS VoIP (`siproxd`)** | `gui-v-nofxs`, `rb-v-nofxs` | `siproxd` (`MAX_CLIENTS=32`), plus feed deps `libosip2`, `libltdl`, `librt`, `libpthread` *(replaces `baresip`; exact count recorded in each `.manifest`)* |
+| **Experimental FXS (`baresip`)** (`+8`) | `gui-fxs`, `rb-fxs`, `b-fxs` | `baresip`, `baresip-mod-g711`, `baresip-mod-rtkfxs`, `baresip-mod-stdio`, `libatomic1`, `libpthread`, `libre2`, `rtkfxs-selftest` |
+
+**Explicitly excluded across all 7 editions:** `libopenssl` / `openssl` / `libcrypto` / `libssl`, legacy `firewall` (`fw3`), `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, and `CONFIG_DEVMEM` *(kept only in `gr6011-initramfs.config` for RAM-boot debugging)*.
+
+---
+
+## Hardware Compatibility Check
+
+**Verify hardware before flashing** — sibling ONUs (e.g., `RTL9607C`) use different register maps and pinmuxes.
+
+| Component | Verified Value |
+|---|---|
+| **SoC** | Silkscreen `RTL9601D` (LQFP-128, `64 MiB` DDR2 SiP @ `525 MHz`); chip ID **`0x96032000`** (`RTL9603CVD`, dual-VPE interAptiv @ `1050 MHz`, no CM/GIC/CPC) |
+| **Flash** | `16 MiB` SOIC-8 **`FM25Q128A`** (`FMSH/A14018`, `4 KiB` sectors) |
+| **Bootloader** | Bismarck3.5 + U-Boot `2011.12.NA` (`9603CVD# `, load `0x81000000`, XIP `0xb4000000`) |
+| **Switch** | 6-port `RTL9603CVD` (`port 3` / PHY 3 = `lan1`, `port 4` = PON, `port 5` = CPU / GMAC0) |
+| **BOSA / Optics** | Semtech **`GN25L95`** on `i2c_mst1` (`IO_MODE_EN` `BIT(12)`), `TX_DISABLE` on **`gpio0-2`** (`IO_GPIO_EN` `0x1b00003c`) |
+| **FXS (exp.)** | MaxLinear **`DUSLIC XS`** (`PEF32001`, `IBB12`), PCM `0x18008000` (GISR `17`), VoIP SPI `0x18009000` |
+
+---
+
+## Quick Start: Backup, Install & First Boot
+
+See [`docs/INSTALLATION.md`](docs/INSTALLATION.md) for the full `16 MiB` flash layout, `4 KiB` erase table, upgrades, rollback, and the statically verified Telnet slot-1 (`r1`) pivot guide.
+
+> [!CAUTION]
+> Back up the entire `16 MiB` SPI NOR flash (`mtd0..mtd7`) **before** erasing anything. Never write to `boot`, `env`, `env2`, `config` (`mtd3`), or `opt3`, and never run `saveenv`. Keep optical TX off until fiber or an attenuator is connected.
+
+1. **Back up stock flash:** Run `python3 tools/gr6011_stock_collect.py dump 192.168.3.1 --user admin --password "$ONT_PASSWORD" --out dumps` (or clip-read `IC1`).
+2. **RAM-boot first (zero flash writes):** Over UART (`115200 8N1`, `9603CVD# `), set `ipaddr`/`serverip` in RAM only and boot `initramfs`:
    ```text
    tftp 0x81000000 openwrt-realtek-rtl960x-digisol_dg-gr6011-initramfs-kernel.bin
    bootm 0x81000000
    ```
-3. **Flash persistent squashfs** only after RAM-boot checks pass (`eth0`, `i2cdetect`, `hwmon0`):
-   ```text
-   tftp 0x81000000 openwrt-realtek-rtl960x-digisol_dg-gr6011-squashfs-sysupgrade.bin
-   sf probe 0
-   sf erase 0x100000 <filesize_rounded_up_to_4KiB>
-   sf write 0x81000000 0x100000 ${filesize}
-   ```
-   Wait on first boot for JFFS2 `/overlay` formatting (`~45–60 s` before rebooting once after `sysupgrade -n`), then verify `free`, `df -h`, `gr6011-pon-check`, and reboot persistence.
+3. **Flash SquashFS:** After confirming `eth0`, `i2cdetect`, and `hwmon0`, flash your chosen `.bin` at `0x100000` (rounding `${filesize}` **up** to `4 KiB`, never exceeding `0xe80000`). Wait **`~45–60 s`** on first boot for JFFS2 `/overlay` formatting, then reboot once.
+4. **Configure EPON (+ optional VoIP):** Attach fiber and run **`gr6011-setup`** (sets VLANs, PPPoE or bridge, optional `siproxd` / `baresip`, and explicit `laser=1`). Monitor with **`pon-track`**.
 
 ---
 
-## Configuration (Generic UCI)
+## Building from Scratch
 
-Default LAN IP is **`192.168.3.1/24`** (with DHCP enabled via `dnsmasq`) so it avoids colliding with common `192.168.1.1` routers. Optical TX (`gr6011.pon.laser`) defaults to **`0` (OFF)** until explicitly enabled.
+Pinned OpenWrt commit: **`b4e9ce1383970bbc50b59e082eefb453ff5f34e3`** (`Linux 6.18.68`).
 
 ```sh
-# 1. Inspect / configure PON mode and optional MAC cloning (no MAC_KEY needed)
-uci set gr6011.pon.mode='epon'                   # 'epon' or 'gpon'
-uci set gr6011.pon.epon_mac='<CLONED_EPON_MAC>'  # optional; defaults to factory lan_mac
-uci set gr6011.pon.wan_mac='<CLONED_WAN_MAC>'    # optional; distinct from lan1
-uci set gr6011.pon.laser='1'                     # ONLY with fiber or attenuator attached!
-uci commit gr6011
-/etc/init.d/gr6011-tune start && /etc/init.d/oamd restart
-
-# 2. Check optical DDM, LLID, CTC OAM, and isolated pon0 status
-gr6011-pon-check
+git clone https://github.com/Mr-T-443/digisol-gr6011-openwrt.git
+cd digisol-gr6011-openwrt
+./scripts/build-local.sh gr6011-aio-gui-nofxs.config   # recommended GUI + siproxd
+# ./scripts/build-local.sh gr6011-headless-rb-voip.config
+# ./scripts/build-local.sh gr6011-initramfs.config     # RAM-boot diagnostics (devmem)
 ```
 
-For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream router, plus optional RFC 4638 baby-jumbo MTU `1508`), see [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) and the full L2 bridge guide in [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md). Replace VLAN ID and ISP credentials with your own provider's values.
+Or run **Weekly Release (DG-GR6011 7 Editions)** / **Build OpenWrt (DG-GR6011)** from GitHub Actions. See [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) for Debian/Ubuntu build dependencies.
+
+---
+
+## Generic UCI Quick Reference
+
+Default LAN is **`192.168.3.1/24`**. Optical TX (`gr6011.pon.laser`) defaults to **`0` (OFF)**.
+
+```sh
+uci set gr6011.pon.mode='epon'
+uci set gr6011.pon.epon_mac='<CLONED_EPON_MAC>'  # optional; kept separate from wan_mac
+uci set gr6011.pon.wan_mac='<CLONED_WAN_MAC>'    # optional PPPoE VLAN MAC
+uci set gr6011.pon.laser='1'                     # ONLY with fiber attached
+uci commit gr6011
+/etc/init.d/gr6011-tune start && /etc/init.d/oamd restart
+gr6011-pon-check
+```
 
 ---
 
 ## Recovery & Rollback
 
-- **Return to stock firmware:** Write your backed-up stock `mtd4.bin` (`0x100000`, `2.5 MiB`), `mtd5.bin` (`0x380000`, `6 MiB`), and `mtd6.bin` (`0x980000`, `6 MiB`) back into OpenWrt's `firmware` partition (`0x100000..0xf80000`), verify SHA-256 readback, then reboot.
-- **Bad flash recovery:** Use U-Boot `9603CVD# ` over UART (`115200 8N1`) + TFTP to RAM-boot `initramfs` or re-flash `squashfs` as shown above.
-- **Hard-brick fallback:** `IC1` is an accessible SOIC-8 `FM25Q128A` beside UART header `XS3`. Flash your full `16 MiB` backup image with a clip programmer and verify readback.
-
----
-
-## Troubleshooting & Known Limitations
-
-- **PPPoE authenticates or fails on `pon0.<VLAN>`:** Some ISPs bind PPPoE sessions to the original ONU's WAN MAC rather than the EPON LLID0 MAC. Set `gr6011.pon.wan_mac` separately from `gr6011.pon.epon_mac` and restart `gr6011-tune`.
-- **Laser stays OFF / `tx_bias = 0`:** Intentional safety default. Confirm `gr6011.pon.laser='1'` is set and `gpio0-2` is driven LOW (requires `realtek,rtl9603d-pinctrl` with `IO_GPIO_EN=0x3c`, included from `v24` onward).
-- **`devmem: not found` on squashfs:** `CONFIG_KERNEL_DEVMEM` and `CONFIG_BUSYBOX_CONFIG_DEVMEM` are intentionally omitted from `gr6011-squashfs.config`. Use debugfs (`/sys/kernel/debug/rtl9603d-pon/`, `/sys/kernel/debug/rtl9603d-pcm/`) or RAM-boot `gr6011-initramfs.config`.
-- **Proprietary FXS firmware:** `fw_dxs-2.1.3.bin` and `IBB12_R600.BIN` are proprietary and **must never be committed**. Users extract them locally from their own stock `mtd5`/`mtd6` backup to `/lib/firmware/dxs/`. For live FXS `1 kHz` loopback, use `dxs_loop=0` + `lf_state=active` before `rtkfxs_selftest --loopback`.
-- **Firewall policy:** Every router/standalone edition (`aio-gui-*` with `luci-app-firewall`, `headless-rb-*`, and `gr6011-squashfs.config`) ships `firewall4` (`nftables`, `input=REJECT` default, legacy `fw3` disabled). Only the two bridge-only editions (`headless-bridge-fxs`, `headless-bridge-bare`) omit `firewall4` — use a router edition if terminating PPPoE directly on the GR6011.
-- **GPON limitation:** Full `O1 -> O5` OMCI activation is not yet implemented; EPON is the production-verified mode. Contributors with a GPON line can follow [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md) (includes a copy-paste LLM prompt).
+- **Return to stock:** Write backed-up `mtd4.bin` (`0x100000`, `2.5 MiB`), `mtd5.bin` (`0x380000`, `6 MiB`), and `mtd6.bin` (`0x980000`, `6 MiB`) back into `firmware` (`0x100000..0xf80000`), verify SHA-256 readback, and reboot.
+- **Bad flash:** Recover via U-Boot `9603CVD# ` over UART (`115200 8N1`) + TFTP.
+- **Hard brick:** Clip-flash your full `16 MiB` backup to SOIC-8 **`IC1`** (`FM25Q128A`, beside `XS3`).
 
 ---
 
 ## Documentation Index
 
-- [`docs/RELEASES.md`](docs/RELEASES.md) — Seven dual-stack IPv4/IPv6 release editions & weekly Monday auto-builds
+- [`docs/RELEASES.md`](docs/RELEASES.md) — 7-edition matrix, short names, SHAs & weekly Monday auto-builds
 - [`docs/INSTALLATION.md`](docs/INSTALLATION.md) — Stock-to-OpenWrt installation, `16 MiB` flash map, upgrades & rollback
-- [`docs/CHANGELOG-AND-NEXT-STEPS.md`](docs/CHANGELOG-AND-NEXT-STEPS.md) — `v1`→Phase 6 changelog, recovery & roadmap
-- [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) — Reproducible local / external server build guide
+- [`docs/VOIP-SIP-FXS-GUIDE.md`](docs/VOIP-SIP-FXS-GUIDE.md) — Complete VoIP guide (`siproxd` recommended, softphones, double-router, experimental FXS)
 - [`docs/BSNL-EPON-PPPOE.md`](docs/BSNL-EPON-PPPOE.md) — Standalone `pon0` VLAN PPPoE & transparent bridge guide
-- [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md) — Transparent L2 bridge mode guide (upstream router handoff, MACs, MTU, FXS coexistence)
-- [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md) — Step-by-step GPON (`O1 -> O5` + OMCI) porting guide & LLM contributor prompt
-- [`docs/VOIP-SIP-FXS-GUIDE.md`](docs/VOIP-SIP-FXS-GUIDE.md) — Complete VoIP/SIP/FXS setup, SIPS/TLS status, routing & troubleshooting guide
-- [`docs/BSNL-FXS-BARESIP.md`](docs/BSNL-FXS-BARESIP.md) — Low-RAM `baresip` SIP template for `64 MiB` DDR2
-- [`docs/OPTIMIZATION-BACKLOG.md`](docs/OPTIMIZATION-BACKLOG.md) — Profiling plan, benchmark commands & before/after tracker
-- [`docs/analysis/04-live-silicon-facts.md`](docs/analysis/04-live-silicon-facts.md) — Verified silicon facts, switch map & `v6`→`v15` benchmarks
+- [`docs/BRIDGE-MODE.md`](docs/BRIDGE-MODE.md) — Transparent L2 bridge mode guide (upstream router handoff, MACs, MTU)
+- [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md) — Experimental GPON (`O1 -> O5` + OMCI) porting guide & LLM prompt
+- [`docs/BSNL-FXS-BARESIP.md`](docs/BSNL-FXS-BARESIP.md) — Experimental onboard FXS / `baresip` Phase 3 notes
+- [`docs/BSNL-FXS-TONES.md`](docs/BSNL-FXS-TONES.md) — India/BSNL `400 Hz` tone & `25 Hz` ring cadence reference
+- [`docs/BUILD-SERVER.md`](docs/BUILD-SERVER.md) — Local / build-server setup guide
+- [`docs/CHANGELOG-AND-NEXT-STEPS.md`](docs/CHANGELOG-AND-NEXT-STEPS.md) — Full `v1` -> Phase 6 changelog & roadmap
+- [`docs/OPTIMIZATION-BACKLOG.md`](docs/OPTIMIZATION-BACKLOG.md) — Profiling plan, benchmarks & trackers
+- [`docs/analysis/04-live-silicon-facts.md`](docs/analysis/04-live-silicon-facts.md) — Silicon facts, switch map & `v6` -> `v15` benchmarks
 - [`docs/analysis/05-phase2-pon-map.md`](docs/analysis/05-phase2-pon-map.md) — GPON/PBO/SerDes & `GN25L95` register audit
-- [`docs/analysis/06-phase2d-epon-and-phase3-fxs.md`](docs/analysis/06-phase2d-epon-and-phase3-fxs.md) — EPON `0x036000` map & `rtkbosa_k.bin` init sequence
+- [`docs/analysis/06-phase2d-epon-and-phase3-fxs.md`](docs/analysis/06-phase2d-epon-and-phase3-fxs.md) — EPON `0x036000` map & `rtkbosa_k.bin` init
 - [`docs/analysis/07-v24-epon-oamd-design.md`](docs/analysis/07-v24-epon-oamd-design.md) — `oamd` + `/dev/pon0epon` + `PORT_PON=4` design
-- [`docs/analysis/08-phase3-fxs-pcm-map.md`](docs/analysis/08-phase3-fxs-pcm-map.md) — `0x18008000..0xe0` PCM map & blocker proofs
-- [`docs/analysis/09-phase3-dxs-bringup-plan.md`](docs/analysis/09-phase3-dxs-bringup-plan.md) — Copy-paste Stage 0 → Stage 7 FXS bring-up runbook
-- [`docs/analysis/10-phase3-dxs-spi-protocol.md`](docs/analysis/10-phase3-dxs-spi-protocol.md) — Dedicated `0x18009000` VoIP SPI & `DUSLIC XS` framing
+- [`docs/analysis/08-phase3-fxs-pcm-map.md`](docs/analysis/08-phase3-fxs-pcm-map.md) — `0x18008000..0xe0` PCM map
+- [`docs/analysis/09-phase3-dxs-bringup-plan.md`](docs/analysis/09-phase3-dxs-bringup-plan.md) — Stage 0 -> Stage 7 FXS bring-up runbook
+- [`docs/analysis/10-phase3-dxs-spi-protocol.md`](docs/analysis/10-phase3-dxs-spi-protocol.md) — `0x18009000` VoIP SPI & `DUSLIC XS` framing

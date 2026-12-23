@@ -41,11 +41,28 @@ case "$edition" in
 esac
 has_ppp=no
 [ -x /usr/sbin/pppd ] && has_ppp=yes
+has_siproxd=no
+[ -x /usr/sbin/siproxd ] && has_siproxd=yes
+has_baresip=no
+[ -x /usr/bin/baresip ] && has_baresip=yes
 has_voip=no
 case "$edition" in
 	aio-gui-fxs|aio-gui-nofxs|headless-bridge-fxs|headless-rb-fxs|headless-rb-voip|full-fxs-voip) has_voip=yes ;;
 esac
-[ -x /usr/bin/baresip ] && has_voip=yes
+{ [ "$has_baresip" = yes ] || [ "$has_siproxd" = yes ]; } && has_voip=yes
+
+lan_subnet_cidr() {
+	local ip_cidr
+	ip_cidr=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}')
+	case "$ip_cidr" in
+	[0-9]*.[0-9]*.[0-9]*.[0-9]*/24)
+		printf '%s.0/24' "${ip_cidr%.*}" ;;
+	[0-9]*.[0-9]*.[0-9]*.[0-9]*)
+		printf '%s.0/24' "${ip_cidr%.*}" ;;
+	*)
+		printf '192.168.3.0/24' ;;
+	esac
+}
 
 valid_mac() {
 	local mac="$1" first
@@ -146,18 +163,32 @@ if [ "$has_voip" = yes ]; then
 	case "$voip_en" in
 	y|Y|yes|YES)
 		voip_en="y"
-		voip_user=$(ask "VoIP username / phone number (exact auth ID, e.g. no leading + if SBC requires it)" "")
-		case "$voip_user" in ''|*[!a-zA-Z0-9._+-]*) die "Invalid VoIP username" ;; esac
-		voip_pass=$(ask_secret "VoIP password")
-		case "$voip_pass" in ''|*[[:space:][:cntrl:]]*|*';'*|*'"'*|*"'"*|*'<'*|*'>'*) die "Invalid VoIP password" ;; esac
-		voip_vid=$(ask "VoIP VLAN ID (1-4094)" "")
-		valid_vid "$voip_vid" || die "Invalid VoIP VLAN ID"
-		voip_pri=$(ask "VoIP VLAN priority (0-7)" "0")
-		valid_pri "$voip_pri" || die "Invalid VoIP VLAN priority"
-		voip_host=$(ask "VoIP SIP hostname / registrar" "")
-		valid_host "$voip_host" || die "Invalid SIP hostname"
-		voip_port=$(ask "VoIP SIP port" "5060")
-		valid_port "$voip_port" || die "Invalid SIP port"
+		if [ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ]; then
+			# siproxd acts as a zero-credential SIP/RTP proxy; credentials stay on LAN phones/softphones.
+			voip_vid=$(ask "VoIP VLAN ID (1-4094)" "")
+			valid_vid "$voip_vid" || die "Invalid VoIP VLAN ID"
+			voip_pri=$(ask "VoIP VLAN priority (0-7)" "0")
+			valid_pri "$voip_pri" || die "Invalid VoIP VLAN priority"
+			voip_host=$(ask "VoIP SIP domain / hostname (for split-DNS, blank to skip)" "")
+			if [ -n "$voip_host" ]; then
+				valid_host "$voip_host" || die "Invalid SIP hostname"
+			fi
+			voip_port=$(ask "VoIP SIP listen port" "5060")
+			valid_port "$voip_port" || die "Invalid SIP port"
+		else
+			voip_user=$(ask "VoIP username / phone number (exact auth ID, e.g. no leading + if SBC requires it)" "")
+			case "$voip_user" in ''|*[!a-zA-Z0-9._+-]*) die "Invalid VoIP username" ;; esac
+			voip_pass=$(ask_secret "VoIP password")
+			case "$voip_pass" in ''|*[[:space:][:cntrl:]]*|*';'*|*'"'*|*"'"*|*'<'*|*'>'*) die "Invalid VoIP password" ;; esac
+			voip_vid=$(ask "VoIP VLAN ID (1-4094)" "")
+			valid_vid "$voip_vid" || die "Invalid VoIP VLAN ID"
+			voip_pri=$(ask "VoIP VLAN priority (0-7)" "0")
+			valid_pri "$voip_pri" || die "Invalid VoIP VLAN priority"
+			voip_host=$(ask "VoIP SIP hostname / registrar" "")
+			valid_host "$voip_host" || die "Invalid SIP hostname"
+			voip_port=$(ask "VoIP SIP port" "5060")
+			valid_port "$voip_port" || die "Invalid SIP port"
+		fi
 		;;
 	*) voip_en="n" ;;
 	esac
@@ -187,6 +218,7 @@ voip_enabled=${voip_en}
 voip_vid=${voip_vid}
 voip_pri=${voip_pri}
 voip_host=${voip_host}
+voip_mode=$([ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ] && echo siproxd || ([ "$has_baresip" = yes ] && echo baresip || echo bridge))
 voip_port=${voip_port}
 laser=${laser_val}
 EOF
@@ -339,7 +371,34 @@ set network.pon0_${voip_vid}.name='pon0.${voip_vid}'
 delete network.pon0_${voip_vid}.egress_qos_mapping
 add_list network.pon0_${voip_vid}.egress_qos_mapping='0:${voip_pri}'
 EOF
-	if [ -x /usr/bin/baresip ] && [ -x "$voip_setup" ]; then
+	if [ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ]; then
+		lan_cidr=$(lan_subnet_cidr)
+		uci -q batch <<EOF
+set network.voip=interface
+set network.voip.device='pon0.${voip_vid}'
+set network.voip.proto='dhcp'
+set network.voip.defaultroute='0'
+set network.voip.peerdns='0'
+EOF
+		touch /etc/config/siproxd
+		uci -q batch <<EOF_SIPROXD
+set siproxd.general=siproxd
+set siproxd.general.interface_inbound='lan'
+set siproxd.general.interface_outbound='voip'
+set siproxd.general.sip_listen_port='${voip_port}'
+set siproxd.general.rtp_proxy_enable='1'
+set siproxd.general.rtp_port_low='7070'
+set siproxd.general.rtp_port_high='7089'
+set siproxd.general.rtp_timeout='300'
+set siproxd.general.rtp_dscp='46'
+set siproxd.general.default_expires='600'
+set siproxd.general.silence_log='1'
+set siproxd.general.hosts_allow_reg='${lan_cidr}'
+commit siproxd
+EOF_SIPROXD
+		chmod 600 /etc/config/siproxd
+		echo "Configured siproxd SIP/RTP proxy on pon0.${voip_vid} (LAN allow: ${lan_cidr}; zero SIP credentials stored on router)." >&2
+	elif [ -x /usr/bin/baresip ] && [ -x "$voip_setup" ]; then
 		uci -q batch <<EOF
 set network.voip=interface
 set network.voip.device='pon0.${voip_vid}'
@@ -411,10 +470,18 @@ EOF
 	fi
 fi
 
-if [ "$voip_en" = "y" ] && [ -x /usr/bin/baresip ]; then
+if [ "$voip_en" = "y" ] && { [ "$has_baresip" = yes ] || [ "$has_siproxd" = yes ]; }; then
 	uci -q set gr6011.voip=voip
-	uci -q set "gr6011.voip.dns_domain=${voip_host}"
-	uci -q set gr6011.voip.bind_sip='1'
+	if [ -n "$voip_host" ]; then
+		uci -q set "gr6011.voip.dns_domain=${voip_host}"
+	fi
+	if [ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ]; then
+		uci -q set gr6011.voip.bind_sip='0'
+		rtp_range="7070-7089"
+	else
+		uci -q set gr6011.voip.bind_sip='1'
+		rtp_range="10000-10020"
+	fi
 	uci -q commit gr6011
 	chmod 600 /etc/config/gr6011
 	if [ -x /sbin/fw4 ] || [ -x /usr/sbin/fw4 ]; then
@@ -439,7 +506,7 @@ if [ "$voip_en" = "y" ] && [ -x /usr/bin/baresip ]; then
 			set firewall.voip_sip_rtp.name='Allow-VoIP-SIP-RTP'
 			set firewall.voip_sip_rtp.src='voip'
 			set firewall.voip_sip_rtp.proto='udp'
-			set firewall.voip_sip_rtp.dest_port='5060 10000-10020'
+			set firewall.voip_sip_rtp.dest_port='${voip_port} ${rtp_range}'
 			set firewall.voip_sip_rtp.target='ACCEPT'
 			commit firewall
 		EOF_VOIP_FW
@@ -456,4 +523,5 @@ unset pppoe_pass voip_pass
 [ -x /etc/init.d/firewall ] && { [ -n "$pppoe_user" ] || [ "$voip_en" = "y" ]; } && /etc/init.d/firewall enable && /etc/init.d/firewall reload
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable && /etc/init.d/oamd restart
 [ -c /dev/rtkfxs0 ] && [ -x /etc/init.d/gr6011-dxs-cal ] && /etc/init.d/gr6011-dxs-cal enable
+[ "$voip_en" = "y" ] && [ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ] && [ -x /etc/init.d/siproxd ] && /etc/init.d/siproxd enable && /etc/init.d/siproxd restart || true
 echo "Setup applied. Run 'pon-track' to monitor EPON optical/OAM metrics." >&2

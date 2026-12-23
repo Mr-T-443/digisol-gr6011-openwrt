@@ -201,7 +201,7 @@ jobs:
             fi
             (cd openwrt && ./scripts/feeds install -p luci luci-light)
           fi
-          if grep -q '^CONFIG_PACKAGE_baresip' "openwrt-port/config/${CONFIG_FILE}"; then
+          if grep -q '^CONFIG_PACKAGE_baresip=y' "openwrt-port/config/${CONFIG_FILE}"; then
             if [ ! -f openwrt/feeds/telephony/net/baresip/Makefile ]; then
               (cd openwrt && ./scripts/feeds update telephony)
             fi
@@ -209,6 +209,13 @@ jobs:
               openwrt/feeds/telephony/libs/re/Makefile
             (cd openwrt && ./scripts/feeds update -i)
             (cd openwrt && ./scripts/feeds install -p telephony baresip)
+          fi
+          if grep -q '^CONFIG_PACKAGE_siproxd=y' "openwrt-port/config/${CONFIG_FILE}"; then
+            if [ ! -f openwrt/feeds/telephony/net/siproxd/Makefile ]; then
+              (cd openwrt && ./scripts/feeds update telephony)
+            fi
+            (cd openwrt && ./scripts/feeds update -i)
+            (cd openwrt && ./scripts/feeds install -p telephony siproxd)
           fi
 
           # Preserve cached host tools/toolchain stamps against fresh git checkout mtimes.
@@ -223,7 +230,7 @@ jobs:
           cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(libopenssl|libmbedtls|libatomic|libre|baresip|pon-track|firewall|firewall4|luci-app-firewall|uboot-envtools|odhcp6c|odhcpd-ipv6only)=)' openwrt/.config || true
+          grep -E '^(CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(libopenssl|libmbedtls|libatomic|libre|baresip|siproxd|libosip2|libltdl|pon-track|firewall|firewall4|luci-app-firewall|uboot-envtools|odhcp6c|odhcpd-ipv6only)=)' openwrt/.config || true
           grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_KERNEL_DEBUG_INFO|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs|luci-light|luci-app-onu|onud)=)' openwrt/.config || true
 
       - name: Download sources
