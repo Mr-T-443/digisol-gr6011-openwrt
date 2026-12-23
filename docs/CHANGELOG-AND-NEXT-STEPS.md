@@ -1,7 +1,7 @@
-# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v39`), Recovery & Next Steps
+# DIGISOL DG-GR6011 OpenWrt Port — Full Changelog (`v1`→`v40`), Recovery & Next Steps
 
-> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v39` (`9ca320c`, GH Actions `51290930746`, `15m23s`, latest live-tested Phase 3 bench build on `feat/phase3-fxs-pcm`).
-> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl=OK` in `57 ms` & `w20`/`w06` recovery verified (`v34`); 6-TLV `IBB12` `safe` upload & async `CAP0` verified (`v36`–`v37`); `bbd_cal standby` PASSED in `198 ms` & `/dev/rtkfxs0` (`pcm=1 dxs=1`) + passive `--status` verified (`v39`); `v40` fixes `fw_dl` hang & `1 kHz` PCM loopback.**
+> **Latest live builds:** `v27` (`0132281`, Phase 2 production EPON + PPPoE, `5,775,631 B`, `OpenWrt` `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`, `Linux 6.18.68`) · `v40` (`5ef60c6`, GH Actions `51297292119`, `12m56s`, latest live-tested Phase 3 bench build on `feat/phase3-fxs-pcm`).
+> **Status:** **Phase 1: DONE** · **Phase 2 (Native EPON + CTC `0x30` + VLAN PPPoE + `2.5 h` soak): DONE** · **Phase 3 (FXS / `DUSLIC XS`): PCM 100% silicon-proven & DXS SPI bidirectional verified (`v30`/`v31`); `fw_dl=OK` in `57 ms` & `w20`/`w06` recovery verified (`v34`); 6-TLV `IBB12` `safe` upload & async `CAP0` verified (`v36`–`v37`); LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity!) & `bbd_cal standby` in `190 ms` (`v40`); `v41` fixes `byteswap_rec=1`, `cb=80` default & CI bloat.**
 
 ---
 
@@ -45,6 +45,7 @@
 | **v37** | `1b87183` | Exact stock `drv_dxs-1.3.0.11` wire opcodes: `SYS_CFG` (`06 00 e8 04 00 00 00 4c`), `PCM_IF` (`06 00 00 04 c7 01 00 00`), `PCM_CH` (`06 00 01 04 80 00 <rx> <tx>`), `PCM_LOOP` (`06 00 04 04 00 00 00 01`), linefeed (`01 00 07 04 00 <opmode> 00 00`), SDD cal poll (`09 00 24 04 ... 05`), async `CAP0` fix | Offline (`laser=0`, empty RJ11): **`cap0=0x00000001 cap1=0x80810000`, `hw_rev=0x0001`** (fixed!), `bbd_cal safe=OK`, `dxs_loop` in `POWER_DOWN` stayed `raw_peak=0`; `bbd_cal standby` timed out (`cal_sdd_timeout`, `sdd_opmode=0x00`, `reg18=0x0010`). Confirmed **`pcm_off` triggers `0xf1f1` wedge** (`bus_wedged=0` while `pcm_on` active; re-enabling `pcm_on` shifted to `0x0000`). |
 | **v38** | `c49e9ef` / GH `51281208195` | Exact stock BBD RMW (`1005`/`1008`/`1009`), `1003` skip, stock tag order, `mbx_raw` (`0600`, ring `0x01` blocked). GH Actions build (`93.11%` ccache hit, `3.73 GB` cache, `tools`/`toolchain` skipped). | Offline (`laser=0`, `pcm_on` active): `mbx_raw` passed pre-BBD (`8600e60c`, `8600e704=0x7b`, `81000414`, `81000c08`, `81000608`, `81000514`); `0600e804`/`0004`/`0104`/`0404` read back identically (`raw_peak=0` in `POWER_DOWN`). `bbd_cal standby` hung mailbox in `TLV[0..2]` before `0x1005` RMW (`-145`); `r 8600e60c` also timed out afterward. `IBB12` `0x1008` at `0x1f2` overlaps `0x55553333`. |
 | **v39** | `9ca320c` / GH `51290930746` | Enabled `RTKFXS=y` + `rtkfxs-selftest`, fixed `=y` init-order & `read()`/`write()` waits, guarded `PCMCR` on close, deferred DMA from `open()`, fixed `dxs_glue_*` + enum map, `mbx_raw` 32 B, BBD bisect filters, `__KERNEL__` guard in `fxs_fsm.{h,c}`. Built in **`15m23s`** (vs `26m58s`). | **`bbd_cal standby` PASSED in `198 ms`!** `/dev/rtkfxs0` (`0600`, `pcm=1 dxs=1`) & passive `--status` OK. Isolated `fw_dl` as `0x8600e60c` hang (`POST_FW_ALIVE=FAIL`); skipping `fw_dl` (`w20 0000`+`w06 0084`) passed all 6 TLVs + RMW (`ALIVE_AFTER_*=OK`), SDD `0x06->0x00->0x02` (`cal_done=1`, `dcdc_ok=1`, `bus_wedged=0`). `ACTIVE` (`0x03`) RX `raw_peak=255` (`0x00ff/0x0000` idle floor). |
+| **v40** | `5ef60c6` / GH `51297292119` | `fw_commit` `reg24`-before-`reg20`, skip PRAM on ROM `mode=2`, `glue_fw_step` `v39` path, `PCM_LOOP`-before-`CH` + `<cb>` arg, `rtkfxs_selftest --rx-probe`. Built in **`12m56s`** (vs `26m58s`). | **LIVE `1 kHz` AUDIO `pass=1` (`998/1000` purity)!** `fw_dl` skipped cleanly (`POST_FW_ALIVE=OK`), `bbd_cal standby` `190 ms` (`cal_done=1`, `dcdc_ok=1`). `ACTIVE`, `PCM_IF=c701`, `PCM_CH=80` (`tx=0, rx=0`), `LOOP=0`: `swap_1khz_pm=998/1000`, `swap_peak=5120`, `raw_peak=250`, `byteswap_rec=1` (`0012 0011 0006 00f6 00ec 00ee 00f9 0009`); `s=0001` `swap_peak=17664`, `rx=01` `0x0000`. Cosmetic `mbx_cap0=0x7b` regression noted. |
 
 ---
 
@@ -72,9 +73,9 @@
 - Native EPON + `oamd` CTC `0x30` + `PBO_US` scheduler + isolated `pon0` + VLAN PPPoE (`101 Mbps`, `2.5 h` soak `0` deregs / `0` FEC / `ERR: 0`, `22.9 MiB` free RAM).
 
 ### Active / Remaining
-1. **Phase 3 (`v28`–`v39`, FXS / `DUSLIC XS`):**
-   - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v39` silicon results (**`bbd_cal standby` PASSED in `198 ms`**, `/dev/rtkfxs0` registered `pcm=1 dxs=1`, `ACTIVE` delivering PCM RX idle floor).
-   - Next (`v40`): fix `fw_dl` hang (or skip safely when not needed) & `1 kHz` PCM loopback direction/framing -> `rtkfxs_selftest --loopback`/`--tone` -> handset + `baresip`.
+1. **Phase 3 (`v28`–`v40`, FXS / `DUSLIC XS`):**
+   - See [`PHASE3-LIVE-BENCH.md`](PHASE3-LIVE-BENCH.md) for verified `v28`–`v40` silicon results (**`bbd_cal standby` `190 ms`**, **LIVE `1 kHz` `pass=1` `998/1000`**).
+   - Next (`v41`): fix `byteswap_rec=1` lane shift, default `cb=80` voice path, preserve `CAP0`, drop `i2c-tools` Python/BlueZ bloat in CI -> run 1-minute handset test in [`BSNL-FXS-BARESIP.md`](BSNL-FXS-BARESIP.md).
 2. **Release hardening & UX:**
    - Test `sysupgrade -n` end-to-end with SHA-256 readback.
    - Map remaining front-panel LEDs (`pon`, `los`, `phone`) and verify `btn,reset` (`gpio1-5`).

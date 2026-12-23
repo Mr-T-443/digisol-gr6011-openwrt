@@ -123,3 +123,22 @@ Verify:
 3. `gpio0-2` belongs to `&pon`, `gpio1-3` to `green:power`, `gpio1-5` to `btn,reset`.
 4. `/lib/firmware/dxs/{fw_dxs-2.1.3.bin,IBB12_R600.BIN}` show `OK` SHA-256 (user-extracted locally, never committed).
 5. `/dev/rtkfxs0` permissions are `crw-------` (`0600`, `root:root`).
+
+---
+
+## 8. 1-Minute Analog Handset Test Checklist (`v40`+)
+
+Plug a standard analog RJ11 telephone handset into the GR6011 FXS port (keep optical `laser=0` until step 7) and run:
+
+1. **Status & RX floor:**
+   ```sh
+   rtkfxs_selftest --status
+   rtkfxs_selftest --rx-probe
+   ```
+   Confirm `/dev/rtkfxs0` (`0600`), `cal_done`, and clean `rx_frames=8`.
+2. **Hook & flash detect:** Run `rtkfxs_selftest --watch`; lift handset (`OFF_HOOK`), tap hook-flash (`HOOK_FLASH`), hang up (`ON_HOOK`).
+3. **India / BSNL `400 Hz` dial tone:** Run `rtkfxs_selftest --tone dial --ms 3000` while off-hook and confirm clean continuous `400 Hz` tone.
+4. **DTMF `0-9 * #`:** With `--watch` active, lift handset and press `0`–`9`, `*`, `#`; confirm every digit arrives as `event=DTMF`.
+5. **`<= 3 s` `25 Hz` ring test & ring-trip:** With handset **on-hook**, run `rtkfxs_selftest --ring-test` (`<= 3000 ms` burst, India cadence `400/200/400/2000 ms`). Lift handset mid-ring to confirm instant ring-trip stops AC ringing.
+6. **Offline LAN SIP call:** Run `gr6011-voip-setup --lan-test` (no BSNL fiber/credentials needed) and place a 2-way `PCMA` test call from a LAN softphone on `192.168.3.x`.
+7. **Final `laser=1` coexistence check:** Re-enable optical TX (`gr6011.pon.laser='1'`), confirm EPON `state up`, `i2cdetect -y -r 0` (`50: UU`, `0` phantoms), `sds_cfg` preserved, and `0` deregs/FEC errors alongside active FXS.
