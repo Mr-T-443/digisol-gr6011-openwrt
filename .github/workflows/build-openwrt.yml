@@ -14,7 +14,7 @@ on:
       config_file:
         description: 'Config fragment under openwrt-port/config/'
         required: false
-        default: 'gr6011-squashfs.config'
+        default: 'gr6011-aio-gui-nofxs-sqdoh.config'
         type: string
 
 permissions:
@@ -22,12 +22,12 @@ permissions:
   actions: write
 
 concurrency:
-  group: build-openwrt-${{ github.ref }}-${{ github.event.inputs.config_file || 'gr6011-squashfs.config' }}
+  group: build-openwrt-${{ github.ref }}-${{ github.event.inputs.config_file || 'gr6011-aio-gui-nofxs-sqdoh.config' }}
   cancel-in-progress: true
 
 env:
   OPENWRT_COMMIT: b4e9ce1383970bbc50b59e082eefb453ff5f34e3
-  CONFIG_FILE: ${{ github.event.inputs.config_file || 'gr6011-squashfs.config' }}
+  CONFIG_FILE: ${{ github.event.inputs.config_file || 'gr6011-aio-gui-nofxs-sqdoh.config' }}
   CCACHE_DIR: ${{ github.workspace }}/openwrt/.ccache
   CCACHE_MAXSIZE: 5G
   CCACHE_COMPRESS: '1'
@@ -144,8 +144,9 @@ jobs:
             openwrt/package/utils/rtkfxs-selftest/src/rtkfxs.h
 
           # Stage lightweight pon-track CLI (zero external libs)
-          rm -rf openwrt/package/utils/pon-track
+          rm -rf openwrt/package/utils/pon-track openwrt/package/utils/gr6011-tidy
           cp -r openwrt-port/package/utils/pon-track openwrt/package/utils/pon-track
+          cp -r openwrt-port/package/utils/gr6011-tidy openwrt/package/utils/gr6011-tidy
 
           # Stamp edition marker for 99-gr6011 and gr6011-setup
           EDITION="${CONFIG_FILE#gr6011-}"
@@ -176,19 +177,24 @@ jobs:
             grep -E '^#define (RX|TX)_RING_SIZE' openwrt/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl960x_gmac.c
             grep '^FEATURES' openwrt/target/linux/realtek/rtl960x/target.mk
           fi
-          if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-voip.config" ]; then
+          case "${CONFIG_FILE}" in
+            *pon-only*|*nofxs*|*bridge-bare*|*rb-voip*)
             sed -i \
               -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
               -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
               -e 's/^CONFIG_REALTEK_RTL9603D_RTKFXS=y$/# CONFIG_REALTEK_RTL9603D_RTKFXS is not set/' \
               openwrt/target/linux/realtek/rtl960x/config-6.18
-          fi
+              ;;
+          esac
           if [ ! -f openwrt/feeds/packages/utils/i2c-tools/Makefile ]; then
             (cd openwrt && ./scripts/feeds update packages)
           else
             (cd openwrt && ./scripts/feeds update -i)
           fi
           (cd openwrt && ./scripts/feeds install -p packages iperf3 i2c-tools)
+          grep -q '^CONFIG_PACKAGE_sqm-scripts=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p packages sqm-scripts) || true
+          grep -q '^CONFIG_PACKAGE_https-dns-proxy=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p packages https-dns-proxy) || true
+          grep -q '^CONFIG_PACKAGE_chrony=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p packages chrony) || true
           python3 openwrt-port/package/utils/i2c-tools-min/strip-python.py \
             openwrt/feeds/packages/utils/i2c-tools/Makefile
           if grep -q '^CONFIG_PACKAGE_luci' "openwrt-port/config/${CONFIG_FILE}"; then
@@ -200,6 +206,8 @@ jobs:
               (cd openwrt && ./scripts/feeds update luci)
             fi
             (cd openwrt && ./scripts/feeds install -p luci luci-light)
+            grep -q '^CONFIG_PACKAGE_luci-app-sqm=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p luci luci-app-sqm) || true
+            grep -q '^CONFIG_PACKAGE_luci-app-https-dns-proxy=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p luci luci-app-https-dns-proxy) || true
           fi
           if grep -q '^CONFIG_PACKAGE_baresip=y' "openwrt-port/config/${CONFIG_FILE}"; then
             if [ ! -f openwrt/feeds/telephony/net/baresip/Makefile ]; then

@@ -52,8 +52,12 @@ flowchart LR
 | **`fxs`** | **Experimental** onboard RJ11 phone port (`/dev/rtkfxs0` + `baresip-mod-rtkfxs`) |
 | **`v`** (`voip`) | **VoIP over SIP (UDP)** via **`siproxd`** proxy (for softphones/IP phones; zero SIP creds on router) |
 | **`bare`** | **Bare-metal bridge** — no GUI, no router stack, no FXS, no VoIP |
+| **`sq`** | **SQM/CAKE (`90/90 Mbps`)** — `sqm-scripts` + `kmod-sched-cake` (`luci-app-sqm` on GUI editions only; router mode only) |
+| **`doh`** | **DNS-over-HTTPS (IPv4 + IPv6)** — `https-dns-proxy` (`luci-app-https-dns-proxy` on GUI editions only; Cloudflare + Google, no ISP DNS default; router mode only) |
+| **`chr`** | **Non-NTS `chrony` NTP server** (no LuCI on any edition; `sysntpd` disabled; RAM driftfile; **IPv4-only LAN NTP**; router mode only) |
+| **`sqdoh`** | Both **`sq` + `doh`** built in (LuCI apps on GUI editions only; router mode only) |
 
-### 7 Release Editions (`weekly-release.yml` — Mondays at 03:00 UTC)
+### 27 Release Editions (`weekly-release.yml` — Mondays at 03:00 UTC, Auto-Incrementing Versions)
 
 Download verified images and `sha256sums` from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases).
 
@@ -67,7 +71,21 @@ Download verified images and `sha256sums` from [GitHub Releases](https://github.
 | **`rb-fxs`** *(exp.)* | `headless-rb-fxs` | No | `r/b` (Router / Bridge) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port (headless) |
 | **`b-fxs`** *(exp.)* | `headless-bridge-fxs` | No | `b` (Bridge only) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port behind a router |
 
-*Firewall policy:* All 5 router (`r/b`) editions ship **`firewall4`** (`nftables`, `input=REJECT`, zero legacy `fw3`). Only the 2 bridge-only (`b`) editions omit `firewall4`.
+*Firewall policy:* All 25 router (`r/b`) editions (5 base + 20 add-on variants) ship **`firewall4`** (`nftables`, `input=REJECT`, zero legacy `fw3`). Only the 2 bridge-only (`b`) editions omit `firewall4`.
+
+### Router Add-On Suffix Matrix (20 Additional Editions — Total `27`)
+
+Every **router (`r/b`)** base (`gui-v-nofxs`, `gui-fxs`, `rb-v-nofxs`, `rb-nofxs`, `rb-fxs`) also builds with each suffix below (`5 × 4 = 20` new images). **Bridge-only (`b-bare`, `b-fxs`)** editions do not receive `sq`/`doh`/`chr`/`sqdoh`.
+
+| Suffix | Backend Packages | LuCI App (GUI only) | Preconfigured Defaults |
+|---|---|---|---|
+| **`-sq`** | `sqm-scripts`, `kmod-sched-cake` | `luci-app-sqm` *(omitted on headless)* | `pppoe-wan`, **`90000`/`90000` kbit/s (`90/90 Mbps`)**, `layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, `nat dual-dsthost`/`dual-srchost`, flow offloading off |
+| **`-doh`** | `https-dns-proxy` | `luci-app-https-dns-proxy` *(omitted on headless)* | Dual-stack IPv4+IPv6 **Cloudflare** (`5053`) + **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `wan.peerdns='0'` (no ISP DNS), `notrack_dns='0'`, preserves VoIP split-DNS |
+| **`-chr`** | `chrony` *(plain, non-NTS)* | **None** *(no `luci-app-chrony` on any edition)* | `sysntpd` disabled, RAM driftfile (`/var/run/chrony/chrony.drift`), India S1 + PTB/Netnod/TimeNL/HKO/NICT consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`) |
+| **`-sqdoh`** | Both `-sq` + `-doh` | Both `luci-app-sqm` + `luci-app-https-dns-proxy` *(GUI only)* | Combines both preconfigured defaults above |
+
+**Common across all `27` editions:** tiny C11 **`gr6011-tidy`** (threshold-gated RAM/`/tmp` hygiene via cron every 15 min, RAM-only cooldown, zero flash writes), `pon-track`, `gr6011-setup` (defaults `network.wan.mtu='1480'` for `1488 B` PPPoE/VLAN PMTU blackhole safety), `oamd`, dual-stack IPv4/IPv6, zero OpenSSL, zero `fw3`.
+
 
 ---
 
@@ -147,7 +165,7 @@ Pinned OpenWrt commit: **`b4e9ce1383970bbc50b59e082eefb453ff5f34e3`** (`Linux 6.
 ```sh
 git clone https://github.com/Mr-T-443/digisol-gr6011-openwrt.git
 cd digisol-gr6011-openwrt
-./scripts/build-local.sh gr6011-aio-gui-nofxs.config   # recommended GUI + siproxd
+./scripts/build-local.sh gr6011-aio-gui-nofxs-sqdoh.config   # recommended GUI + siproxd
 # ./scripts/build-local.sh gr6011-headless-rb-voip.config
 # ./scripts/build-local.sh gr6011-initramfs.config     # RAM-boot diagnostics (devmem)
 ```

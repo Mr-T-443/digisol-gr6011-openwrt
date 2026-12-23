@@ -1,6 +1,6 @@
 # DIGISOL DG-GR6011 Release Editions & Weekly Auto-Builds
 
-Seven lean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE, pinned snapshot `b4e9ce1`) editions are built for the **DIGISOL DG-GR6011** (`~52.5 MiB` usable RAM, `14.5 MiB` `firmware` partition, **EPON only** — GPON `O1 -> O5` untested; contributors see [`GPON-PORTING-GUIDE.md`](GPON-PORTING-GUIDE.md)).
+Twenty-seven lean OpenWrt (7 base + 20 router add-on variants) (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE, pinned snapshot `b4e9ce1`) editions are built for the **DIGISOL DG-GR6011** (`~52.5 MiB` usable RAM, `14.5 MiB` `firmware` partition, **EPON only** — GPON `O1 -> O5` untested; contributors see [`GPON-PORTING-GUIDE.md`](GPON-PORTING-GUIDE.md)).
 
 Every edition includes:
 - **Minimal flash & RAM defaults:** `-Os` kernel (`CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y`), `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 512` GMAC rings (`eth0` IRQ `26` pinned to `CPU1`), `vm.min_free_kbytes=2048`, `stp='0'`, `packet_steering='0'`, C-only `i2c-tools`, and **zero** `CONFIG_DEVMEM`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, or `libopenssl`.
@@ -31,13 +31,33 @@ Every edition includes:
 
 *Firewall policy:* All 5 router/standalone editions (`aio-gui-*` with `luci-app-firewall` and `headless-rb-*`) plus legacy router configs include `firewall4` (`nftables`, `input=REJECT` default, zero legacy `fw3`). Only the 2 bridge-only editions (`headless-bridge-fxs`, `headless-bridge-bare`) omit `firewall4`.
 
-### Common CLI Tools in All 7 Editions
+### Router Add-On Suffix Matrix (20 Additional Editions — Total `27`)
+
+Every **router (`r/b`)** base (`gui-v-nofxs`, `gui-fxs`, `rb-v-nofxs`, `rb-nofxs`, `rb-fxs`) also builds with each suffix below (`5 × 4 = 20` new images). **Bridge-only (`b-bare`, `b-fxs`)** editions do not receive `sq`/`doh`/`chr`/`sqdoh`.
+
+| Suffix | Backend Packages | LuCI App (GUI only) | Preconfigured Defaults |
+|---|---|---|---|
+| **`-sq`** | `sqm-scripts`, `kmod-sched-cake` | `luci-app-sqm` *(omitted on headless)* | `pppoe-wan`, **`90000`/`90000` kbit/s (`90/90 Mbps`)**, `layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, `nat dual-dsthost`/`dual-srchost`, flow offloading off |
+| **`-doh`** | `https-dns-proxy` | `luci-app-https-dns-proxy` *(omitted on headless)* | Dual-stack IPv4+IPv6 **Cloudflare** (`5053`) + **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `wan.peerdns='0'` (no ISP DNS), `notrack_dns='0'`, preserves VoIP split-DNS |
+| **`-chr`** | `chrony` *(plain, non-NTS)* | **None** *(no `luci-app-chrony` on any edition)* | `sysntpd` disabled, RAM driftfile (`/var/run/chrony/chrony.drift`), India S1 + PTB/Netnod/TimeNL/HKO/NICT consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`) |
+| **`-sqdoh`** | Both `-sq` + `-doh` | Both `luci-app-sqm` + `luci-app-https-dns-proxy` *(GUI only)* | Combines both preconfigured defaults above |
+
+**Common across all `27` editions:** tiny C11 **`gr6011-tidy`** (threshold-gated RAM/`/tmp` hygiene via cron every 15 min, RAM-only cooldown, zero flash writes), `pon-track`, `gr6011-setup` (defaults `network.wan.mtu='1480'` for `1488 B` PPPoE/VLAN PMTU blackhole safety), `oamd`, dual-stack IPv4/IPv6, zero OpenSSL, zero `fw3`.
+
+### Common CLI Tools in All 27 Editions
+- **`gr6011-tidy`** (`gr6011-tidy -s`, `-q`, `-f`, `--dry-run`): tiny C11 threshold-gated RAM, conntrack & `/tmp` hygiene helper scheduled every 15 min via cron (RAM-only cooldown, drops pagecache only when `MemAvailable < 8 MiB` and slab only if still `< 5 MiB`, zero SPI-NOR wear).
 - **`pon-track`** (`pon-track`, `pon-track -w [SEC]`, `pon-track -c`): standalone C11 utility (`chronyc tracking`-style aligned EPON optical/OAM/FEC/IRQ/RAM status; zero external libs, zero `libm`, zero forks).
 - **`gr6011-setup`**: interactive EPON-only onboarding wizard prompting for WAN PPPoE MAC, PPPoE username/password (blank = L2 bridge), Internet VLAN ID + 802.1p priority, optional VoIP (phone user, password, VLAN ID + priority, SIP host, port on VoIP builds), and explicit laser TX opt-in (`0600` configs, no logged secrets). Configures `network.lan.ip6assign='60'`, removes static `network.wan6` so PPPoE `ipv6='auto'` owns dynamic `wan_6`, enables `odhcpd` RA/SLAAC/DHCPv6, and enforces `firewall.@defaults[0].input='REJECT'` when `fw4` is present.
 
 ---
 
-## Current Verified Release `weekly-2026-12-23` (`master` @ `0dba90f`, GH `51447238264`)
+## Published Incrementing Release `v0.1.1` (`master` @ `7e825df`, GH `51453569871`)
+
+Live on GitHub Releases as **`v0.1.1`** (16 assets, 7 base editions) alongside untouched **`weekly-2026-12-23`**. Next push/dispatch builds the expanded **27-edition** lineup (`+sq`, `+doh`, `+chr`, `+sqdoh` on all 5 router bases + `gr6011-tidy` + `wan.mtu=1480`) and publishes **`v0.1.2`**.
+
+---
+
+## Previous Baseline Release `weekly-2026-12-23` (`master` @ `0dba90f`, GH `51447238264`)
 
 Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases/tag/weekly-2026-12-23) (16 assets: 7 `.bin`, 7 `.manifest`, `profiles.json`, `sha256sums`; all 7 verified with `sha256sum -c sha256sums`). Future runs publish unique incrementing semver tags (`v0.1.1`, `v0.1.2`, ...) and never overwrite existing releases.
 

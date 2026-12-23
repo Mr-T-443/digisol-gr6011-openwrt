@@ -1,4 +1,4 @@
-name: Weekly Release (DG-GR6011 7 Editions)
+name: Weekly Release (DG-GR6011 27 Editions)
 
 on:
   schedule:
@@ -32,7 +32,7 @@ concurrency:
 env:
   OPENWRT_COMMIT: ${{ github.event.inputs.openwrt_ref || 'b4e9ce1383970bbc50b59e082eefb453ff5f34e3' }}
   CCACHE_DIR: ${{ github.workspace }}/openwrt/.ccache
-  CCACHE_MAXSIZE: 5G
+  CCACHE_MAXSIZE: 2G
   CCACHE_COMPRESS: '1'
   CCACHE_COMPRESSLEVEL: '1'
   CCACHE_SLOPPINESS: time_macros,file_macro
@@ -44,57 +44,306 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 10
       matrix:
         include:
-          - edition: aio-gui-fxs
-            config_file: gr6011-aio-gui-fxs.config
-            has_fxs: 'true'
-            has_gui: 'true'
-            has_voip: 'true'
-            has_baresip: 'true'
-            has_siproxd: 'false'
           - edition: aio-gui-nofxs
             config_file: gr6011-aio-gui-nofxs.config
+            cache_group: aio-gui-nofxs
             has_fxs: 'false'
             has_gui: 'true'
             has_voip: 'true'
             has_baresip: 'false'
             has_siproxd: 'true'
-          - edition: headless-bridge-fxs
-            config_file: gr6011-headless-bridge-fxs.config
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: aio-gui-nofxs-sq
+            config_file: gr6011-aio-gui-nofxs-sq.config
+            cache_group: aio-gui-nofxs
+            has_fxs: 'false'
+            has_gui: 'true'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'true'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: aio-gui-nofxs-doh
+            config_file: gr6011-aio-gui-nofxs-doh.config
+            cache_group: aio-gui-nofxs
+            has_fxs: 'false'
+            has_gui: 'true'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'false'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: aio-gui-nofxs-chr
+            config_file: gr6011-aio-gui-nofxs-chr.config
+            cache_group: aio-gui-nofxs
+            has_fxs: 'false'
+            has_gui: 'true'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'true'
+          - edition: aio-gui-nofxs-sqdoh
+            config_file: gr6011-aio-gui-nofxs-sqdoh.config
+            cache_group: aio-gui-nofxs
+            has_fxs: 'false'
+            has_gui: 'true'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'true'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: aio-gui-fxs
+            config_file: gr6011-aio-gui-fxs.config
+            cache_group: aio-gui-fxs
             has_fxs: 'true'
-            has_gui: 'false'
+            has_gui: 'true'
             has_voip: 'true'
             has_baresip: 'true'
             has_siproxd: 'false'
-          - edition: headless-bridge-bare
-            config_file: gr6011-headless-bridge-bare.config
-            has_fxs: 'false'
-            has_gui: 'false'
-            has_voip: 'false'
-            has_baresip: 'false'
-            has_siproxd: 'false'
-          - edition: headless-rb-fxs
-            config_file: gr6011-headless-rb-fxs.config
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: aio-gui-fxs-sq
+            config_file: gr6011-aio-gui-fxs-sq.config
+            cache_group: aio-gui-fxs
             has_fxs: 'true'
-            has_gui: 'false'
+            has_gui: 'true'
             has_voip: 'true'
             has_baresip: 'true'
             has_siproxd: 'false'
-          - edition: headless-rb-nofxs
-            config_file: gr6011-headless-rb-nofxs.config
-            has_fxs: 'false'
-            has_gui: 'false'
-            has_voip: 'false'
-            has_baresip: 'false'
+            has_sqm: 'true'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: aio-gui-fxs-doh
+            config_file: gr6011-aio-gui-fxs-doh.config
+            cache_group: aio-gui-fxs
+            has_fxs: 'true'
+            has_gui: 'true'
+            has_voip: 'true'
+            has_baresip: 'true'
             has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: aio-gui-fxs-chr
+            config_file: gr6011-aio-gui-fxs-chr.config
+            cache_group: aio-gui-fxs
+            has_fxs: 'true'
+            has_gui: 'true'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'true'
+          - edition: aio-gui-fxs-sqdoh
+            config_file: gr6011-aio-gui-fxs-sqdoh.config
+            cache_group: aio-gui-fxs
+            has_fxs: 'true'
+            has_gui: 'true'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'true'
+            has_doh: 'true'
+            has_chrony: 'false'
           - edition: headless-rb-voip
             config_file: gr6011-headless-rb-voip.config
+            cache_group: headless-rb-voip
             has_fxs: 'false'
             has_gui: 'false'
             has_voip: 'true'
             has_baresip: 'false'
             has_siproxd: 'true'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: headless-rb-voip-sq
+            config_file: gr6011-headless-rb-voip-sq.config
+            cache_group: headless-rb-voip
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'true'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: headless-rb-voip-doh
+            config_file: gr6011-headless-rb-voip-doh.config
+            cache_group: headless-rb-voip
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'false'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: headless-rb-voip-chr
+            config_file: gr6011-headless-rb-voip-chr.config
+            cache_group: headless-rb-voip
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'true'
+          - edition: headless-rb-voip-sqdoh
+            config_file: gr6011-headless-rb-voip-sqdoh.config
+            cache_group: headless-rb-voip
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'false'
+            has_siproxd: 'true'
+            has_sqm: 'true'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: headless-rb-nofxs
+            config_file: gr6011-headless-rb-nofxs.config
+            cache_group: headless-rb-nofxs
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: headless-rb-nofxs-sq
+            config_file: gr6011-headless-rb-nofxs-sq.config
+            cache_group: headless-rb-nofxs
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
+            has_sqm: 'true'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: headless-rb-nofxs-doh
+            config_file: gr6011-headless-rb-nofxs-doh.config
+            cache_group: headless-rb-nofxs
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: headless-rb-nofxs-chr
+            config_file: gr6011-headless-rb-nofxs-chr.config
+            cache_group: headless-rb-nofxs
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'true'
+          - edition: headless-rb-nofxs-sqdoh
+            config_file: gr6011-headless-rb-nofxs-sqdoh.config
+            cache_group: headless-rb-nofxs
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
+            has_sqm: 'true'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: headless-rb-fxs
+            config_file: gr6011-headless-rb-fxs.config
+            cache_group: headless-rb-fxs
+            has_fxs: 'true'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: headless-rb-fxs-sq
+            config_file: gr6011-headless-rb-fxs-sq.config
+            cache_group: headless-rb-fxs
+            has_fxs: 'true'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'true'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: headless-rb-fxs-doh
+            config_file: gr6011-headless-rb-fxs-doh.config
+            cache_group: headless-rb-fxs
+            has_fxs: 'true'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: headless-rb-fxs-chr
+            config_file: gr6011-headless-rb-fxs-chr.config
+            cache_group: headless-rb-fxs
+            has_fxs: 'true'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'true'
+          - edition: headless-rb-fxs-sqdoh
+            config_file: gr6011-headless-rb-fxs-sqdoh.config
+            cache_group: headless-rb-fxs
+            has_fxs: 'true'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'true'
+            has_doh: 'true'
+            has_chrony: 'false'
+          - edition: headless-bridge-fxs
+            config_file: gr6011-headless-bridge-fxs.config
+            cache_group: headless-bridge-fxs
+            has_fxs: 'true'
+            has_gui: 'false'
+            has_voip: 'true'
+            has_baresip: 'true'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'false'
+          - edition: headless-bridge-bare
+            config_file: gr6011-headless-bridge-bare.config
+            cache_group: headless-bridge-bare
+            has_fxs: 'false'
+            has_gui: 'false'
+            has_voip: 'false'
+            has_baresip: 'false'
+            has_siproxd: 'false'
+            has_sqm: 'false'
+            has_doh: 'false'
+            has_chrony: 'false'
 
     steps:
       - name: Checkout repository
@@ -175,9 +424,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: openwrt/.ccache
-          key: openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-${{ github.sha }}
+          key: openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-${{ github.sha }}
           restore-keys: |
-            openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-
+            openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-
             openwrt-ccache-${{ env.OPENWRT_COMMIT }}-
 
       - name: Apply DG-GR6011 port and stage edition packages
@@ -188,8 +437,9 @@ jobs:
           rm -rf openwrt/package/oamd
           cp -r openwrt-port/package/oamd openwrt/package/oamd
 
-          rm -rf openwrt/package/utils/pon-track
+          rm -rf openwrt/package/utils/pon-track openwrt/package/utils/gr6011-tidy
           cp -r openwrt-port/package/utils/pon-track openwrt/package/utils/pon-track
+          cp -r openwrt-port/package/utils/gr6011-tidy openwrt/package/utils/gr6011-tidy
 
           rm -rf openwrt/files
           mkdir -p openwrt/files/etc
@@ -247,12 +497,17 @@ jobs:
           (cd openwrt && ./scripts/feeds install -p packages iperf3 i2c-tools)
           python3 openwrt-port/package/utils/i2c-tools-min/strip-python.py \
             openwrt/feeds/packages/utils/i2c-tools/Makefile
+          [ "${{ matrix.has_sqm }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p packages sqm-scripts) || true
+          [ "${{ matrix.has_doh }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p packages https-dns-proxy) || true
+          [ "${{ matrix.has_chrony }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p packages chrony) || true
 
           if [ "${{ matrix.has_gui }}" = "true" ]; then
             if [ ! -f openwrt/feeds/luci/collections/luci-light/Makefile ]; then
               (cd openwrt && ./scripts/feeds update luci)
             fi
             (cd openwrt && ./scripts/feeds install -p luci luci-light)
+            [ "${{ matrix.has_sqm }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p luci luci-app-sqm) || true
+            [ "${{ matrix.has_doh }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p luci luci-app-https-dns-proxy) || true
           fi
 
           if [ "${{ matrix.has_baresip }}" = "true" ]; then
@@ -279,7 +534,34 @@ jobs:
           cp "openwrt-port/config/${{ matrix.config_file }}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_SIPROXD_MAX_CLIENTS=|CONFIG_PACKAGE_(oamd|pon-track|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|siproxd|libosip2|libltdl|luci-app-onu|luci-app-firewall|uhttpd|dnsmasq|firewall|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_SIPROXD_MAX_CLIENTS=|CONFIG_PACKAGE_(oamd|pon-track|gr6011-tidy|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|siproxd|sqm-scripts|kmod-sched-cake|luci-app-sqm|https-dns-proxy|luci-app-https-dns-proxy|chrony|chrony-nts|luci-app-chrony|luci-app-onu|luci-app-firewall|firewall|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
+          # Enforce common slim & safety invariants across all 27 editions.
+          grep -q '^CONFIG_PACKAGE_gr6011-tidy=y' openwrt/.config || { echo "ERROR: missing gr6011-tidy!" >&2; exit 1; }
+          if grep -q '^CONFIG_PACKAGE_libopenssl=y' openwrt/.config; then echo "ERROR: OpenSSL unexpectedly pulled in!" >&2; exit 1; fi
+          if grep -q '^CONFIG_PACKAGE_chrony-nts=y' openwrt/.config; then echo "ERROR: chrony-nts forbidden (use non-NTS chrony)!" >&2; exit 1; fi
+          if grep -q '^CONFIG_PACKAGE_luci-app-chrony=y' openwrt/.config; then echo "ERROR: luci-app-chrony forbidden!" >&2; exit 1; fi
+          if [ "${{ matrix.has_sqm }}" = "true" ]; then
+            grep -q '^CONFIG_PACKAGE_sqm-scripts=y' openwrt/.config || { echo "ERROR: missing sqm-scripts!" >&2; exit 1; }
+            grep -q '^CONFIG_PACKAGE_kmod-sched-cake=y' openwrt/.config || { echo "ERROR: missing kmod-sched-cake!" >&2; exit 1; }
+            if [ "${{ matrix.has_gui }}" = "true" ]; then
+              grep -q '^CONFIG_PACKAGE_luci-app-sqm=y' openwrt/.config || { echo "ERROR: GUI sq missing luci-app-sqm!" >&2; exit 1; }
+            elif grep -q '^CONFIG_PACKAGE_luci-app-sqm=y' openwrt/.config; then
+              echo "ERROR: headless sq must omit luci-app-sqm!" >&2; exit 1
+            fi
+          fi
+          if [ "${{ matrix.has_doh }}" = "true" ]; then
+            grep -q '^CONFIG_PACKAGE_https-dns-proxy=y' openwrt/.config || { echo "ERROR: missing https-dns-proxy!" >&2; exit 1; }
+            if [ "${{ matrix.has_gui }}" = "true" ]; then
+              grep -q '^CONFIG_PACKAGE_luci-app-https-dns-proxy=y' openwrt/.config || { echo "ERROR: GUI doh missing luci-app-https-dns-proxy!" >&2; exit 1; }
+            elif grep -q '^CONFIG_PACKAGE_luci-app-https-dns-proxy=y' openwrt/.config; then
+              echo "ERROR: headless doh must omit luci-app-https-dns-proxy!" >&2; exit 1
+            fi
+          fi
+          if [ "${{ matrix.has_chrony }}" = "true" ]; then
+            grep -q '^CONFIG_PACKAGE_chrony=y' openwrt/.config || { echo "ERROR: missing chrony!" >&2; exit 1; }
+          elif grep -q '^CONFIG_PACKAGE_chrony=y' openwrt/.config; then
+            echo "ERROR: unexpected chrony!" >&2; exit 1
+          fi
           # Enforce firewall4 on every non-bridge (router/standalone) edition; forbid legacy firewall3.
           if grep -q '^CONFIG_PACKAGE_firewall=y' openwrt/.config; then
             echo "ERROR: legacy firewall (fw3) unexpectedly enabled!" >&2
@@ -287,8 +569,8 @@ jobs:
           fi
           case "${{ matrix.edition }}" in
             headless-bridge-*)
-              if grep -q '^CONFIG_PACKAGE_firewall4=y' openwrt/.config; then
-                echo "ERROR: bridge-only edition ${{ matrix.edition }} must omit firewall4!" >&2
+              if grep -qE '^CONFIG_PACKAGE_(firewall4|sqm-scripts|https-dns-proxy|chrony)=y' openwrt/.config; then
+                echo "ERROR: bridge-only edition ${{ matrix.edition }} must omit firewall4/sqm/doh/chrony!" >&2
                 exit 1
               fi
               ;;
@@ -390,7 +672,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for prefix in "openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.edition }}-" openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds- openwrt-feeds-telephony-; do
+          for prefix in "openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-" openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds- openwrt-feeds-telephony-; do
             gh cache list --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" --limit 100 --json id,key,createdAt \
               --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
               | while read -r id; do
@@ -495,36 +777,33 @@ jobs:
               "openwrt_ref": "${{ env.OPENWRT_COMMIT }}",
               "source_commit": "${{ github.sha }}",
               "profiles": {
-                  "aio-gui-fxs": {
-                      "config": "gr6011-aio-gui-fxs.config",
-                      "features": ["epon", "ipv4-ipv6", "fw4", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "luci-app-firewall", "fxs", "voip-baresip-mbedtls"],
-                  },
-                  "aio-gui-nofxs": {
-                      "short_name": "gui-v-nofxs",
-                      "config": "gr6011-aio-gui-nofxs.config",
-                      "features": ["epon", "ipv4-ipv6", "fw4", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "luci-app-firewall", "voip-siproxd"],
-                  },
-                  "headless-bridge-fxs": {
-                      "config": "gr6011-headless-bridge-fxs.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "bridge-default", "fxs", "voip-baresip-mbedtls"],
-                  },
-                  "headless-bridge-bare": {
-                      "config": "gr6011-headless-bridge-bare.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "bridge-default", "bare-metal"],
-                  },
-                  "headless-rb-fxs": {
-                      "config": "gr6011-headless-rb-fxs.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "route-bridge", "fw4", "pppoe", "dnsmasq", "fxs", "voip-baresip-mbedtls"],
-                  },
-                  "headless-rb-nofxs": {
-                      "config": "gr6011-headless-rb-nofxs.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "route-bridge", "fw4", "pppoe", "dnsmasq"],
-                  },
-                  "headless-rb-voip": {
-                      "short_name": "rb-v-nofxs",
-                      "config": "gr6011-headless-rb-voip.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "route-bridge", "fw4", "pppoe", "dnsmasq", "voip-siproxd"],
-                  },
+                  "aio-gui-nofxs": {"short_name": "gui-v-nofxs", "config": "gr6011-aio-gui-nofxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'voip-siproxd']},
+                  "aio-gui-nofxs-sq": {"short_name": "gui-v-nofxs-sq", "config": "gr6011-aio-gui-nofxs-sq.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'voip-siproxd', 'sqm-cake-90m-luci']},
+                  "aio-gui-nofxs-doh": {"short_name": "gui-v-nofxs-doh", "config": "gr6011-aio-gui-nofxs-doh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'voip-siproxd', 'https-dns-proxy-v4v6-luci']},
+                  "aio-gui-nofxs-chr": {"short_name": "gui-v-nofxs-chr", "config": "gr6011-aio-gui-nofxs-chr.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'voip-siproxd', 'chrony-ipv4-lan-ntp']},
+                  "aio-gui-nofxs-sqdoh": {"short_name": "gui-v-nofxs-sqdoh", "config": "gr6011-aio-gui-nofxs-sqdoh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'voip-siproxd', 'sqm-cake-90m-luci', 'https-dns-proxy-v4v6-luci']},
+                  "aio-gui-fxs": {"short_name": "gui-fxs", "config": "gr6011-aio-gui-fxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'fxs', 'voip-baresip-mbedtls']},
+                  "aio-gui-fxs-sq": {"short_name": "gui-fxs-sq", "config": "gr6011-aio-gui-fxs-sq.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'fxs', 'voip-baresip-mbedtls', 'sqm-cake-90m-luci']},
+                  "aio-gui-fxs-doh": {"short_name": "gui-fxs-doh", "config": "gr6011-aio-gui-fxs-doh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'fxs', 'voip-baresip-mbedtls', 'https-dns-proxy-v4v6-luci']},
+                  "aio-gui-fxs-chr": {"short_name": "gui-fxs-chr", "config": "gr6011-aio-gui-fxs-chr.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'fxs', 'voip-baresip-mbedtls', 'chrony-ipv4-lan-ntp']},
+                  "aio-gui-fxs-sqdoh": {"short_name": "gui-fxs-sqdoh", "config": "gr6011-aio-gui-fxs-sqdoh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'fxs', 'voip-baresip-mbedtls', 'sqm-cake-90m-luci', 'https-dns-proxy-v4v6-luci']},
+                  "headless-rb-voip": {"short_name": "rb-v-nofxs", "config": "gr6011-headless-rb-voip.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'voip-siproxd']},
+                  "headless-rb-voip-sq": {"short_name": "rb-v-nofxs-sq", "config": "gr6011-headless-rb-voip-sq.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'voip-siproxd', 'sqm-cake-90m']},
+                  "headless-rb-voip-doh": {"short_name": "rb-v-nofxs-doh", "config": "gr6011-headless-rb-voip-doh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'voip-siproxd', 'https-dns-proxy-v4v6']},
+                  "headless-rb-voip-chr": {"short_name": "rb-v-nofxs-chr", "config": "gr6011-headless-rb-voip-chr.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'voip-siproxd', 'chrony-ipv4-lan-ntp']},
+                  "headless-rb-voip-sqdoh": {"short_name": "rb-v-nofxs-sqdoh", "config": "gr6011-headless-rb-voip-sqdoh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'voip-siproxd', 'sqm-cake-90m', 'https-dns-proxy-v4v6']},
+                  "headless-rb-nofxs": {"short_name": "rb-nofxs", "config": "gr6011-headless-rb-nofxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge']},
+                  "headless-rb-nofxs-sq": {"short_name": "rb-nofxs-sq", "config": "gr6011-headless-rb-nofxs-sq.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'sqm-cake-90m']},
+                  "headless-rb-nofxs-doh": {"short_name": "rb-nofxs-doh", "config": "gr6011-headless-rb-nofxs-doh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'https-dns-proxy-v4v6']},
+                  "headless-rb-nofxs-chr": {"short_name": "rb-nofxs-chr", "config": "gr6011-headless-rb-nofxs-chr.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'chrony-ipv4-lan-ntp']},
+                  "headless-rb-nofxs-sqdoh": {"short_name": "rb-nofxs-sqdoh", "config": "gr6011-headless-rb-nofxs-sqdoh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'sqm-cake-90m', 'https-dns-proxy-v4v6']},
+                  "headless-rb-fxs": {"short_name": "rb-fxs", "config": "gr6011-headless-rb-fxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'fxs', 'voip-baresip-mbedtls']},
+                  "headless-rb-fxs-sq": {"short_name": "rb-fxs-sq", "config": "gr6011-headless-rb-fxs-sq.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'fxs', 'voip-baresip-mbedtls', 'sqm-cake-90m']},
+                  "headless-rb-fxs-doh": {"short_name": "rb-fxs-doh", "config": "gr6011-headless-rb-fxs-doh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'fxs', 'voip-baresip-mbedtls', 'https-dns-proxy-v4v6']},
+                  "headless-rb-fxs-chr": {"short_name": "rb-fxs-chr", "config": "gr6011-headless-rb-fxs-chr.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'fxs', 'voip-baresip-mbedtls', 'chrony-ipv4-lan-ntp']},
+                  "headless-rb-fxs-sqdoh": {"short_name": "rb-fxs-sqdoh", "config": "gr6011-headless-rb-fxs-sqdoh.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'fw4', 'pppoe', 'dnsmasq', 'route-bridge', 'fxs', 'voip-baresip-mbedtls', 'sqm-cake-90m', 'https-dns-proxy-v4v6']},
+                  "headless-bridge-fxs": {"short_name": "b-fxs", "config": "gr6011-headless-bridge-fxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'bridge-default', 'fxs', 'voip-baresip-mbedtls']},
+                  "headless-bridge-bare": {"short_name": "b-bare", "config": "gr6011-headless-bridge-bare.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'bridge-default', 'bare-metal']},
               },
               "images": files,
           }
@@ -544,17 +823,15 @@ jobs:
           body: |
             Automated versioned build **`${{ env.RELEASE_TAG }}`** (`${{ env.RELEASE_DATE }}`, never overwrites prior releases) for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt snapshot `${{ env.OPENWRT_COMMIT }}`, **EPON only**).
 
-            All 7 editions default to minimum flash/RAM settings (`-Os` kernel, `SLUB_TINY`, `RX 256 / TX 512` rings, no `uboot-envtools`/`ubi-utils`/`ustp`/`python`/OpenSSL), full dual-stack IPv4/IPv6 client support (`odhcp6c`, `odhcpd-ipv6only`, RA/SLAAC/DHCPv6-PD/ULA), `oamd`, verified LED (`green:wan` `pon0` `netdev`) + reset button (`gpio1-5`), `pon-track`, and `gr6011-setup`. No-FXS VoIP builds ship **`siproxd`** (`MAX_CLIENTS=32`); experimental FXS builds link `baresip`/`libre` against existing `libmbedtls` (zero OpenSSL).
+            - **27 editions:** 7 base editions + 20 router-mode feature variants (`-sq`, `-doh`, `-chr`, `-sqdoh`) across all 5 router bases (`aio-gui-nofxs`, `aio-gui-fxs`, `headless-rb-voip`, `headless-rb-nofxs`, `headless-rb-fxs`). Bridge-only editions (`b-bare`, `b-fxs`) remain unchanged.
+            - **Preconfigured router add-ons:**
+              - **`sq`**: `sqm-scripts` + `kmod-sched-cake` (`luci-app-sqm` on GUI only), preconfigured **`90/90 Mbps`** (`layer_cake.qos`, `ethernet`, overhead `44`, `mpu 64`, `pppoe-wan`, flow offloading off).
+              - **`doh`**: `https-dns-proxy` (`luci-app-https-dns-proxy` on GUI only), **Cloudflare + Google** dual-stack IPv4/IPv6 DoH, **`noresolv=1` / `wan.peerdns=0`** (no ISP DNS by default), `notrack_dns=0`, preserves VoIP split-DNS.
+              - **`chr`**: plain non-NTS **`chrony`** (no LuCI on any edition), **`sysntpd` disabled**, RAM driftfile, India S1 + metrology S1 NTP consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`).
+              - **`sqdoh`**: both `sq` and `doh` combined.
+            - **All 27 editions include:** `gr6011-tidy` (C11 threshold-gated RAM/`/tmp` hygiene cron every 15 min, zero flash wear), `pon-track`, `gr6011-setup` (sets `network.wan.mtu='1480'` default to avoid `1488 B` PPPoE/VLAN PMTU blackholes), `oamd`, dual-stack IPv4/IPv6, zero OpenSSL, zero `fw3`.
 
-            > **Warning:** **GPON is untested/experimental** (EPON only is verified). **FXS (RJ11 landline port) is experimental** and can break easily. For reliable calling, use **`aio-gui-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**, which ship **`siproxd`** (SIP/UDP proxy, `MAX_CLIENTS=32`, zero ISP creds on router).
+            > **Warning:** **GPON is untested/experimental** (EPON only is verified). **FXS (RJ11) is experimental.** For reliable calling, use **`aio-gui-nofxs*` (`gui-v-nofxs*`)** or **`headless-rb-voip*` (`rb-v-nofxs*`)** (`siproxd` plain SIP/UDP, `MAX_CLIENTS=32`).
 
-            - **`aio-gui-nofxs`** (`gui-v-nofxs`): **Recommended** — Lean LuCI (`luci-app-onu`, `luci-app-firewall`) + `fw4` + **`siproxd`** SIP/RTP proxy (no FXS).
-            - **`headless-rb-voip`** (`rb-v-nofxs`): **Recommended headless** — Route/bridge (`fw4`, `ppp`, `dnsmasq`) + **`siproxd`** SIP/RTP proxy (no FXS).
-            - **`headless-rb-nofxs`** (`rb-nofxs`): Headless route/bridge (`fw4`, `ppp`, `dnsmasq`), no FXS/VoIP.
-            - **`headless-bridge-bare`** (`b-bare`): Bare-metal headless bridge-only (no `fw4`/GUI/FXS/VoIP/PPP/dnsmasq; keeps `odhcp6c` + `odhcpd-ipv6only`).
-            - **`aio-gui-fxs`** (`gui-fxs`, *experimental*): Lean LuCI + `fw4` + FXS + `baresip` (`rtkfxs.so`).
-            - **`headless-rb-fxs`** (`rb-fxs`, *experimental*): Headless route/bridge + `fw4` + FXS + `baresip` (`rtkfxs.so`).
-            - **`headless-bridge-fxs`** (`b-fxs`, *experimental*): Headless bridge-only (no `fw4`) + FXS + `baresip` (`rtkfxs.so`).
-
-            Verify checksums with `sha256sum -c sha256sums` before flashing. See `docs/RELEASES.md`.
+            Verify checksums with `sha256sum -c sha256sums` before flashing. See `README.md`, `OPENWRT-CONFIG-GUIDE.md`, and `docs/RELEASES.md`.
           files: release-assets/*

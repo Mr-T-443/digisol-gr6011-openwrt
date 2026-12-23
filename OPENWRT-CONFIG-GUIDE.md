@@ -109,7 +109,8 @@ set network.wan.password='<PPPOE_PASSWORD>'
 set network.wan.service='<PPPOE_SERVICE>'
 set network.wan.ipv6='auto'
 set network.wan.keepalive='5 5'
-set network.wan.peerdns='1'
+set network.wan.peerdns='1'   # use '0' on -doh / -sqdoh editions
+set network.wan.mtu='1480'    # avoids 1488 B PPPoE/VLAN PMTU blackholes (e.g. Tailscale TLS 1.3 timeouts)
 set network.wan.defaultroute='1'
 set network.wan.auto='1'
 
@@ -306,3 +307,18 @@ After reboot, re-run `pon-track`, verify `mount | grep overlay` still shows `/de
 | No IPv6 on LAN clients | Confirm `network.wan.ipv6='auto'`, no conflicting static `network.wan6`, `network.lan.ip6assign='60'`, and `odhcpd` is running. |
 | `nslookup <SIP_REGISTRAR_HOST>` fails | Check `ifstatus voip`, `gr6011.voip.dns_domain`, and `logread -e gr6011-voip-routes`. |
 | Softphone fails to register | Ensure `pidof siproxd` is running, `hosts_allow_reg` matches your LAN CIDR, outbound proxy points to `192.168.3.1:<SIP_PORT>` (UDP), and no competing client is holding the ISP's single binding. |
+
+---
+
+## 11. Router Add-On Editions (`-sq`, `-doh`, `-chr`, `-sqdoh`) & `gr6011-tidy`
+
+Router-mode bases (`aio-gui-*`, `headless-rb-*`) also ship preconfigured add-on images (bridge-only editions stay unchanged):
+
+- **`-sq` (`sqm-scripts` + `kmod-sched-cake`, `luci-app-sqm` on GUI only):** preconfigured at `90/90 Mbps` (`90000`/`90000` kbit/s) on `pppoe-wan` (`layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, flow offloading off). Adjust `sqm.wan.download` / `sqm.wan.upload` to ~90% of your measured line rate.
+- **`-doh` (`https-dns-proxy`, `luci-app-https-dns-proxy` on GUI only):** preconfigured with dual-stack IPv4+IPv6 **Cloudflare** (`5053`) and **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `network.wan.peerdns='0'` (no ISP DNS by default), and `notrack_dns='0'`. Per-domain `server=/<VOIP_DNS_DOMAIN>/...` entries added by `95-gr6011-voip-routes` remain intact.
+- **`-chr` (`chrony`, plain non-NTS, NO LuCI on any edition):** disables built-in `sysntpd`, keeps the driftfile in RAM (`/var/run/chrony/chrony.drift`), omits `local stratum` (no hardware RTC on DG-GR6011), uses India Stratum 1/2 + metrology Stratum 1 sources (no leap-smearing providers), and serves **IPv4-only LAN NTP** on UDP/123 (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`). Verify with `chronyc tracking` and `chronyc sources`.
+- **`-sqdoh`:** combines both `-sq` and `-doh`.
+- **`gr6011-tidy` (all 27 editions):** runs via cron every 15 min (`gr6011-tidy -q`) with RAM-only cooldown; check status anytime with `gr6011-tidy -s`.
+
+### Note on Upstream PPPoE/VLAN Path MTU (`1488 B` Blackhole)
+Some PPPoE + 802.1Q VLAN FTTH paths silently drop IP packets larger than **`1488` bytes** even when `pppoe-wan` advertises MTU `1492`. Large TLS 1.3 / post-quantum handshakes (such as Tailscale control-plane connections) can hang unless `network.wan.mtu='1480'` is set (now the default in `gr6011-setup`, paired with `net.ipv4.tcp_mtu_probing=1` in `/etc/sysctl.d/99-gr6011.conf`).

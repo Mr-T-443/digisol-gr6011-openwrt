@@ -269,7 +269,8 @@ set network.wan.username='${pppoe_user}'
 set network.wan.password='${pppoe_pass}'
 set network.wan.ipv6='auto'
 set network.wan.keepalive='5 5'
-set network.wan.peerdns='1'
+set network.wan.peerdns='$([ -x /usr/sbin/https-dns-proxy ] && echo 0 || echo 1)'
+set network.wan.mtu='1480'
 set network.wan.defaultroute='1'
 set network.wan.auto='1'
 set network.lan.ip6assign='60'
@@ -290,6 +291,7 @@ EOF
 			set dhcp.wan.ignore='1'
 		EOF_DHCP6
 		[ -x /usr/sbin/dnsmasq ] && uci -q set dhcp.@dnsmasq[0].filter_aaaa='0' || true
+		[ -x /usr/sbin/dnsmasq ] && [ -x /usr/sbin/https-dns-proxy ] && uci -q set dhcp.@dnsmasq[0].noresolv='1' || true
 		uci -q commit dhcp
 	fi
 	[ -n "$pppoe_service" ] && uci -q set "network.wan.service=${pppoe_service}" || true

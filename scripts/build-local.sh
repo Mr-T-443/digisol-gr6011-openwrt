@@ -7,7 +7,7 @@ set -euo pipefail
 # Usage:
 #   ./scripts/build-local.sh [gr6011-squashfs.config|gr6011-full-fxs.config|gr6011-pon-only.config|gr6011-initramfs.config] [workdir]
 
-CONFIG_FILE="${1:-gr6011-squashfs.config}"
+CONFIG_FILE="${1:-gr6011-aio-gui-nofxs-sqdoh.config}"
 WORKDIR="${2:-$PWD/build-openwrt}"
 OPENWRT_COMMIT="${OPENWRT_COMMIT:-b4e9ce1383970bbc50b59e082eefb453ff5f34e3}"
 LUCI_ONU_REPO="https://github.com/Mr-T-443/luci-app-onu.git"
@@ -77,6 +77,7 @@ cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/l
 
 # Stage lightweight pon-track CLI (zero external libs).
 sync_dir "${REPO_ROOT}/openwrt-port/package/utils/pon-track" "${OW}/package/utils/pon-track"
+sync_dir "${REPO_ROOT}/openwrt-port/package/utils/gr6011-tidy" "${OW}/package/utils/gr6011-tidy"
 
 # Stamp edition marker for 99-gr6011 and gr6011-setup.
 EDITION="${CONFIG_FILE#gr6011-}"
@@ -111,13 +112,15 @@ if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ] && [ "${CONFIG_FILE}" != "g
 fi
 
 # For pon-only builds, cleanly disable kernel FXS drivers in config-6.18 after applying phase1.patch.
-if [ "${CONFIG_FILE}" = "gr6011-pon-only.config" ] || [ "${CONFIG_FILE}" = "gr6011-aio-gui-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-bridge-bare.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-nofxs.config" ] || [ "${CONFIG_FILE}" = "gr6011-headless-rb-voip.config" ]; then
+case "${CONFIG_FILE}" in
+  *pon-only*|*nofxs*|*bridge-bare*|*rb-voip*)
   sed -i \
     -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
     -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
     -e 's/^CONFIG_REALTEK_RTL9603D_RTKFXS=y$/# CONFIG_REALTEK_RTL9603D_RTKFXS is not set/' \
     "${OW}/target/linux/realtek/rtl960x/config-6.18"
-fi
+  ;;
+esac
 
 if [ ! -f "${OW}/feeds/packages/utils/i2c-tools/Makefile" ]; then
   (cd "${OW}" && ./scripts/feeds update packages)
@@ -125,6 +128,9 @@ else
   (cd "${OW}" && ./scripts/feeds update -i)
 fi
 (cd "${OW}" && ./scripts/feeds install -p packages iperf3 i2c-tools)
+grep -q '^CONFIG_PACKAGE_sqm-scripts=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p packages sqm-scripts) || true
+grep -q '^CONFIG_PACKAGE_https-dns-proxy=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p packages https-dns-proxy) || true
+grep -q '^CONFIG_PACKAGE_chrony=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p packages chrony) || true
 python3 "${REPO_ROOT}/openwrt-port/package/utils/i2c-tools-min/strip-python.py" \
   "${OW}/feeds/packages/utils/i2c-tools/Makefile"
 
@@ -134,6 +140,8 @@ if grep -q '^CONFIG_PACKAGE_luci' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FIL
     (cd "${OW}" && ./scripts/feeds update luci)
   fi
   (cd "${OW}" && ./scripts/feeds install -p luci luci-light)
+  grep -q '^CONFIG_PACKAGE_luci-app-sqm=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p luci luci-app-sqm) || true
+  grep -q '^CONFIG_PACKAGE_luci-app-https-dns-proxy=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p luci luci-app-https-dns-proxy) || true
 fi
 
 if grep -q '^CONFIG_PACKAGE_baresip=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then

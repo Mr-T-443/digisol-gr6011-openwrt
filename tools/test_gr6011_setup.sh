@@ -82,4 +82,23 @@ fi
 if grep -q '^CONFIG_PACKAGE_baresip=y' "$root/openwrt-port/config/gr6011-headless-rb-voip.config"; then
 	echo "FAIL: headless-rb-voip should use siproxd, not baresip" >&2; exit 1
 fi
+# Verify Phase 6.2 additions: gr6011-tidy, PMTU 1480, SQM 90/90, DoH IPv4+IPv6 no-ISP-DNS, Chrony non-NTS IPv4-only LAN
+grep -q "network.wan.mtu='1480'" "$setup"
+grep -q "https-dns-proxy" "$setup"
+grep -q "gr6011-tidy" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "layer_cake.qos" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "download='90000'" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "upload='90000'" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "noresolv='1'" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "notrack_dns='0'" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "bindaddress 0.0.0.0" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "deny ::/0" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "sysntpd disable" "$root/openwrt-port/target/linux/realtek/base-files/etc/uci-defaults/99-gr6011"
+grep -q "CONFIG_PACKAGE_gr6011-tidy=y" "$root/openwrt-port/config/gr6011-aio-gui-nofxs.config"
+grep -q "CONFIG_PACKAGE_luci-app-sqm=y" "$root/openwrt-port/config/gr6011-aio-gui-nofxs-sq.config"
+grep -q "CONFIG_PACKAGE_luci-app-https-dns-proxy=y" "$root/openwrt-port/config/gr6011-aio-gui-nofxs-doh.config"
+if grep -q "^CONFIG_PACKAGE_luci-app-sqm=y" "$root/openwrt-port/config/gr6011-headless-rb-voip-sq.config"; then echo "FAIL: headless sq"; exit 1; fi
+if grep -q "^CONFIG_PACKAGE_luci-app-https-dns-proxy=y" "$root/openwrt-port/config/gr6011-headless-rb-voip-doh.config"; then echo "FAIL: headless doh"; exit 1; fi
+if grep -q "^CONFIG_PACKAGE_luci-app-chrony=y" "$root/openwrt-port/config/gr6011-aio-gui-nofxs-chr.config"; then echo "FAIL: chr luci"; exit 1; fi
+if grep -q "^CONFIG_PACKAGE_chrony-nts=y" "$root/openwrt-port/config/gr6011-aio-gui-nofxs-chr.config"; then echo "FAIL: chr nts"; exit 1; fi
 echo "gr6011-setup tests passed"
