@@ -64,6 +64,7 @@ enum rtkfxs_cli_mode {
 	CLI_MODE_WATCH,
 	CLI_MODE_RING_TEST,
 	CLI_MODE_TONE,
+	CLI_MODE_RX_PROBE,
 };
 
 struct rtkfxs_tone_spec {
@@ -106,6 +107,7 @@ struct rtkfxs_io_ops {
 	int (*open_dev)(void *ctx, const char *path, int flags);
 	int (*close_dev)(void *ctx, int fd);
 	int (*ioctl_dev)(void *ctx, int fd, unsigned long req, void *arg);
+	ssize_t (*read_dev)(void *ctx, int fd, void *buf, size_t len);
 	ssize_t (*write_dev)(void *ctx, int fd, const void *buf, size_t len);
 	int (*poll_dev)(void *ctx, struct pollfd *pfd, int timeout_ms);
 	uint32_t (*now_ms)(void *ctx);
@@ -164,6 +166,12 @@ static int posix_ioctl_dev(void *ctx, int fd, unsigned long req, void *arg)
 	return ioctl(fd, req, arg);
 }
 
+static ssize_t posix_read_dev(void *ctx, int fd, void *buf, size_t len)
+{
+	(void)ctx;
+	return read(fd, buf, len);
+}
+
 static ssize_t posix_write_dev(void *ctx, int fd, const void *buf, size_t len)
 {
 	(void)ctx;
@@ -198,6 +206,7 @@ static const struct rtkfxs_io_ops g_posix_ops = {
 	.open_dev = posix_open_dev,
 	.close_dev = posix_close_dev,
 	.ioctl_dev = posix_ioctl_dev,
+	.read_dev = posix_read_dev,
 	.write_dev = posix_write_dev,
 	.poll_dev = posix_poll_dev,
 	.now_ms = posix_now_ms,
@@ -376,6 +385,8 @@ static int fxs_cmd_loopback(struct rtkfxs_ctx *c)
 				(unsigned long)RTKFXS_IOC_SELF_TEST, &off);
 
 	pass = (req.energy_share_pm >= RTKFXS_LOOPBACK_PASS_PM) ? 1 : 0;
+	if (!pass && req.energy_share_pm == 0U)
+		(void)fprintf(c->err, "rtkfxs_selftest: 0 energy — ensure bbd_cal standby & dxs_loop ran\n");
 	(void)fprintf(c->out,
 		      "loopback=%s tone_hz=%u peak_amp=%u energy_share_pm=%u threshold_pm=%u\n",
 		      pass ? "PASS" : "FAIL",
@@ -451,6 +462,49 @@ static bool fxs_tone_req_valid(const struct rtkfxs_ctx *c)
 {
 	return c->tone && c->tone_ms >= RTKFXS_TONE_MIN_MS &&
 	       c->tone_ms <= RTKFXS_TONE_MAX_MS;
+}
+
+static void fxs_rx_scan(const int16_t frame[RTKFXS_FRAME_SAMPLES],
+			bool save_head, uint16_t head[8], uint32_t *peak)
+{
+	unsigned int i;
+
+	for (i = 0U; i < RTKFXS_FRAME_SAMPLES; i++) {
+		int32_t v = frame[i];
+		uint32_t a = (uint32_t)(v < 0 ? -v : v);
+
+		if (a > *peak)
+			*peak = a;
+		if (save_head && i < 8U)
+			head[i] = (uint16_t)frame[i];
+	}
+}
+
+static int fxs_cmd_rx_probe(struct rtkfxs_ctx *c)
+{
+	static int16_t frame[RTKFXS_FRAME_SAMPLES];
+	uint16_t head[8] = { 0 };
+	uint32_t peak = 0U, frames = 0U;
+
+	while (frames < 8U && !c->ops->should_stop(c->ops->ctx)) {
+		ssize_t n = c->ops->read_dev(c->ops->ctx, c->fd, frame,
+					     RTKFXS_FRAME_BYTES);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n != (ssize_t)RTKFXS_FRAME_BYTES) {
+			if (n < 0)
+				fxs_report_errno(c->err, "read", c->dev_path, errno);
+			break;
+		}
+		fxs_rx_scan(frame, frames == 0U, head, &peak);
+		frames++;
+	}
+	(void)fprintf(c->out,
+		      "rx_frames=%u raw_peak=%u head=%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x\n",
+		      (unsigned int)frames, (unsigned int)peak,
+		      head[0], head[1], head[2], head[3],
+		      head[4], head[5], head[6], head[7]);
+	return frames ? 0 : 1;
 }
 
 static int fxs_cmd_tone(struct rtkfxs_ctx *c)
@@ -666,7 +720,7 @@ static void fxs_usage(FILE *fp)
 {
 	(void)fprintf(fp,
 		      "usage: rtkfxs_selftest [-d /dev/rtkfxs0] "
-		      "<--status|--loopback|--watch|--ring-test|"
+		      "<--status|--loopback|--rx-probe|--watch|--ring-test|"
 		      "--tone <dial|busy|ringback|congestion|1khz> [--ms <100..5000>]>\n");
 }
 #endif
@@ -715,6 +769,8 @@ static int fxs_parse_mode_arg(int argc, char **argv, int *idx,
 		return fxs_set_mode(&opts->mode, CLI_MODE_STATUS);
 	if (strcmp(arg, "--loopback") == 0)
 		return fxs_set_mode(&opts->mode, CLI_MODE_LOOPBACK);
+	if (strcmp(arg, "--rx-probe") == 0)
+		return fxs_set_mode(&opts->mode, CLI_MODE_RX_PROBE);
 	if (strcmp(arg, "--watch") == 0)
 		return fxs_set_mode(&opts->mode, CLI_MODE_WATCH);
 	if (strcmp(arg, "--ring-test") == 0)
@@ -780,6 +836,8 @@ static int fxs_dispatch(struct rtkfxs_ctx *c, enum rtkfxs_cli_mode mode)
 		return fxs_cmd_ring_test(c);
 	case CLI_MODE_TONE:
 		return fxs_cmd_tone(c);
+	case CLI_MODE_RX_PROBE:
+		return fxs_cmd_rx_probe(c);
 	default:
 		return 2;
 	}

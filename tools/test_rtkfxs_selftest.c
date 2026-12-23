@@ -67,6 +67,18 @@ static int m_close(void *ctx, int fd)
 	return 0;
 }
 
+static ssize_t m_read(void *ctx, int fd, void *buf, size_t len)
+{
+	int16_t *s = buf;
+	size_t i;
+
+	(void)ctx;
+	assert(fd == 7 && len == RTKFXS_FRAME_BYTES);
+	for (i = 0U; i < RTKFXS_FRAME_SAMPLES; i++)
+		s[i] = (i == 0U) ? 255 : 0;
+	return (ssize_t)len;
+}
+
 static ssize_t m_write(void *ctx, int fd, const void *buf, size_t len)
 {
 	struct mock_fxs *m = ctx;
@@ -172,6 +184,7 @@ static void init_ctx(struct rtkfxs_ctx *c, struct rtkfxs_io_ops *ops,
 	ops->open_dev = m_open;
 	ops->close_dev = m_close;
 	ops->ioctl_dev = m_ioctl;
+	ops->read_dev = m_read;
 	ops->write_dev = m_write;
 	ops->poll_dev = m_poll;
 	ops->now_ms = m_now_ms;
@@ -389,6 +402,40 @@ static void test_cli_parse(void)
 	assert(rc == -1);
 }
 
+static void test_rx_probe(void)
+{
+	static struct rtkfxs_io_ops ops;
+	static struct mock_fxs m;
+	static struct rtkfxs_ctx c;
+	static struct rtkfxs_cli_opts opts;
+	static char outb[128];
+	FILE *outf;
+
+	{
+		static char a0[] = "rtkfxs_selftest";
+		static char a_rx[] = "--rx-probe";
+		static char *argv[] = { a0, a_rx };
+		int prc = fxs_parse_args(2, argv, &opts);
+
+		assert(prc == 0);
+		assert(opts.mode == CLI_MODE_RX_PROBE);
+	}
+
+	memset(&m, 0, sizeof(m));
+	memset(outb, 0, sizeof(outb));
+	outf = fmemopen(outb, sizeof(outb), "w");
+	assert(outf != NULL);
+	init_ctx(&c, &ops, &m, outf, stderr);
+	c.fd = 7;
+	{
+		int drc = fxs_dispatch(&c, CLI_MODE_RX_PROBE);
+
+		assert(drc == 0);
+	}
+	(void)fclose(outf);
+	assert(strstr(outb, "rx_frames=8 raw_peak=255 head=00ff,0000") != NULL);
+}
+
 int main(void)
 {
 	FILE *sink = fopen("/dev/null", "w");
@@ -401,6 +448,7 @@ int main(void)
 	test_ring_safety(sink);
 	test_tone_parity_and_limits(sink);
 	(void)fclose(sink);
+	test_rx_probe();
 	printf("PASS: test_rtkfxs_selftest (parse, errors, status, loopback, watch, ring, tone parity)\n");
 	return 0;
 }
