@@ -43,7 +43,7 @@ Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC c
 
 Seven lean, dual-stack **IPv4/IPv6** (`odhcp6c` + `odhcpd-ipv6only`, `-Os`, `SLUB_TINY`, zero OpenSSL) SquashFS editions ship via [`weekly-release.yml`](.github/workflows/weekly-release.yml) every **Monday at 03:00 UTC** to [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases). Every edition includes `oamd`, verified `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`), C11 **`pon-track`**, and interactive **`gr6011-setup`** (EPON-only):
 
-- **`aio-gui-fxs`** / **`aio-gui-nofxs`** — Lean LuCI + dual-mode [`luci-app-onu`](https://github.com/Mr-T-443/luci-app-onu) + `baresip` (MbedTLS), with or without onboard FXS (`/dev/rtkfxs0`).
+- **`aio-gui-fxs`** / **`aio-gui-nofxs`** — Lean LuCI + dual-mode [`luci-app-onu`](https://github.com/Mr-T-443/luci-app-onu) + `firewall4` (`luci-app-firewall`, `input=REJECT`) + `baresip` (MbedTLS), with or without onboard FXS (`/dev/rtkfxs0`).
 - **`headless-bridge-fxs`** / **`headless-bridge-bare`** — Headless L2 bridge default (no GUI/`ppp`/`dnsmasq`; keeps `odhcp6c` + `odhcpd-ipv6only`), with FXS+VoIP or bare-metal.
 - **`headless-rb-fxs`** / **`headless-rb-nofxs`** / **`headless-rb-voip`** — Headless route/bridge with `firewall4` (`input=REJECT`), `ppp`, and `dnsmasq`: FXS+VoIP, no FXS/VoIP, or SIP-only VoIP.
 
@@ -127,7 +127,7 @@ For VLAN PPPoE (direct `pon0.202` or transparent VLAN bridge to a downstream rou
 - **Laser stays OFF / `tx_bias = 0`:** Intentional safety default. Confirm `gr6011.pon.laser='1'` is set and `gpio0-2` is driven LOW (requires `realtek,rtl9603d-pinctrl` with `IO_GPIO_EN=0x3c`, included from `v24` onward).
 - **`devmem: not found` on squashfs:** `CONFIG_KERNEL_DEVMEM` and `CONFIG_BUSYBOX_CONFIG_DEVMEM` are intentionally omitted from `gr6011-squashfs.config`. Use debugfs (`/sys/kernel/debug/rtl9603d-pon/`, `/sys/kernel/debug/rtl9603d-pcm/`) or RAM-boot `gr6011-initramfs.config`.
 - **Proprietary FXS firmware:** `fw_dxs-2.1.3.bin` and `IBB12_R600.BIN` are proprietary and **must never be committed**. Users extract them locally from their own stock `mtd5`/`mtd6` backup to `/lib/firmware/dxs/`. For live FXS `1 kHz` loopback, use `dxs_loop=0` + `lf_state=active` before `rtkfxs_selftest --loopback`.
-- **Firewall note:** `headless-rb-*` ships `firewall4` (`input=REJECT` default); `aio-gui-*` and `headless-bridge-*` omit `firewall4`/`nftables-json` for bridge/ONT RAM savings — use `headless-rb-*` or install `firewall4` before exposing a direct PPPoE public IP.
+- **Firewall policy:** Every router/standalone edition (`aio-gui-*` with `luci-app-firewall`, `headless-rb-*`, and `gr6011-squashfs.config`) ships `firewall4` (`nftables`, `input=REJECT` default, legacy `fw3` disabled). Only the two bridge-only editions (`headless-bridge-fxs`, `headless-bridge-bare`) omit `firewall4` — use a router edition if terminating PPPoE directly on the GR6011.
 - **GPON limitation:** Full `O1 -> O5` OMCI activation is not yet implemented; EPON is the production-verified mode. Contributors with a GPON line can follow [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md) (includes a copy-paste LLM prompt).
 
 ---

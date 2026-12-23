@@ -33,10 +33,9 @@ uci set network.wan.password='<BSNL_PASSWORD>'
 uci commit network && /etc/init.d/network reload
 ```
 
-*(Note: `br-lan` / `lan1` at `192.168.3.1/24` is untouched. Because `firewall4` is
-omitted in the minimal `gr6011-squashfs.config`, do **not** leave a public IP exposed
-without firewall rules if using GR6011 as your primary router; install `firewall4` or
-use Option B below when routing through a downstream router.)*
+*(Note: `br-lan` / `lan1` at `192.168.3.1/24` is untouched. All router/standalone editions
+— `aio-gui-*`, `headless-rb-*`, and `gr6011-squashfs.config` — include `firewall4`
+with `input='REJECT'` default; only `headless-bridge-*` omits `firewall4`.)*
 
 ### Verify PPPoE Bring-Up
 

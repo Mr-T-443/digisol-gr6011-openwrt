@@ -55,8 +55,8 @@ python3 tools/gr6011_stock_collect.py dump 192.168.3.1 --user admin --password "
 
 ### Step 3 — Choose an Edition & Verify Checksums
 Download your edition (`.bin` + `sha256sums`) from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases), plus `gr6011-initramfs-kernel.bin` (built via `build-openwrt.yml` or `./scripts/build-local.sh gr6011-initramfs.config`) for the RAM-boot safety check:
-- **`aio-gui-fxs` / `aio-gui-nofxs`:** Lean LuCI (`luci-app-onu`) + `baresip` (MbedTLS), with/without onboard FXS *(no `fw4` — use behind a router or in bridge mode)*.
-- **`headless-bridge-fxs` / `headless-bridge-bare`:** Headless L2 bridge default *(no GUI/`ppp`/`dnsmasq`; keeps `odhcp6c` + `odhcpd-ipv6only`)*.
+- **`aio-gui-fxs` / `aio-gui-nofxs`:** Lean LuCI (`luci-app-onu`, `luci-app-firewall`) + `firewall4` (`input=REJECT`) + `baresip` (MbedTLS), with/without onboard FXS *(updated post-`weekly-2026-12-23` to include `fw4`)*.
+- **`headless-bridge-fxs` / `headless-bridge-bare`:** Headless L2 bridge default *(no `fw4`/GUI/`ppp`/`dnsmasq`; keeps `odhcp6c` + `odhcpd-ipv6only` — do not terminate a direct PPPoE public IP on these)*.
 - **`headless-rb-fxs` / `headless-rb-nofxs` / `headless-rb-voip`:** Headless route/bridge with `firewall4` (`input=REJECT`), `ppp`, and `dnsmasq` *(use these when terminating PPPoE directly on the GR6011)*.
 
 ```sh

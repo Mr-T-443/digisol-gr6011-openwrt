@@ -254,7 +254,32 @@ jobs:
           cp "openwrt-port/config/${{ matrix.config_file }}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(oamd|pon-track|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|luci-app-onu|uhttpd|dnsmasq|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(oamd|pon-track|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|luci-app-onu|luci-app-firewall|uhttpd|dnsmasq|firewall|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
+          # Enforce firewall4 on every non-bridge (router/standalone) edition; forbid legacy firewall3.
+          if grep -q '^CONFIG_PACKAGE_firewall=y' openwrt/.config; then
+            echo "ERROR: legacy firewall (fw3) unexpectedly enabled!" >&2
+            exit 1
+          fi
+          case "${{ matrix.edition }}" in
+            headless-bridge-*)
+              if grep -q '^CONFIG_PACKAGE_firewall4=y' openwrt/.config; then
+                echo "ERROR: bridge-only edition ${{ matrix.edition }} must omit firewall4!" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              grep -q '^CONFIG_PACKAGE_firewall4=y' openwrt/.config || {
+                echo "ERROR: router edition ${{ matrix.edition }} is missing CONFIG_PACKAGE_firewall4=y!" >&2
+                exit 1
+              }
+              if [ "${{ matrix.has_gui }}" = "true" ]; then
+                grep -q '^CONFIG_PACKAGE_luci-app-firewall=y' openwrt/.config || {
+                  echo "ERROR: GUI router edition ${{ matrix.edition }} is missing CONFIG_PACKAGE_luci-app-firewall=y!" >&2
+                  exit 1
+                }
+              fi
+              ;;
+          esac
 
       - name: Download sources
         run: make -C openwrt download -j"$(nproc)"
@@ -349,11 +374,11 @@ jobs:
               "profiles": {
                   "aio-gui-fxs": {
                       "config": "gr6011-aio-gui-fxs.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "fxs", "voip-baresip-mbedtls"],
+                      "features": ["epon", "ipv4-ipv6", "fw4", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "luci-app-firewall", "fxs", "voip-baresip-mbedtls"],
                   },
                   "aio-gui-nofxs": {
                       "config": "gr6011-aio-gui-nofxs.config",
-                      "features": ["epon", "ipv4-ipv6", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "voip-baresip-mbedtls-nofxs"],
+                      "features": ["epon", "ipv4-ipv6", "fw4", "oamd", "pon-track", "gr6011-setup", "led-reset", "luci-app-onu", "luci-app-firewall", "voip-baresip-mbedtls-nofxs"],
                   },
                   "headless-bridge-fxs": {
                       "config": "gr6011-headless-bridge-fxs.config",
@@ -395,10 +420,10 @@ jobs:
 
             All 7 editions default to minimum flash/RAM settings (`-Os` kernel, `SLUB_TINY`, `RX 256 / TX 512` rings, no `uboot-envtools`/`ubi-utils`/`ustp`/`python`/OpenSSL), full dual-stack IPv4/IPv6 client support (`odhcp6c`, `odhcpd-ipv6only`, RA/SLAAC/DHCPv6-PD/ULA), `oamd`, verified LED (`green:wan` `pon0` `netdev`) + reset button (`gpio1-5`), `pon-track`, and `gr6011-setup`. VoIP builds link `libre` against existing `libmbedtls` (zero OpenSSL).
 
-            - **`aio-gui-fxs`**: Lean LuCI (`luci-app-onu`) + FXS + VoIP (`rtkfxs.so`).
-            - **`aio-gui-nofxs`**: Lean LuCI (`luci-app-onu`) + VoIP SIP option, no FXS.
-            - **`headless-bridge-fxs`**: Headless bridge-only default + FXS + VoIP (`rtkfxs.so`).
-            - **`headless-bridge-bare`**: Bare-metal headless bridge-only default (no GUI/FXS/VoIP/PPP/dnsmasq; keeps `odhcp6c` + `odhcpd-ipv6only`).
+            - **`aio-gui-fxs`**: Lean LuCI (`luci-app-onu`, `luci-app-firewall`) + `fw4` + FXS + VoIP (`rtkfxs.so`).
+            - **`aio-gui-nofxs`**: Lean LuCI (`luci-app-onu`, `luci-app-firewall`) + `fw4` + VoIP SIP option, no FXS.
+            - **`headless-bridge-fxs`**: Headless bridge-only default (no `fw4`) + FXS + VoIP (`rtkfxs.so`).
+            - **`headless-bridge-bare`**: Bare-metal headless bridge-only default (no `fw4`/GUI/FXS/VoIP/PPP/dnsmasq; keeps `odhcp6c` + `odhcpd-ipv6only`).
             - **`headless-rb-fxs`**: Headless route/bridge (`fw4`, `ppp`, `dnsmasq`) + FXS + VoIP (`rtkfxs.so`).
             - **`headless-rb-nofxs`**: Headless route/bridge (`fw4`, `ppp`, `dnsmasq`), no FXS/VoIP.
             - **`headless-rb-voip`**: Headless route/bridge (`fw4`, `ppp`, `dnsmasq`) + VoIP SIP only, no FXS.

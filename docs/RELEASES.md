@@ -16,15 +16,15 @@ Every edition includes:
 
 | Edition | Config File | GUI (`luci-app-onu`) | FXS (`/dev/rtkfxs0`) | VoIP (`baresip`) | Route Stack (`fw4`/`ppp`/`dnsmasq`) | Default Mode |
 |---|---|---|---|---|---|---|
-| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Lean LuCI | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | `ppp`/`dnsmasq`/`iperf3` *(no `fw4`)* | Standalone (`192.168.3.1`) |
-| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Lean LuCI | No | Yes (SIP only) | `ppp`/`dnsmasq`/`iperf3` *(no `fw4`)* | Standalone (`192.168.3.1`) |
+| **`aio-gui-fxs`** | `gr6011-aio-gui-fxs.config` | Lean LuCI + `luci-app-firewall` | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Standalone (`192.168.3.1`) |
+| **`aio-gui-nofxs`** | `gr6011-aio-gui-nofxs.config` | Lean LuCI + `luci-app-firewall` | No | Yes (SIP only) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Standalone (`192.168.3.1`) |
 | **`headless-bridge-fxs`** | `gr6011-headless-bridge-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge default |
 | **`headless-bridge-bare`** | `gr6011-headless-bridge-bare.config` | No | No | No | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge bare-metal |
 | **`headless-rb-fxs`** | `gr6011-headless-rb-fxs.config` | No | Yes + `rtkfxs-selftest` | Yes + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
 | **`headless-rb-nofxs`** | `gr6011-headless-rb-nofxs.config` | No | No | No | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
 | **`headless-rb-voip`** | `gr6011-headless-rb-voip.config` | No | No | Yes (SIP only) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Route/Bridge |
 
-*Note on firewalls:* `aio-gui-*` and `headless-bridge-*` omit `firewall4`/`nftables` to maximize RAM/flash for bridge/ONT use; use `headless-rb-*` (or install `firewall4`) before terminating a direct PPPoE public IP on the GR6011.
+*Firewall policy:* All 5 router/standalone editions (`aio-gui-*` with `luci-app-firewall` and `headless-rb-*`) plus legacy router configs include `firewall4` (`nftables`, `input=REJECT` default, zero legacy `fw3`). Only the 2 bridge-only editions (`headless-bridge-fxs`, `headless-bridge-bare`) omit `firewall4`.
 
 ### Common CLI Tools in All 7 Editions
 - **`pon-track`** (`pon-track`, `pon-track -w [SEC]`, `pon-track -c`): standalone C11 utility (`chronyc tracking`-style aligned EPON optical/OAM/FEC/IRQ/RAM status; zero external libs, zero `libm`, zero forks).
@@ -48,7 +48,7 @@ Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-g
 | **`headless-rb-nofxs`** | `5,402,895 B` (`5.15 MiB`) | `79` | `5,349,647 B` | `20b1022081b4f507d7201f088d2c69f3b29d0a4bb6e4093c6c2a255c1a1dd149` |
 | **`headless-rb-voip`** | `6,258,959 B` (`5.97 MiB`) | `84` | `6,205,711 B` | `2dcb0f3b9f9691b7fc9809fa1e6b4fed3c32f7a23bd3dc3bf187d5192d2ff4a1` |
 
-- **Manifest audit (7/7):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, or `python3`. `libmbedtls21` (`3.6.8-r2`) on all 7; `odhcp6c` + `odhcpd-ipv6only` on all 7; `firewall4` + `nftables-json` + `kmod-nf-nat` only on `headless-rb-*`; `rtkfxs-selftest` + `baresip-mod-rtkfxs` only on `*-fxs`; `libre2` + `baresip` on the 5 VoIP editions; `luci-app-onu` only on `aio-gui-*`.
+- **Manifest audit (7/7):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, or `python3`. `libmbedtls21` (`3.6.8-r2`) on all 7; `odhcp6c` + `odhcpd-ipv6only` on all 7; `firewall4` + `nftables-json` + `kmod-nf-nat` on all 5 router editions (`aio-gui-*`, `headless-rb-*`) as of post-`weekly-2026-12-23` fix (omitted only on `headless-bridge-*`); `rtkfxs-selftest` + `baresip-mod-rtkfxs` only on `*-fxs`; `libre2` + `baresip` on the 5 VoIP editions; `luci-app-onu` only on `aio-gui-*`.
 - **Live silicon (`headless-rb-fxs` @ `7de4179`, JFFS2 `/overlay`):**
   - `MemTotal 53,776 kB`, `MemFree 28,912 kB` (`29,268 kB` with `oamd`), **`MemAvailable 32,008–32,556 kB`**, `/overlay` `8.5M` (`472.0K` used, **`8.1M` free**), `lsmod=37`.
   - `table inet fw4` active (`input=REJECT`), jailed `odhcpd` + `dnsmasq` (`filter_aaaa='0'`), `br-lan` ULA `/60` with `odhcpd.pio.br-lan` SLAAC `/64` prefix active.

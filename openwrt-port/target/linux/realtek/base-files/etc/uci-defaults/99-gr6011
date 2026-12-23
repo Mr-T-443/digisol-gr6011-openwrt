@@ -23,6 +23,18 @@ uci -q batch <<-EOF_NET
 	commit network
 EOF_NET
 
+# Ensure firewall4 defaults stay fail-closed whenever fw4 is installed
+# (preserves OpenWrt's built-in DHCPv6 / ICMPv6 / MLD WAN rules).
+if { [ -x /sbin/fw4 ] || [ -x /usr/sbin/fw4 ]; } && [ -f /etc/config/firewall ]; then
+	uci -q batch <<-EOF_FW
+		set firewall.@defaults[0].syn_flood='1'
+		set firewall.@defaults[0].input='REJECT'
+		set firewall.@defaults[0].output='ACCEPT'
+		set firewall.@defaults[0].forward='REJECT'
+		commit firewall
+	EOF_FW
+fi
+
 # Ensure LAN IPv4 DHCP (when dnsmasq is installed) and IPv6 RA/SLAAC/DHCPv6-PD
 # (when odhcpd is installed) work out of the box for both public PD and ULA clients.
 if [ -x /usr/sbin/dnsmasq ] || [ -x /usr/sbin/odhcpd ]; then
