@@ -479,31 +479,51 @@ static void test_v36_coeff_tlv(const uint8_t *bbd,
 	assert(hw_cur == 184U && pkts >= 14U);
 }
 
+static void test_v36_fixed_1003_1005(const uint8_t *p, uint32_t len,
+				     uint16_t tag, const uint8_t cur24[24])
+{
+	uint8_t f24[24];
+
+	if (tag == 0x1003U) {
+		assert(dxs_bbd_build_1003(p, len, f24) == DXS_OK);
+		assert(f24[2] == 0x05U && f24[3] == 0x14U);
+		assert(f24[20] == 0x00U && f24[21] == 0x00U);
+		return;
+	}
+	assert(dxs_bbd_merge_1005(p, len, 4U, cur24, f24) == DXS_OK);
+	assert(f24[2] == 0x04U && f24[3] == 0x14U);
+	assert((f24[4] & 0xf0U) == 0xf0U && (f24[5] & 0x0fU) == 0x0fU);
+	assert(f24[18] == 0xffU && f24[19] == 0xffU);
+}
+
 static void test_v36_fixed_tlv(const uint8_t *bbd,
 			       const struct dxs_bbd_tlv *tlv)
 {
-	uint8_t f24[24];
+	static const uint8_t cur24[24] = {
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+	};
+	static const uint8_t cur12[12] = {
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+	};
 	uint8_t f12[12];
 	const uint8_t *p = bbd + tlv->val_offset;
 
-	switch (tlv->tag) {
-	case 0x1003U:
-		assert(dxs_bbd_build_1003(p, tlv->len, f24) == DXS_OK);
-		assert(f24[2] == 0x05U && f24[3] == 0x14U);
-		break;
-	case 0x1005U:
-		assert(dxs_bbd_build_1005(p, tlv->len, f24) == DXS_OK);
-		assert(f24[2] == 0x03U && f24[3] == 0x14U);
-		break;
-	case 0x1009U:
-		assert(dxs_bbd_build_1009(p, tlv->len, f12) == DXS_OK);
-		assert(f12[2] == 0x0cU && f12[3] == 0x08U);
-		break;
-	default:
-		assert(dxs_bbd_build_1008(p, tlv->len, f12) == DXS_OK);
-		assert(f12[2] == 0x06U && f12[3] == 0x08U);
-		break;
+	if (tlv->tag == 0x1003U || tlv->tag == 0x1005U) {
+		test_v36_fixed_1003_1005(p, tlv->len, tlv->tag, cur24);
+		return;
 	}
+	if (tlv->tag == 0x1009U) {
+		assert(dxs_bbd_merge_1009(p, tlv->len, cur12, f12) == DXS_OK);
+		assert(f12[2] == 0x0cU && f12[3] == 0x08U);
+		assert((f12[5] & 0x08U) == 0x08U);
+		return;
+	}
+	assert(dxs_bbd_build_1008(p, tlv->len, f12) == DXS_OK);
+	assert(f12[2] == 0x06U && f12[3] == 0x08U);
 }
 
 static void test_v36_one_tlv(const uint8_t *bbd, const struct dxs_bbd_tlv *tlv)

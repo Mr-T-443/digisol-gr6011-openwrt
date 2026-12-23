@@ -1739,33 +1739,88 @@ static int rtl9603d_dxs_send_coeff_tlv(struct rtl9603d_dxs *d,
 	}
 }
 
+static int rtl9603d_dxs_rmw_read(struct rtl9603d_dxs *d, u32 rd_hdr,
+				 u8 *cur, size_t flen, u16 tag)
+{
+	int ret;
+
+	rtl9603d_dxs_drain_events(d, true);
+	ret = rtl9603d_dxs_read_mbx(d, rd_hdr, cur, flen,
+				    RTL9603D_DXS_CAL_TIMEOUT_NS);
+	if (ret) {
+		dev_err(d->dev, "DXS BBD RMW read tag=0x%04x hdr=0x%08x failed: %d\n",
+			(unsigned int)tag, (u32)rd_hdr, ret);
+		return ret;
+	}
+	dev_info(d->dev, "DXS BBD RMW RD tag=0x%04x hdr=0x%08x got=%08x len=%u\n",
+		 (unsigned int)tag, (u32)rd_hdr, (u32)dxs_be32(cur),
+		 (unsigned int)flen);
+	return 0;
+}
+
+static int rtl9603d_dxs_pack_1009(struct rtl9603d_dxs *d,
+				  const struct dxs_bbd_tlv *tlv,
+				  const u8 *p, u8 frame[24])
+{
+	u8 cur[12] = { 0 };
+	int rc = rtl9603d_dxs_rmw_read(d, DXS_MBX_HDR_1009_RD, cur,
+				       12U, tlv->tag);
+
+	if (rc)
+		return rc;
+	if (tlv->len >= 2U)
+		d->dcdc_type = (u8)(((p[1] >> 4) & 0x0fU) + 1U);
+	return dxs_bbd_merge_1009(p, tlv->len, cur, frame);
+}
+
+static int rtl9603d_dxs_pack_fixed_tlv(struct rtl9603d_dxs *d,
+				       const struct dxs_bbd_tlv *tlv,
+				       const u8 *p, u8 frame[24],
+				       size_t *flen_out)
+{
+	u8 cur[24] = { 0 };
+	int rc;
+
+	if (tlv->tag == DXS_BBD_TAG_MAGIC) {
+		*flen_out = 24U;
+		return dxs_bbd_build_1003(p, tlv->len, frame);
+	}
+	if (tlv->tag == DXS_BBD_TAG_BASIC_CFG) {
+		*flen_out = 24U;
+		rc = rtl9603d_dxs_rmw_read(d, DXS_MBX_HDR_CH_STATUS_RD, cur,
+					   24U, tlv->tag);
+		return rc ? rc : dxs_bbd_merge_1005(p, tlv->len, tlv->w1,
+						    cur, frame);
+	}
+	if (tlv->tag == DXS_BBD_TAG_RING_CFG) {
+		*flen_out = 12U;
+		rc = rtl9603d_dxs_rmw_read(d, DXS_MBX_HDR_1008_RD, cur,
+					   12U, tlv->tag);
+		return rc ? rc : dxs_bbd_build_1008(p, tlv->len, frame);
+	}
+	if (tlv->tag == DXS_BBD_TAG_EXT_CFG) {
+		*flen_out = 12U;
+		return rtl9603d_dxs_pack_1009(d, tlv, p, frame);
+	}
+	*flen_out = 0U;
+	return 0;
+}
+
 static int rtl9603d_dxs_send_fixed_tlv(struct rtl9603d_dxs *d,
 				       const struct dxs_bbd_tlv *tlv,
 				       const u8 *p, u32 *chunks_out)
 {
 	u8 frame[24];
 	size_t flen = 0U;
-	int rc = DXS_ERR_BADFMT;
+	int rc;
 
-	if (tlv->tag == DXS_BBD_TAG_MAGIC) {
-		rc = dxs_bbd_build_1003(p, tlv->len, frame);
-		flen = 24U;
-	} else if (tlv->tag == DXS_BBD_TAG_BASIC_CFG) {
-		rc = dxs_bbd_build_1005(p, tlv->len, frame);
-		flen = 24U;
-	} else if (tlv->tag == DXS_BBD_TAG_RING_CFG) {
-		rc = dxs_bbd_build_1008(p, tlv->len, frame);
-		flen = 12U;
-	} else if (tlv->tag == DXS_BBD_TAG_EXT_CFG) {
-		rc = dxs_bbd_build_1009(p, tlv->len, frame);
-		flen = 12U;
-		if (rc == DXS_OK && tlv->len >= 2U)
-			d->dcdc_type = (u8)(((p[1] >> 4) & 0x0fU) + 1U);
-	} else {
-		return 0;
-	}
-	if (rc != DXS_OK)
+	rc = rtl9603d_dxs_pack_fixed_tlv(d, tlv, p, frame, &flen);
+	if (rc == DXS_ERR_BADFMT)
 		return -EBADMSG;
+	if (rc)
+		return rc;
+	if (flen == 0U)
+		return 0;
 	rc = rtl9603d_dxs_send_mbx(d, frame, flen, RTL9603D_DXS_CAL_TIMEOUT_NS);
 	if (!rc) {
 		dev_info(d->dev, "DXS BBD TX tag=0x%04x hdr=0x%08x len=%u\n",
@@ -1776,15 +1831,29 @@ static int rtl9603d_dxs_send_fixed_tlv(struct rtl9603d_dxs *d,
 	return rc;
 }
 
-static int rtl9603d_dxs_upload_bbd_tlvs(struct rtl9603d_dxs *d,
-					const u8 *buf, size_t len,
-					size_t start_off, bool send_hw,
-					u32 *tlv_cnt_out, u32 *chunks_out)
+static int rtl9603d_dxs_send_one_tlv(struct rtl9603d_dxs *d,
+				     const u8 *buf,
+				     const struct dxs_bbd_tlv *tlv,
+				     u32 *chunks_out)
+{
+	if (tlv->tag == DXS_BBD_TAG_COEFF || tlv->tag == DXS_BBD_TAG_COEFF_EXT)
+		return rtl9603d_dxs_send_coeff_tlv(
+			d, buf + tlv->val_offset, tlv->len,
+			tlv->tag == DXS_BBD_TAG_COEFF_EXT, chunks_out);
+	return rtl9603d_dxs_send_fixed_tlv(d, tlv, buf + tlv->val_offset,
+					   chunks_out);
+}
+
+static int rtl9603d_dxs_upload_bbd_tag(struct rtl9603d_dxs *d,
+				       const u8 *buf, size_t len,
+				       size_t start_off, u16 want_tag,
+				       bool send_hw, u32 *tlv_cnt_out,
+				       u32 *chunks_out)
 {
 	size_t cur = start_off;
-	u32 cnt = 0U, chunks = 0U;
+	u32 seen = 0U;
 
-	while (cur + 4U <= len && cnt < 64U) {
+	while (cur + 4U <= len && seen < 64U) {
 		struct dxs_bbd_tlv tlv;
 		size_t next = 0U;
 
@@ -1792,26 +1861,45 @@ static int rtl9603d_dxs_upload_bbd_tlvs(struct rtl9603d_dxs *d,
 			break;
 		if (next >= len)
 			break;
-		dev_info(d->dev, "DXS BBD TLV[%u]: tag=0x%04x w1=0x%04x len=%u\n",
-			 (unsigned int)cnt, (unsigned int)tlv.tag,
-			 (unsigned int)tlv.w1, (unsigned int)tlv.len);
-		if (send_hw) {
-			int ret;
-
-			if (tlv.tag == DXS_BBD_TAG_COEFF ||
-			    tlv.tag == DXS_BBD_TAG_COEFF_EXT)
-				ret = rtl9603d_dxs_send_coeff_tlv(
-					d, buf + tlv.val_offset, tlv.len,
-					tlv.tag == DXS_BBD_TAG_COEFF_EXT,
-					&chunks);
-			else
-				ret = rtl9603d_dxs_send_fixed_tlv(
-					d, &tlv, buf + tlv.val_offset, &chunks);
-			if (ret)
-				return ret;
+		if (tlv.tag == want_tag) {
+			dev_info(d->dev, "DXS BBD TLV[%u]: tag=0x%04x w1=0x%04x len=%u\n",
+				 (unsigned int)*tlv_cnt_out,
+				 (unsigned int)tlv.tag, (unsigned int)tlv.w1,
+				 (unsigned int)tlv.len);
+			if (send_hw) {
+				int ret = rtl9603d_dxs_send_one_tlv(
+					d, buf, &tlv, chunks_out);
+				if (ret)
+					return ret;
+			}
+			(*tlv_cnt_out)++;
 		}
 		cur = next;
-		cnt++;
+		seen++;
+	}
+	return 0;
+}
+
+static int rtl9603d_dxs_upload_bbd_tlvs(struct rtl9603d_dxs *d,
+					const u8 *buf, size_t len,
+					size_t start_off, bool send_hw,
+					u32 *tlv_cnt_out, u32 *chunks_out)
+{
+	/* Stock 0x805e23c8 order: 0x1008 MUST precede 0x1009 (dcdc_type enable). */
+	static const u16 order[6] = {
+		DXS_BBD_TAG_COEFF, DXS_BBD_TAG_COEFF_EXT,
+		DXS_BBD_TAG_MAGIC, DXS_BBD_TAG_BASIC_CFG,
+		DXS_BBD_TAG_RING_CFG, DXS_BBD_TAG_EXT_CFG,
+	};
+	size_t i;
+	u32 cnt = 0U, chunks = 0U;
+
+	for (i = 0U; i < ARRAY_SIZE(order); i++) {
+		int ret = rtl9603d_dxs_upload_bbd_tag(d, buf, len, start_off,
+						      order[i], send_hw,
+						      &cnt, &chunks);
+		if (ret)
+			return ret;
 	}
 	*tlv_cnt_out = cnt;
 	*chunks_out = chunks;
@@ -2347,6 +2435,97 @@ static int rtl9603d_dxs_mbx_probe_cmd(struct rtl9603d_dxs *d, const char *b)
 	return -EINVAL;
 }
 
+static int rtl9603d_dxs_hex_nib(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+static int rtl9603d_dxs_mbx_raw_hex(const char *s, u8 *out, size_t cap,
+				    size_t *out_len)
+{
+	size_t hlen = 0U, i;
+
+	while (s[hlen] != '\0' && s[hlen] != '\n' && s[hlen] != '\r')
+		hlen++;
+	if (hlen < 8U || (hlen & 1U) != 0U || (hlen >> 1) > cap)
+		return -EINVAL;
+	for (i = 0U; i < (hlen >> 1); i++) {
+		int hi = rtl9603d_dxs_hex_nib(s[i * 2U]);
+		int lo = rtl9603d_dxs_hex_nib(s[i * 2U + 1U]);
+
+		if (hi < 0 || lo < 0)
+			return -EINVAL;
+		out[i] = (u8)((hi << 4) | lo);
+	}
+	*out_len = hlen >> 1;
+	return 0;
+}
+
+static int rtl9603d_dxs_mbx_raw_rd(struct rtl9603d_dxs *d, const char *hex)
+{
+	u8 hdr_b[4] = { 0 };
+	size_t n = 0U, got = 0U;
+	u32 hdr;
+	int ret;
+
+	if (rtl9603d_dxs_mbx_raw_hex(hex, hdr_b, 4U, &n) != 0 || n != 4U)
+		return -EINVAL;
+	hdr = dxs_be32(hdr_b);
+	rtl9603d_dxs_drain_events(d, true);
+	ret = rtl9603d_dxs_read_mbx_dyn(d, hdr, d->step_diag.resp,
+					sizeof(d->step_diag.resp), &got,
+					RTL9603D_DXS_MBX_PROBE_NS);
+	d->step_diag.valid = true;
+	d->step_diag.step = "mbx_raw_r";
+	d->step_diag.rc = ret;
+	d->step_diag.resp_len = (u8)got;
+	if (!ret)
+		dev_info(d->dev, "DXS mbx_raw RD %08x (%u B)=%*ph\n",
+			 (u32)hdr, (unsigned int)got, (int)got,
+			 d->step_diag.resp);
+	return ret;
+}
+
+static int rtl9603d_dxs_mbx_raw_wr(struct rtl9603d_dxs *d, const char *hex)
+{
+	u8 frame[DXS_MBX_MAX_FRAME] = { 0 };
+	size_t n = 0U;
+	int ret;
+
+	if (rtl9603d_dxs_mbx_raw_hex(hex, frame, sizeof(frame), &n) != 0)
+		return -EINVAL;
+	if (n >= 6U && frame[0] == 0x01U && frame[2] == 0x07U &&
+	    frame[5] == DXS_OPMODE_RING)
+		return -EPERM;
+	ret = rtl9603d_dxs_send_mbx(d, frame, n, RTL9603D_DXS_MBX_PROBE_NS);
+	if (!ret) {
+		msleep(RTL9603D_DXS_CAL_POLL_MS);
+		rtl9603d_dxs_drain_events(d, true);
+		dev_info(d->dev, "DXS mbx_raw WR hdr=%08x len=%u\n",
+			 (u32)dxs_be32(frame), (unsigned int)n);
+	}
+	return ret;
+}
+
+static int rtl9603d_dxs_mbx_raw_cmd(struct rtl9603d_dxs *d, const char *b)
+{
+	int ret = rtl9603d_dxs_ensure_ready(d);
+
+	if (ret)
+		return ret;
+	if (strncmp(b, "r ", 2) == 0)
+		return rtl9603d_dxs_mbx_raw_rd(d, b + 2);
+	if (strncmp(b, "w ", 2) == 0)
+		return rtl9603d_dxs_mbx_raw_wr(d, b + 2);
+	return -EINVAL;
+}
+
 static int rtl9603d_dxs_mbx_step_cmd(struct rtl9603d_dxs *d, const char *b)
 {
 	return rtl9603d_dxs_run_mbx_step(d, b);
@@ -2453,6 +2632,22 @@ DXS_RW_FOPS(pcm_cfg, rtl9603d_dxs_pcm_cfg_cmd);
 DXS_RW_FOPS(dxs_loop, rtl9603d_dxs_loop_cmd);
 DXS_RW_FOPS(lf, rtl9603d_dxs_lf_cmd);
 
+static ssize_t rtl9603d_dxs_mbx_raw_write(struct file *f,
+					  const char __user *b,
+					  size_t c, loff_t *p)
+{
+	return rtl9603d_dxs_cmd_write(f, b, c, p, rtl9603d_dxs_mbx_raw_cmd);
+}
+
+static const struct file_operations rtl9603d_dxs_mbx_raw_fops = {
+	.owner = THIS_MODULE,
+	.open = rtl9603d_dxs_step_open,
+	.read = seq_read,
+	.write = rtl9603d_dxs_mbx_raw_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static ssize_t rtl9603d_dxs_mbx_step_write(struct file *f,
 					   const char __user *b,
 					   size_t c, loff_t *p)
@@ -2518,6 +2713,8 @@ static void rtl9603d_dxs_debugfs_init(struct rtl9603d_dxs *d)
 			    &rtl9603d_dxs_mbx_probe_fops);
 	debugfs_create_file("mbx_step", 0600, dir, d,
 			    &rtl9603d_dxs_mbx_step_fops);
+	debugfs_create_file("mbx_raw", 0600, dir, d,
+			    &rtl9603d_dxs_mbx_raw_fops);
 	debugfs_create_file("fw_load", 0600, dir, d, &rtl9603d_dxs_fw_fops);
 	debugfs_create_file("fw_dl", 0600, dir, d, &rtl9603d_dxs_fw_dl_fops);
 	debugfs_create_file("bbd_cal", 0600, dir, d, &rtl9603d_dxs_bbd_cal_fops);

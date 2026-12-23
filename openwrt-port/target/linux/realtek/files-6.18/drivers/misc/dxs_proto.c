@@ -293,7 +293,7 @@ int dxs_bbd_coeff_next(const uint8_t *payload, size_t plen, bool is_ext,
 	return DXS_OK;
 }
 
-/* Stock 0x804173ac..0x80417558: tag 0x1003 -> 0x01000514 (24 B). */
+/* Stock 0x804173ac..0x80417558: tag 0x1003 -> 0x01000514 (24 B; skips p[16..17]). */
 int dxs_bbd_build_1003(const uint8_t *p, size_t plen, uint8_t out[24])
 {
 	if (!p || !out || plen < 20U)
@@ -304,25 +304,55 @@ int dxs_bbd_build_1003(const uint8_t *p, size_t plen, uint8_t out[24])
 	out[2] = 0x05U;
 	out[3] = 0x14U;
 	out[4] = (uint8_t)(p[0] & 0x3fU);
-	memcpy(out + 6U, p + 2U, 18U);
+	memcpy(out + 6U, p + 2U, 14U);
+	out[22] = p[18];
+	out[23] = p[19];
 	return DXS_OK;
 }
 
-/* Stock 0x80417578..0x8041775c: tag 0x1005 -> 0x01000314 (24 B). */
-int dxs_bbd_build_1005(const uint8_t *p, size_t plen, uint8_t out[24])
+static uint8_t dxs_bbd_1005_b3(uint8_t raw, uint16_t w1)
 {
-	if (!p || !out || plen < 20U)
+	if (w1 == 3U || w1 == 4U)
+		return (uint8_t)(raw & 0x20U);
+	return 0U;
+}
+
+static uint8_t dxs_bbd_1005_b5(uint8_t raw, uint16_t w1)
+{
+	return (w1 == 4U) ? (uint8_t)(raw & 0x06U) : 0U;
+}
+
+/* Stock 0x80417578..0x80417914: tag 0x1005 RMW 0x81000414 -> 0x01000414 (24 B). */
+int dxs_bbd_merge_1005(const uint8_t *p, size_t plen, uint16_t w1,
+		       const uint8_t cur[24], uint8_t out[24])
+{
+	if (!p || !cur || !out || plen < 20U)
 		return DXS_ERR_BADFMT;
-	memset(out, 0, 24U);
+	memcpy(out, cur, 24U);
 	out[0] = 0x01U;
 	out[1] = 0x00U;
-	out[2] = 0x03U;
+	out[2] = 0x04U;
 	out[3] = 0x14U;
-	memcpy(out + 4U, p, 20U);
+	out[4] = (uint8_t)((cur[4] & 0xf0U) | (p[0] & 0x0fU));
+	out[5] = (uint8_t)((cur[5] & 0x0fU) | (p[1] & 0xf0U));
+	out[6] = p[2];
+	out[7] = (uint8_t)((cur[7] & 0xdfU) | dxs_bbd_1005_b3(p[3], w1));
+	out[8] = (uint8_t)((cur[8] & 0xf0U) | (p[4] & 0x0fU));
+	out[9] = (uint8_t)((cur[9] & 0xf9U) | dxs_bbd_1005_b5(p[5], w1));
+	memcpy(out + 10U, p + 6U, 8U);
+	/* out[18..19] preserved from cur[18..19] (stock 0x804178ec..0x804178f8). */
+	memcpy(out + 20U, p + 16U, 4U);
 	return DXS_OK;
 }
 
-/* Stock 0x80417bb8..0x80417c5c: tag 0x1008 -> 0x01000608 (12 B). */
+int dxs_bbd_build_1005(const uint8_t *p, size_t plen, uint8_t out[24])
+{
+	static const uint8_t zero24[24] = { 0 };
+
+	return dxs_bbd_merge_1005(p, plen, 4U, zero24, out);
+}
+
+/* Stock 0x80417bb8..0x80417cd0: tag 0x1008 RMW 0x81000608 -> 0x01000608 (12 B). */
 int dxs_bbd_build_1008(const uint8_t *p, size_t plen, uint8_t out[12])
 {
 	if (!p || !out || plen < 8U)
@@ -335,19 +365,28 @@ int dxs_bbd_build_1008(const uint8_t *p, size_t plen, uint8_t out[12])
 	return DXS_OK;
 }
 
-/* Stock 0x80417928..0x80417a2c: tag 0x1009 -> 0x01000c08 (12 B). */
-int dxs_bbd_build_1009(const uint8_t *p, size_t plen, uint8_t out[12])
+/* Stock 0x80417928..0x80417ab8: tag 0x1009 RMW 0x81000c08 -> 0x01000c08 (12 B). */
+int dxs_bbd_merge_1009(const uint8_t *p, size_t plen,
+		       const uint8_t cur[12], uint8_t out[12])
 {
-	if (!p || !out || plen < 8U)
+	if (!p || !cur || !out || plen < 8U)
 		return DXS_ERR_BADFMT;
+	memcpy(out, cur, 12U);
 	out[0] = 0x01U;
 	out[1] = 0x00U;
 	out[2] = 0x0cU;
 	out[3] = 0x08U;
-	out[4] = (uint8_t)(p[0] & 0xffU);
-	out[5] = (uint8_t)(p[1] & 0xf7U);
+	out[4] = p[0];
+	out[5] = (uint8_t)((cur[5] & 0x08U) | (p[1] & 0xf7U));
 	memcpy(out + 6U, p + 2U, 6U);
 	return DXS_OK;
+}
+
+int dxs_bbd_build_1009(const uint8_t *p, size_t plen, uint8_t out[12])
+{
+	static const uint8_t zero12[12] = { 0 };
+
+	return dxs_bbd_merge_1009(p, plen, zero12, out);
 }
 
 int dxs_build_pcm_ch_frame(uint8_t ch, bool enable, uint8_t out[8])

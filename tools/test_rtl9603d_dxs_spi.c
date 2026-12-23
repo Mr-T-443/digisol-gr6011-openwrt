@@ -212,6 +212,29 @@ static void test_v33_stock_pram_polarity_and_cfg(struct mock_spi *m)
 	assert(ev == DXS_EV_SDD && code == 5U);
 }
 
+static void test_v38_bbd_rmw(void)
+{
+	static const uint8_t z8[8] = { 0 };
+	static const uint8_t z20[20] = { 0 };
+	static const uint8_t ones24[24] = {
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+		0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU,
+	};
+	uint8_t b8[12];
+	uint8_t b24[24];
+
+	assert(dxs_bbd_build_1008(z8, 8U, b8) == DXS_OK);
+	assert(b8[2] == 0x06U);
+	assert(dxs_bbd_build_1009(z8, 8U, b8) == DXS_OK);
+	assert(b8[2] == 0x0cU);
+	assert(dxs_bbd_merge_1005(z20, 20U, 4U, ones24, b24) == DXS_OK);
+	assert(b24[2] == 0x04U);
+	assert(b24[4] == 0xf0U);
+	assert(b24[18] == 0xffU);
+}
+
 int main(void)
 {
 	static struct mock_spi m;
@@ -257,12 +280,7 @@ int main(void)
 		assert(dxs_build_pcm_loop_frame(0U, 0U, true, lp) == DXS_OK);
 		assert(ch_en[0] == 0x06U && ch_en[2] == 0x01U && ch_en[4] == 0x80U &&
 		       lp[0] == 0x06U && lp[2] == 0x04U && lp[7] == 0x01U);
-		{
-			static const uint8_t z8[8] = { 0 };
-			uint8_t b8[12];
-			assert(dxs_bbd_build_1008(z8, 8U, b8) == DXS_OK && b8[2] == 0x06U);
-			assert(dxs_bbd_build_1009(z8, 8U, b8) == DXS_OK && b8[2] == 0x0cU);
-		}
+		test_v38_bbd_rmw();
 	}
 	printf("PASS: test_rtl9603d_dxs_spi (v33: reg20 DL=3/RUN=0, reg06=84, reg08/0a, boot/SDD events)\n");
 	return 0;

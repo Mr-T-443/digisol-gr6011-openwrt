@@ -91,7 +91,9 @@
 #define DXS_MBX_HDR_FW_MODE_RD		0x8600e60cU	/* 0x80415a18 / 0x80416110: 12 B */
 #define DXS_MBX_HDR_DEV_CAP_RD		0x8600e704U	/* 0x804152d8 / 0x80416540: 4 B */
 #define DXS_MBX_HDR_SYS_CFG_WR		0x0600e804U	/* 0x8041530c / 0x804167c4: 4 B */
-#define DXS_MBX_HDR_CH_STATUS_RD	0x81000414U	/* 0x80417820: 20 B */
+#define DXS_MBX_HDR_CH_STATUS_RD	0x81000414U	/* 0x80417820: 1005 RMW */
+#define DXS_MBX_HDR_1008_RD		0x81000608U	/* 0x80417c5c: 1008 RMW */
+#define DXS_MBX_HDR_1009_RD		0x81000c08U	/* 0x80417a28: 1009 RMW */
 #define DXS_MBX_HDR_INIT_WR		0x01000704U	/* 0x80415bd0: ch0 PRAM init */
 #define DXS_MBX_HDR_INIT_CH1_WR		0x01010704U	/* 0x80415c24: ch1 PRAM init */
 #define DXS_MBX_HDR_LF_WR		0x01000704U	/* 0x8041918c: SDD opmode */
@@ -340,8 +342,12 @@ int dxs_bbd_coeff_next(const uint8_t *payload, size_t plen, bool is_ext,
 		       size_t *out_len);
 int dxs_bbd_build_1003(const uint8_t *p, size_t plen, uint8_t out[24]);
 int dxs_bbd_build_1005(const uint8_t *p, size_t plen, uint8_t out[24]);
+int dxs_bbd_merge_1005(const uint8_t *p, size_t plen, uint16_t w1,
+		       const uint8_t cur[24], uint8_t out[24]);
 int dxs_bbd_build_1008(const uint8_t *p, size_t plen, uint8_t out[12]);
 int dxs_bbd_build_1009(const uint8_t *p, size_t plen, uint8_t out[12]);
+int dxs_bbd_merge_1009(const uint8_t *p, size_t plen,
+		       const uint8_t cur[12], uint8_t out[12]);
 int dxs_bbd_iter_next(const uint8_t *buf, size_t len, size_t cursor,
 		      struct dxs_bbd_tlv *out, size_t *next_cursor);
 int dxs_build_pcm_ch_frame(uint8_t ch, bool enable, uint8_t out[8]);
