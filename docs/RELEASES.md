@@ -8,25 +8,26 @@ Every edition keeps slim flash/RAM defaults (`-Os` kernel, `CONFIG_SLUB_TINY=y`,
 
 ---
 
-## Current Verified Release `v0.1.3` (`master` @ `82aea9a`, GH `51534421160`)
+## Current Verified Release `v0.1.4` (`master` @ `817876f`, GH `51562810441`)
 
-| # | Spec | Artifact Name | Short Name | Config File | GUI | Mode / `fw4` | Router Extras (`SQM`+`DoH`+`Chrony`) | VoIP / FXS |
+| # | Spec | Artifact Name | Short Name | Config File | GUI | Mode / `fw4` | Router Extras (`SQM`+`DoH`+`Chrony`+`MQTT+WS`) | VoIP / FXS |
 |---:|---|---|---|---|---|---|---|---|
-| **1** | `gui+sqm+doh+rb+chr+voip+nofxs+pon` | **`gui-rb-voip-nofxs`** *(rec.)* | `gui-v-nofxs` | `gr6011-gui-rb-voip-nofxs.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | **SQM `90/90` + LuCI, DoH + LuCI, non-NTS Chrony (CLI)** | **`siproxd`** (`MAX_CLIENTS=32`, no FXS) |
-| **2** | `gui+sqm+doh+rb+chr+voip+fxs+pon` *(AIO)* | **`gui-rb-aio-fxs`** *(exp.)* | `gui-aio-fxs` | `gr6011-gui-rb-aio-fxs.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | **SQM `90/90` + LuCI, DoH + LuCI, non-NTS Chrony (CLI)** | `baresip` + FXS *(exp.)* |
+| **1** | `gui+sqm+doh+rb+chr+mqtt+ws+voip+nofxs+pon` | **`gui-rb-voip-nofxs`** *(rec.)* | `gui-v-nofxs` | `gr6011-gui-rb-voip-nofxs.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | **SQM `90/90` + LuCI, DoH + LuCI, non-NTS Chrony (CLI), MQTT+WS (CLI)** | **`siproxd`** (`MAX_CLIENTS=32`, no FXS) |
+| **2** | `gui+sqm+doh+rb+chr+mqtt+ws+voip+fxs+pon` *(AIO)* | **`gui-rb-aio-fxs`** *(exp.)* | `gui-aio-fxs` | `gr6011-gui-rb-aio-fxs.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | **SQM `90/90` + LuCI, DoH + LuCI, non-NTS Chrony (CLI), MQTT+WS (CLI)** | `baresip` + FXS *(exp.)* |
 | **3** | `gui+pon+rb` | `gui-rb-bare` | `gui-pon-rb` | `gr6011-gui-rb-bare.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | None | None |
 | **4** | `gui+pon+b` | `gui-bridge` | `gui-pon-b` | `gr6011-gui-bridge.config` | Yes (`luci-app-onu` only) | `b` (Bridge only, no `fw4`) | None | None |
 | **5** | `hl+pon+bridge` | `headless-bridge-bare` | `hl-pon-bridge` | `gr6011-headless-bridge-bare.config` | No | `b` (Bridge only, no `fw4`) | None | None |
 
-| Edition | Size (Bytes / MiB) | Pkgs | SHA-256 (`v0.1.3`) |
+| Edition | Size (Bytes / MiB) | Pkgs | SHA-256 (`v0.1.4`) |
 |---|---:|---:|---|
-| **`gui-rb-voip-nofxs`** (`gui-v-nofxs`) | `6,877,455 B` (`6.56 MiB`) | `131` | `23f0bd34bd0801deb8324cd5e7d28b96e065269891f73f9b223e19c32ae61d78` |
-| **`gui-rb-aio-fxs`** (`gui-aio-fxs`) | `7,704,847 B` (`7.35 MiB`) | `133` | `331bb88a186377439b446740f917e7b2b554fb78c087f58c0dd65866985e4755` |
-| **`gui-rb-bare`** (`gui-pon-rb`) | `5,980,431 B` (`5.70 MiB`) | `110` | `b79d6fd44898abf4e90977d3ad7a3b710b9cc9b53fb26bdcc94083a5f124ae60` |
-| **`gui-bridge`** (`gui-pon-b`) | `5,128,463 B` (`4.89 MiB`) | `81` | `b5a7cd54f33b1868e1b71ab83bc91ae87561dc100958ebdfa599b2999e9f04ea` |
-| **`headless-bridge-bare`** (`hl-pon-bridge`) | `4,641,039 B` (`4.43 MiB`) | `56` | `38a75faf39239164cdbde2580e42815a4e073d1587ec88ecade0630e7c795b88` |
+| **`gui-rb-voip-nofxs`** (`gui-v-nofxs`) | `7,352,591 B` (`7.01 MiB`) | `133` | `084c42f385ecdedb2065b4abb4fee2209940905f6477a25c689efa427f713eda` |
+| **`gui-rb-aio-fxs`** (`gui-aio-fxs`) | `8,179,983 B` (`7.80 MiB`) | `136` | `5624187647a3f8063e6bce06bdd8b1aaf69e2d753cb691ad1592b073ed12ec0f` |
+| `gui-rb-bare` (`gui-pon-rb`) | `5,980,431 B` (`5.70 MiB`) | `110` | `f92e81f49f2a30601f235164dd0525ec64ef21588dd5f87e827e503f0a76939b` |
+| `gui-bridge` (`gui-pon-b`) | `5,128,463 B` (`4.89 MiB`) | `81` | `2fc22e235fb7bde1370ca57d2218888a1de0ad0667b5c3552442b1a7bb36a142` |
+| `headless-bridge-bare` (`hl-pon-bridge`) | `4,645,135 B` (`4.43 MiB`) | `56` | `30805fa290690d5f7db345ebdf1b75f3ce081c832b522efe0e98454319435e12` |
 
-- **Manifest audit (5/5):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, `firewall` (`fw3`), `chrony-nts`, or `luci-app-chrony`. `v0.1.3` is the sole retained release on GitHub (older `weekly-2026-12-23`, `v0.1.1`, `v0.1.2` cleaned up).
+- **Manifest audit (5/5):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, `firewall` (`fw3`), `chrony-nts`, `luci-app-chrony`, `mosquitto-ssl`, `libwebsockets-openssl`, `libwebsockets-full`, or `luci-app-mosquitto`. `mosquitto-nossl 2.0.23-r2`, `libwebsockets-mbedtls23 5.1.0-r1`, and `libcap 2.78-r1` appear strictly on Editions 1 & 2. (`v0.1.3` remains available as rollback.)
+- **Live-verified `gui-rb-voip-nofxs` (`v0.1.4`, `817876f`, SHA-256 `084c42f3...`):** Clean `sysupgrade -n` factory reset onto `/dev/mtdblock7` JFFS2 (`7.5M` total, `444.0K` used, **`7.1M` free**, idle `MemAvailable 29,840 kB`, post-config `22,872–23,572 kB`). Distinct EPON/WAN/VoIP MACs configured (`pon0.202` + `pon0.1831`), `TZ=IST-5:30`, `oamd` `OPERATIONAL`/`auth ok` (TX `+2.1 dBm`, RX `-23.0 dBm`, `dereg/los/err=0`, `FEC corr/uncorr/crc8=0`, IRQ `26` -> `CPU1`, `green:wan [netdev]`). `pppoe-wan` **`mtu 1480`** (`V4_1480` & `V6_1480` `0%` loss; `6.39 ms` IPv4 / `38.42 ms` IPv6, `2` global `br-lan` IPv6 addrs), SQM `cake` `90/90` (`0` drops, `flow_offloading=0/0`), DoH + split-DNS OK. Chrony Stratum `3` (`1.00 ms` offset, `-56 µs` last offset, `0.73 ms` root dispersion, `Leap status: Normal`, bound `0.0.0.0:123` only; IPv6 UDP/123 refused across ULA/GUA/LLA). **`mosquitto 2.0.23` + `libwebsockets-mbedtls 5.1.0`** (`2,380 kB` RSS, zero OpenSSL/LuCI, RAM-only, bound `192.168.3.1:1883` + `:9001` only, IPv6 TCP refused, `0600 mosquitto:mosquitto`): disabled by default on fresh boot; once configured, both TCP `1883` and WebSocket `9001` rejected anonymous + wrong password (`rc=5`) and passed authenticated `PUB`/`SUB` echo. `siproxd` (`2,212+1,236 kB` RSS), `fw4` `input_wan` blocks `123`/`1883`/`9001`/`5060`, `gr6011-tidy` + optional `gr6011-maint` (`5/5` gates `PASS`) active.
 - **Live-verified `gui-rb-voip-nofxs` (`v0.1.3`, `82aea9a`, SHA-256 `23f0bd34...`, `up 46 min`):** Clean `sysupgrade -n` onto `/dev/mtdblock7` JFFS2 (`7.9M` total, `444.0K` used, **`7.5M` free**, `MemAvailable 21,888–23,284 kB`). `oamd` `OPERATIONAL`/`auth ok` (`laser=1`, TX `+2.1 dBm`, RX `-23.0 dBm`, `dereg/los/err=0`, `FEC corr/uncorr/crc8=0`, IRQ `26` -> `CPU1`, `green:wan [netdev]`). `pppoe-wan` **`mtu 1480`** (`tcp_mtu_probing=1`, `V4_1480` & `V6_1480` `0%` loss; `5.75 ms` IPv4 / `38.11 ms` IPv6, `2` global `br-lan` IPv6 addrs). SQM `cake` active (`90Mbit`, `diffserv3`, `overhead 44`, `mpu 64`, `0` drops, `143` overlimits shaping, `flow_offloading=0/0`). DoH (`https-dns-proxy` `2,820–2,852 kB` RSS, `libcurl`+`libmbedtls`, zero OpenSSL, `noresolv=1`, `peerdns=0`) + VoIP split-DNS active. Chrony (`1,248 kB` RSS, `sysntpd` disabled, RAM `/var/run/chrony/chrony.drift`, `0.000158 s` offset, `0.090 ppm` skew, Stratum 3, bound `0.0.0.0:123` only). `siproxd` (`0.0.0.0:5060`, `2,152+1,204 kB` RSS, zero OpenSSL/FXS), `gr6011-tidy` (`8,213 B`, 15-min cron verified), `fw4` `input_voip` active, `0600` perms.
 - **Post-`v0.1.3` live updates & optional tools (`master`):** Added optional distinct `voip_mac` support in `gr6011-setup` + docs (keep EPON/WAN/VoIP MACs distinct), and added optional RAM-only [`scripts/optional/gr6011-maint/`](../scripts/optional/gr6011-maint/README.md) (daily 60 s PON/PPPoE reconnect + Monday conditional reboot gated on PON/PPPoE/internet/DNS/NTP; **not** baked into firmware).
 
