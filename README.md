@@ -196,3 +196,20 @@ gr6011-pon-check
 - [`docs/analysis/08-phase3-fxs-pcm-map.md`](docs/analysis/08-phase3-fxs-pcm-map.md) — `0x18008000..0xe0` PCM map
 - [`docs/analysis/09-phase3-dxs-bringup-plan.md`](docs/analysis/09-phase3-dxs-bringup-plan.md) — Stage 0 -> Stage 7 FXS bring-up runbook
 - [`docs/analysis/10-phase3-dxs-spi-protocol.md`](docs/analysis/10-phase3-dxs-spi-protocol.md) — `0x18009000` VoIP SPI & `DUSLIC XS` framing
+
+---
+
+## License & Credits
+
+Repository license: **`GPL-2.0-only`** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)). Individual files retain their SPDX identifiers: `oamd/` protocol files reused from `odi-oss` are `GPL-2.0-or-later`, UAPI headers use `GPL-2.0-only WITH Linux-syscall-note`, and the DTS is `GPL-2.0-or-later OR MIT`.
+
+### Reusing This Repository
+If you fork, redistribute, publish firmware images based on this port, or reuse its drivers, patches, or docs, please keep all copyright and license notices intact (required under GPL-2.0) and credit **Mr-T-443** with a link to [`Mr-T-443/digisol-gr6011-openwrt`](https://github.com/Mr-T-443/digisol-gr6011-openwrt) and any issues or discussions you reference (including [#1](https://github.com/Mr-T-443/digisol-gr6011-openwrt/issues/1)).
+
+### Upstream & Contributor Credits
+- **[`AndreZiviani/odi-oss`](https://github.com/AndreZiviani/odi-oss)** (`GPL-2.0`, PR #578 `d37abe14e955`) — Copyright © 2026 The `odi-oss` contributors; 12 freestanding C11 EPON OAM protocol files in `openwrt-port/package/oamd/src/` (`GPL-2.0-or-later`).
+- **[`openwrt/openwrt`](https://github.com/openwrt/openwrt)** (`b4e9ce138397`) — Linux `6.18.68`, `realtek/rtl960x` target, and `packages` / `luci` / `telephony` feeds.
+- **[`jameywine`](https://github.com/jameywine)** — `realtek-registers`, `realtek-user-sources` (`GPL-2.0`), `GPL-for-GP3000` (reference), and RTL9607C OpenWrt bring-up.
+- **OpenWrt Forum Thread #240741 & upstream contributors** — `ProMix0` (`g6-feed`, GPIO/PCIe findings), `undisputed-seraphim` (Tan Li Boon), `Rustam Adilov`, `svanheule`, `plappermaul`, and `dheerajreddy_j`.
+- **[`imathanasia`](https://github.com/imathanasia)** ([GitLab](https://gitlab.com/imathanasia)) — RTL9607C install, `nandsim`, and USB/DWC xHCI notes exchanged on [issue #1](https://github.com/Mr-T-443/digisol-gr6011-openwrt/issues/1).
+- **Documentation reference only (no code copied):** [`Anime4000/RTL960x`](https://github.com/Anime4000/RTL960x) (`GPL-3.0`).

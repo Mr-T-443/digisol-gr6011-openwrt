@@ -1,0 +1,44 @@
+Copyright (c) 2026 Mr-T-443 (https://github.com/Mr-T-443)
+Repository: https://github.com/Mr-T-443/digisol-gr6011-openwrt
+License: GPL-2.0-only (see LICENSE)
+
+GPL-2.0-only (oamd protocol files from odi-oss are GPL-2.0-or-later; UAPI headers use Linux-syscall-note; DTS uses GPL-2.0-or-later OR MIT)
+
+================================================================================
+Attribution & Reuse Notice
+================================================================================
+Under GPL-2.0-only, redistributors and derivative works must keep all copyright,
+license, and modification notices intact (no additional legal restrictions are
+added beyond the terms of GPL-2.0-only).
+
+If you use, fork, redistribute, build firmware images from, or publish work
+based on this repository, please credit Mr-T-443 with a link to this repository
+and any relevant issues, pull requests, or discussions you rely on:
+- `https://github.com/Mr-T-443/digisol-gr6011-openwrt/issues/1` (RTL960x dual-VPE SMP, SPI-NOR/NAND persistence & RTL9607C exchange)
+
+================================================================================
+Third-Party & Upstream Attributions
+================================================================================
+Upstream & Contributor Credits:
+- AndreZiviani/odi-oss (https://github.com/AndreZiviani/odi-oss, GPL-2.0)
+  Copyright (c) 2026 The odi-oss contributors.
+  12 freestanding C11 EPON OAM protocol files reused verbatim in
+  openwrt-port/package/oamd/src/ (oam.h, pdu.c, disc.{h,c}, link.{h,c},
+  status.{h,c}, oui/{util,util_in,ctc,tk,kt,pmc,dasan,gcom,cortina}.{h,c})
+  from PR #578 (commit d37abe14e9552c0c5cc342cc0b50edb5156bda0c,
+  SPDX-License-Identifier: GPL-2.0-or-later).
+- OpenWrt (https://github.com/openwrt/openwrt, commit b4e9ce138397)
+  Upstream realtek/rtl960x target, Linux 6.18.68 kernel, feeds (packages, luci,
+  telephony).
+- jameywine (https://github.com/jameywine): realtek-registers,
+  realtek-user-sources (GPL-2.0), GPL-for-GP3000 (reference), and openwrt
+  RTL9607C bring-up work.
+- OpenWrt Forum RTL9607C/RTL8198D Thread #240741 & upstream contributors:
+  ProMix0 (g6-feed, GPIO/PCIe/rev info), Tan Li Boon / undisputed-seraphim
+  (PCIe/rt-loader work), Rustam Adilov, svanheule, plappermaul, dheerajreddy_j.
+- imathanasia (https://github.com/imathanasia | https://gitlab.com/imathanasia)
+  Persistent dual-bank/single-bank install & USB/DWC xHCI notes shared in
+  https://github.com/Mr-T-443/digisol-gr6011-openwrt/issues/1.
+- Reference only (no code copied): Anime4000/RTL960x
+  (https://github.com/Anime4000/RTL960x, GPL-3.0) — documentation/register
+  reference only; not incorporated into GPL-2.0 source or firmware builds.
