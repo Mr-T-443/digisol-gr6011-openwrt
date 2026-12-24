@@ -8,7 +8,7 @@ From-scratch OpenWrt port for the **DIGISOL DG-GR6011** single-LAN + FXS ONU (VS
 > **Read before choosing an edition:**
 > - **GPON is very early stage and untested.** The maintainer only has an **EPON** line and no GPON OLT/equipment to verify GPON (`O1 -> O5` + OMCI). Contributors can see [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md).
 > - **Onboard FXS (RJ11 landline port) is experimental.** It somewhat works, is tricky to set up (requires locally extracted proprietary DXS blobs), and can break easily.
-> - **Need reliable calling / VoIP?** Pick a **`nofxs` + VoIP (`siproxd`)** edition — **`aio-gui-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**. They ship **`siproxd`** (plain SIP over UDP proxy, `MAX_CLIENTS=32`) with zero ISP SIP credentials stored on the router, so you can call cleanly from softphones (Zoiper/Linphone) or IP phones over your LAN.
+> - **Need reliable calling / VoIP?** Pick a **`nofxs` + VoIP (`siproxd`)** edition — **`gui-rb-voip-nofxs` (`gui-v-nofxs`)**. They ship **`siproxd`** (plain SIP over UDP proxy, `MAX_CLIENTS=32`) with zero ISP SIP credentials stored on the router, so you can call cleanly from softphones (Zoiper/Linphone) or IP phones over your LAN.
 
 Every device-specific value (factory LAN MAC, BOSA calibration table, EPON MAC clone, WAN VLAN credentials, and optional FXS firmware) is read at runtime from `mtd3:config`, UCI, or local `/lib/firmware/dxs/` files — **zero** personal identifiers, ISP credentials, or vendor firmware blobs are committed to this repo.
 
@@ -22,7 +22,7 @@ flowchart LR
     OLT["EPON OLT"]
   end
 
-  subgraph RMODE["Recommended: Router + VoIP Proxy (gui-v-nofxs / rb-v-nofxs)"]
+  subgraph RMODE["Recommended: Router + VoIP Proxy (gui-rb-voip-nofxs)"]
     GR1["DG-GR6011<br/>PPPoE + fw4 + IPv4/IPv6 + siproxd"]
     SW["Switch / APs"]
     CL["PCs · Servers · Softphones (Zoiper / Linphone)"]
@@ -38,54 +38,26 @@ flowchart LR
 
 ---
 
-## Release Editions, Short Names & Code Legend
+## Release Editions & Short Names (5 Clean Editions)
 
-### Short-Code Legend
+Download verified images and `sha256sums` from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases). Releases auto-increment (`v0.1.3`, `v0.1.4`, ...) every **Monday at 03:00 UTC** and never overwrite prior tags.
 
-| Code / Suffix | Meaning |
-|---|---|
-| **`aio`** / **`gui`** | All-in-one router with lean LuCI web UI (`luci-app-onu`, `luci-app-firewall`) + `iperf3` |
-| **`headless`** | CLI / SSH only (no web UI — saves flash & RAM) |
-| **`r/b`** (`rb`) | **Router + Bridge mode** (`fw4`, PPPoE, `dnsmasq`, IPv4 + IPv6) |
-| **`b`** (`bridge`) | **Bridge mode only** (no `fw4`, no PPPoE, no `dnsmasq` — pair with a downstream router) |
-| **`nofxs`** | **No telephone (RJ11 FXS) port driver** — you cannot plug an analog landline phone into the modem |
-| **`fxs`** | **Experimental** onboard RJ11 phone port (`/dev/rtkfxs0` + `baresip-mod-rtkfxs`) |
-| **`v`** (`voip`) | **VoIP over SIP (UDP)** via **`siproxd`** proxy (for softphones/IP phones; zero SIP creds on router) |
-| **`bare`** | **Bare-metal bridge** — no GUI, no router stack, no FXS, no VoIP |
-| **`sq`** | **SQM/CAKE (`90/90 Mbps`)** — `sqm-scripts` + `kmod-sched-cake` (`luci-app-sqm` on GUI editions only; router mode only) |
-| **`doh`** | **DNS-over-HTTPS (IPv4 + IPv6)** — `https-dns-proxy` (`luci-app-https-dns-proxy` on GUI editions only; Cloudflare + Google, no ISP DNS default; router mode only) |
-| **`chr`** | **Non-NTS `chrony` NTP server** (no LuCI on any edition; `sysntpd` disabled; RAM driftfile; **IPv4-only LAN NTP**; router mode only) |
-| **`sqdoh`** | Both **`sq` + `doh`** built in (LuCI apps on GUI editions only; router mode only) |
+| # | Spec | Artifact Name (`gr6011-...`) | Short Name | GUI | Mode | Extras (`SQM` + `DoH` + `Chrony`) | VoIP / FXS |
+|---:|---|---|---|---|---|---|---|
+| **1** | `gui+sqm+doh+rb+chr+voip+nofxs+pon` | **`gui-rb-voip-nofxs`** *(recommended)* | `gui-v-nofxs` | Yes | `r/b` (`fw4`) | **Yes** (`90/90` SQM + LuCI, DoH + LuCI, Chrony CLI) | **`siproxd`** (`MAX_CLIENTS=32`, no FXS) |
+| **2** | `gui+sqm+doh+rb+chr+voip+fxs+pon` *(AIO)* | **`gui-rb-aio-fxs`** *(exp. FXS)* | `gui-aio-fxs` | Yes | `r/b` (`fw4`) | **Yes** (`90/90` SQM + LuCI, DoH + LuCI, Chrony CLI) | `baresip` + FXS *(exp.)* |
+| **3** | `gui+pon+rb` | `gui-rb-bare` | `gui-pon-rb` | Yes | `r/b` (`fw4`) | None | None |
+| **4** | `gui+pon+b` | `gui-bridge` | `gui-pon-b` | Yes | `b` (Bridge only) | None | None |
+| **5** | `hl+pon+bridge` | `headless-bridge-bare` | `hl-pon-bridge` | No | `b` (Bridge only) | None | None |
 
-### 27 Release Editions (`weekly-release.yml` — Mondays at 03:00 UTC, Auto-Incrementing Versions)
-
-Download verified images and `sha256sums` from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases).
-
-| Short Name | Artifact Name (`gr6011-...`) | Web GUI | Mode | Phone / VoIP | Best For |
-|---|---|---|---|---|---|
-| **`gui-v-nofxs`** | **`aio-gui-nofxs`** | Yes | `r/b` (Router / Bridge) | **`siproxd`** (SIP/UDP proxy) | **Recommended:** GUI + router + calling via softphones/IP phones |
-| **`rb-v-nofxs`** | **`headless-rb-voip`** | No | `r/b` (Router / Bridge) | **`siproxd`** (SIP/UDP proxy) | **Recommended headless:** router + calling via softphones/IP phones |
-| **`rb-nofxs`** | `headless-rb-nofxs` | No | `r/b` (Router / Bridge) | None | Headless router / PPPoE without VoIP |
-| **`b-bare`** | `headless-bridge-bare` | No | `b` (Bridge only) | None | Leanest EPON bridge behind your own router |
-| **`gui-fxs`** *(exp.)* | `aio-gui-fxs` | Yes | `r/b` (Router / Bridge) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port with web GUI |
-| **`rb-fxs`** *(exp.)* | `headless-rb-fxs` | No | `r/b` (Router / Bridge) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port (headless) |
-| **`b-fxs`** *(exp.)* | `headless-bridge-fxs` | No | `b` (Bridge only) | FXS + `baresip` *(experimental)* | Testing onboard RJ11 phone port behind a router |
-
-*Firewall policy:* All 25 router (`r/b`) editions (5 base + 20 add-on variants) ship **`firewall4`** (`nftables`, `input=REJECT`, zero legacy `fw3`). Only the 2 bridge-only (`b`) editions omit `firewall4`.
-
-### Router Add-On Suffix Matrix (20 Additional Editions — Total `27`)
-
-Every **router (`r/b`)** base (`gui-v-nofxs`, `gui-fxs`, `rb-v-nofxs`, `rb-nofxs`, `rb-fxs`) also builds with each suffix below (`5 × 4 = 20` new images). **Bridge-only (`b-bare`, `b-fxs`)** editions do not receive `sq`/`doh`/`chr`/`sqdoh`.
-
-| Suffix | Backend Packages | LuCI App (GUI only) | Preconfigured Defaults |
-|---|---|---|---|
-| **`-sq`** | `sqm-scripts`, `kmod-sched-cake` | `luci-app-sqm` *(omitted on headless)* | `pppoe-wan`, **`90000`/`90000` kbit/s (`90/90 Mbps`)**, `layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, `nat dual-dsthost`/`dual-srchost`, flow offloading off |
-| **`-doh`** | `https-dns-proxy` | `luci-app-https-dns-proxy` *(omitted on headless)* | Dual-stack IPv4+IPv6 **Cloudflare** (`5053`) + **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `wan.peerdns='0'` (no ISP DNS), `notrack_dns='0'`, preserves VoIP split-DNS |
-| **`-chr`** | `chrony` *(plain, non-NTS)* | **None** *(no `luci-app-chrony` on any edition)* | `sysntpd` disabled, RAM driftfile (`/var/run/chrony/chrony.drift`), India S1 + PTB/Netnod/TimeNL/HKO/NICT consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`) |
-| **`-sqdoh`** | Both `-sq` + `-doh` | Both `luci-app-sqm` + `luci-app-https-dns-proxy` *(GUI only)* | Combines both preconfigured defaults above |
-
-**Common across all `27` editions:** tiny C11 **`gr6011-tidy`** (threshold-gated RAM/`/tmp` hygiene via cron every 15 min, RAM-only cooldown, zero flash writes), `pon-track`, `gr6011-setup` (defaults `network.wan.mtu='1480'` for `1488 B` PPPoE/VLAN PMTU blackhole safety), `oamd`, dual-stack IPv4/IPv6, zero OpenSSL, zero `fw3`.
-
+### Short-Code Legend & Defaults
+- **`gui`** = lean LuCI (`luci-app-onu` + `uhttpd`/`rpcd`) · **`hl`** = headless CLI/SSH only · **`rb`** = router + bridge (`fw4` `input=REJECT`, PPPoE, `dnsmasq`, IPv4+IPv6) · **`b` / `bridge`** = bridge only (no `fw4`/PPPoE/`dnsmasq`; keeps `odhcp6c` + `odhcpd-ipv6only`).
+- **Built-in GUI router extras** *(Editions 1 & 2 only — omitted on bare & bridge builds)*:
+  - **`sqm`**: `sqm-scripts` + `kmod-sched-cake` + `luci-app-sqm` — preconfigured **`90/90 Mbps`** (`layer_cake.qos`, `pppoe-wan`, overhead `44`, `tcMPU=64`, flow offloading off).
+  - **`doh`**: `https-dns-proxy` + `luci-app-https-dns-proxy` — dual-stack IPv4+IPv6 **Cloudflare (`5053`) + Google (`5054`)**, `noresolv='1'`, `wan.peerdns='0'` (no ISP DNS default), `notrack_dns='0'`, preserves VoIP split-DNS.
+  - **`chr`**: plain non-NTS **`chrony`** *(no `luci-app-chrony`)* — `sysntpd` disabled, RAM driftfile (`/var/run/chrony/chrony.drift`), India S1 + metrology S1 consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`).
+- **VoIP:** **`nofxs`** uses `siproxd` (plain SIP over UDP, zero ISP creds on router); **`fxs`** *(experimental)* uses `baresip` + `rtkfxs.so` (`libmbedtls21`).
+- **Included in all 5 editions:** `oamd`, dual-stack IPv4/IPv6, `pon-track`, **`gr6011-tidy`** (C11 threshold-gated RAM/`/tmp` hygiene cron every 15 min, zero flash wear), `gr6011-setup` (`wan.mtu='1480'` default to prevent `1488 B` PPPoE/VLAN PMTU blackholes), `green:wan` LED + reset button, zero OpenSSL, zero `fw3`.
 
 ---
 
@@ -98,7 +70,7 @@ Every **router (`r/b`)** base (`gui-v-nofxs`, `gui-fxs`, `rb-v-nofxs`, `rb-nofxs
 | **LAN GbE (`lan1`)** | **Verified (`v15`)** | Port 3 / PHY 3, factory MAC read from `mtd3:config_hs.xml`, `eth0` IRQ `26` pinned to `CPU1`. Peak `iperf3`: **`645 Mbps` RX / `468 Mbps` TX / `591 Mbps` bidir**, `0` drops, `~40 °C`. |
 | **BOSA I2C & DDM (`GN25L95`)** | **Verified (`v12`/`v20`)** | Native zero-phantom `i2c-0` (`mst1`, `IO_MODE_EN` `BIT(12)`, `50: UU`), `hwmon0` DDM, read-only cold-boot `mtd3:rtkbosa_k.bin` loader (`gr6011-bosa`). |
 | **EPON + CTC OAM + PPPoE** | **Verified (`v27` / Phase 6)** | `SDS_CFG=0x0c`, `IO_GPIO_EN=0x3c`, `gpio0-2` `tx-disable-gpios` (`laser=0` default), `PBO_US` scheduler, `oamd` (`CTC 0x30`), dual-stack IPv4 + IPv6 PD on `pon0.<VLAN>`. Live-tested `101 Mbps` HTTP (`~5–7 ms` ping, `2.5 h` soak `0` deregs / `0` FEC errors). |
-| **VoIP (`siproxd`, no-FXS)** | **Default in `gui-v-nofxs` & `rb-v-nofxs`** | Plain SIP/UDP proxy (`CONFIG_SIPROXD_MAX_CLIENTS=32`, RTP `7070-7089`), wired into `gr6011-setup`, `95-gr6011-voip-routes`, and `fw4` `voip` zone — zero ISP SIP creds on router. |
+| **VoIP (`siproxd`, no-FXS)** | **Default in `gui-rb-voip-nofxs`** | Plain SIP/UDP proxy (`CONFIG_SIPROXD_MAX_CLIENTS=32`, RTP `7070-7089`), wired into `gr6011-setup`, `95-gr6011-voip-routes`, and `fw4` `voip` zone — zero ISP SIP creds on router. |
 | **GPON (`O1 -> O5` + OMCI)** | **Experimental / Untested** | MAC wakes (`O1_INITIAL`), PBO `INIT_DONE=1`, `/dev/pon0omci0` exposed — PLOAM/GEM/OMCI activation is incomplete and untested (no GPON line available). See [`docs/GPON-PORTING-GUIDE.md`](docs/GPON-PORTING-GUIDE.md). |
 | **FXS (`DUSLIC XS` RJ11)** | **Experimental (`v42` / Phase 6)** | `/dev/rtkfxs0` (`0600`), `S97gr6011-dxs-cal`, `rtkfxs_selftest --loopback` `PASS` (`997–998/1000`), `baresip 4.9.0` (`libmbedcrypto`, `~1.9 MiB` RSS). Tricky to set up and breaks easily — requires local vendor DXS blobs. |
 | **UX & CLI Tools** | **Verified (Phase 6)** | `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`), C11 **`pon-track`**, **`gr6011-setup`** wizard, `95-gr6011-voip-routes`, `0600` configs. |
@@ -165,8 +137,8 @@ Pinned OpenWrt commit: **`b4e9ce1383970bbc50b59e082eefb453ff5f34e3`** (`Linux 6.
 ```sh
 git clone https://github.com/Mr-T-443/digisol-gr6011-openwrt.git
 cd digisol-gr6011-openwrt
-./scripts/build-local.sh gr6011-aio-gui-nofxs-sqdoh.config   # recommended GUI + siproxd
-# ./scripts/build-local.sh gr6011-headless-rb-voip.config
+./scripts/build-local.sh gr6011-gui-rb-voip-nofxs.config   # recommended GUI + siproxd
+# ./scripts/build-local.sh gr6011-gui-rb-bare.config
 # ./scripts/build-local.sh gr6011-initramfs.config     # RAM-boot diagnostics (devmem)
 ```
 

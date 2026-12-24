@@ -5,9 +5,9 @@ set -euo pipefail
 # Matches .github/workflows/build-openwrt.yml and .github/workflows/weekly-release.yml.
 #
 # Usage:
-#   ./scripts/build-local.sh [gr6011-squashfs.config|gr6011-full-fxs.config|gr6011-pon-only.config|gr6011-initramfs.config] [workdir]
+#   ./scripts/build-local.sh [gr6011-gui-rb-voip-nofxs.config|gr6011-gui-rb-aio-fxs.config|gr6011-gui-rb-bare.config|gr6011-gui-bridge.config|gr6011-headless-bridge-bare.config|gr6011-initramfs.config] [workdir]
 
-CONFIG_FILE="${1:-gr6011-aio-gui-nofxs-sqdoh.config}"
+CONFIG_FILE="${1:-gr6011-gui-rb-voip-nofxs.config}"
 WORKDIR="${2:-$PWD/build-openwrt}"
 OPENWRT_COMMIT="${OPENWRT_COMMIT:-b4e9ce1383970bbc50b59e082eefb453ff5f34e3}"
 LUCI_ONU_REPO="https://github.com/Mr-T-443/luci-app-onu.git"
@@ -99,7 +99,7 @@ cmp -s "${REPO_ROOT}/openwrt-port/target/linux/realtek/files-6.18/include/uapi/l
 git -C "${OW}" apply "${REPO_ROOT}/openwrt-port/phase1.patch"
 
 # Apply GR6011-only kernel slimming fragment on release editions (leaves initramfs/other boards intact).
-if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ] && [ "${CONFIG_FILE}" != "gr6011-squashfs.config" ]; then
+if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ]; then
   if [ -f "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" ]; then
     cat "${REPO_ROOT}/openwrt-port/config/gr6011-kernel-slim.frag" >> "${OW}/target/linux/realtek/rtl960x/config-6.18"
   fi
@@ -113,7 +113,7 @@ fi
 
 # For pon-only builds, cleanly disable kernel FXS drivers in config-6.18 after applying phase1.patch.
 case "${CONFIG_FILE}" in
-  *pon-only*|*nofxs*|*bridge-bare*|*rb-voip*)
+  *nofxs*|*rb-bare*|*bridge*)
   sed -i \
     -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
     -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \

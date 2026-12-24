@@ -35,8 +35,8 @@ done
 edition="unknown"
 [ -r "$edition_file" ] && IFS= read -r edition < "$edition_file"
 case "$edition" in
-	headless-bridge-*) default_bridge=yes; default_rb=no ;;
-	headless-rb-*) default_bridge=no; default_rb=yes ;;
+	*bridge*) default_bridge=yes; default_rb=no ;;
+	*rb-*) default_bridge=no; default_rb=yes ;;
 	*) default_bridge=no; default_rb=no ;;
 esac
 has_ppp=no
@@ -47,7 +47,7 @@ has_baresip=no
 [ -x /usr/bin/baresip ] && has_baresip=yes
 has_voip=no
 case "$edition" in
-	aio-gui-fxs|aio-gui-nofxs|headless-bridge-fxs|headless-rb-fxs|headless-rb-voip|full-fxs-voip) has_voip=yes ;;
+	gui-rb-voip-nofxs|gui-rb-aio-fxs) has_voip=yes ;;
 esac
 { [ "$has_baresip" = yes ] || [ "$has_siproxd" = yes ]; } && has_voip=yes
 

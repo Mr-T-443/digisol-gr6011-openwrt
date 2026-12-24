@@ -4,7 +4,7 @@ This guide covers clean, from-scratch configuration of **DIGISOL DG-GR6011** Ope
 
 > **Important warnings**
 > - **GPON is early stage and untested.** Only **EPON** is verified on live silicon.
-> - **Onboard FXS (RJ11 phone port) is experimental** and fragile. For reliable voice calling, use **`aio-gui-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**, which ship **`siproxd`** (`MAX_CLIENTS=32`, plain SIP over UDP, zero ISP SIP credentials stored on the router).[^tls]
+> - **Onboard FXS (RJ11 phone port) is experimental** and fragile. For reliable voice calling, use **`gui-rb-voip-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**, which ship **`siproxd`** (`MAX_CLIENTS=32`, plain SIP over UDP, zero ISP SIP credentials stored on the router).[^tls]
 > - Keep optical TX (`gr6011.pon.laser`) at **`0`** until fiber or an optical attenuator is connected.
 > - Never write to `boot`, `env`, `env2`, `config` (`mtd3`), or `opt3`, and never run `saveenv`.
 
@@ -12,17 +12,15 @@ This guide covers clean, from-scratch configuration of **DIGISOL DG-GR6011** Ope
 
 ---
 
-## 1. Choose Your Edition
+## 1. Choose Your Edition (5 Clean Editions)
 
-| Short Name | Artifact Name | Web GUI | Mode | Voice Stack | Best For |
-|---|---|---|---|---|---|
-| **`gui-v-nofxs`** | **`aio-gui-nofxs`** *(recommended)* | LuCI (`luci-app-onu`, `luci-app-firewall`) | Router + Bridge (`fw4`) | `siproxd` (`MAX_CLIENTS=32`) | Most users (GUI + PPPoE + IPv4/IPv6 + LAN softphones) |
-| **`rb-v-nofxs`** | **`headless-rb-voip`** *(recommended headless)* | CLI / SSH only | Router + Bridge (`fw4`) | `siproxd` (`MAX_CLIENTS=32`) | Minimal RAM router + LAN softphones |
-| **`rb-nofxs`** | `headless-rb-nofxs` | CLI / SSH only | Router + Bridge (`fw4`) | None | Headless PPPoE router without VoIP |
-| **`b-bare`** | `headless-bridge-bare` | CLI / SSH only | Bridge only (no `fw4`) | None | Pure EPON bridge behind your own router |
-| **`gui-fxs`** *(exp.)* | `aio-gui-fxs` | LuCI | Router + Bridge (`fw4`) | `baresip` + `rtkfxs.so` | Experimental RJ11 FXS testing with GUI |
-| **`rb-fxs`** *(exp.)* | `headless-rb-fxs` | CLI / SSH only | Router + Bridge (`fw4`) | `baresip` + `rtkfxs.so` | Experimental RJ11 FXS testing (headless) |
-| **`b-fxs`** *(exp.)* | `headless-bridge-fxs` | CLI / SSH only | Bridge only (no `fw4`) | `baresip` + `rtkfxs.so` | Experimental FXS behind another router |
+| # | Spec | Artifact Name | Short Name | Voice / Extras | Best For |
+|---:|---|---|---|---|---|
+| **1** | `gui+sqm+doh+rb+chr+voip+nofxs+pon` | **`gui-rb-voip-nofxs`** *(recommended)* | `gui-v-nofxs` | `siproxd` (`MAX_CLIENTS=32`) + SQM `90/90` + DoH + Chrony | Most users (GUI + PPPoE + calling via softphones/IP phones) |
+| **2** | `gui+sqm+doh+rb+chr+voip+fxs+pon` *(AIO)* | **`gui-rb-aio-fxs`** *(exp.)* | `gui-aio-fxs` | `baresip` + FXS *(exp.)* + SQM `90/90` + DoH + Chrony | Testing experimental onboard RJ11 phone port with full router stack |
+| **3** | `gui+pon+rb` | `gui-rb-bare` | `gui-pon-rb` | None (bare GUI router) | Lean GUI router without VoIP/SQM/DoH/Chrony |
+| **4** | `gui+pon+b` | `gui-bridge` | `gui-pon-b` | None (GUI bridge only, no `fw4`) | Bridge behind your own router while keeping web ONU status |
+| **5** | `hl+pon+bridge` | `headless-bridge-bare` | `hl-pon-bridge` | None (headless bridge only, no `fw4`) | Minimum RAM/flash pure EPON bridge |
 
 ---
 
@@ -68,7 +66,7 @@ All sensitive config files are locked to mode `0600` automatically.
 
 ## 4. Method B — Manual CLI / UCI Configuration (Router + `siproxd` Editions)
 
-This applies cleanly to **`aio-gui-nofxs` (`gui-v-nofxs`)** and **`headless-rb-voip` (`rb-v-nofxs`)** after a factory reset.
+This applies cleanly to **`gui-rb-voip-nofxs` (`gui-v-nofxs`)** and **`headless-rb-voip` (`rb-v-nofxs`)** after a factory reset.
 
 ### 4.1 EPON Identity & Laser (Keep Distinct MACs)
 
@@ -228,7 +226,7 @@ done
 
 ---
 
-## 5. Method C — LuCI Web GUI (`aio-gui-nofxs` / `gui-v-nofxs`)
+## 5. Method C — LuCI Web GUI (`gui-rb-voip-nofxs` / `gui-v-nofxs`)
 
 Open `http://192.168.3.1`:
 1. **Network → Interfaces → Devices:** Add two **802.1Q VLAN** devices on `pon0` for `<WAN_VLAN_ID>` (setting MAC `<WAN_PPPOE_MAC>` and egress QoS `0:<WAN_VLAN_PRI>`) and `<VOIP_VLAN_ID>` (egress QoS `0:<VOIP_VLAN_PRI>`).

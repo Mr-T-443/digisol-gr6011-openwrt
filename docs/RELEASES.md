@@ -1,53 +1,41 @@
-# DIGISOL DG-GR6011 Release Editions & Weekly Auto-Builds
+# DIGISOL DG-GR6011 Release Editions & Auto-Builds
 
-Twenty-seven lean OpenWrt (7 base + 20 router add-on variants) (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE, pinned snapshot `b4e9ce1`) editions are built for the **DIGISOL DG-GR6011** (`~52.5 MiB` usable RAM, `14.5 MiB` `firmware` partition, **EPON only** — GPON `O1 -> O5` untested; contributors see [`GPON-PORTING-GUIDE.md`](GPON-PORTING-GUIDE.md)).
+Five clean OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`, `mips_24kc_musl` BE, pinned snapshot `b4e9ce1`) editions are built for the **DIGISOL DG-GR6011** (`~52.5 MiB` usable RAM, `14.5 MiB` `firmware` partition, **EPON only** — GPON `O1 -> O5` untested; see [`GPON-PORTING-GUIDE.md`](GPON-PORTING-GUIDE.md)).
 
-Every edition includes:
-- **Minimal flash & RAM defaults:** `-Os` kernel (`CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE=y`), `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 512` GMAC rings (`eth0` IRQ `26` pinned to `CPU1`), `vm.min_free_kbytes=2048`, `stp='0'`, `packet_steering='0'`, C-only `i2c-tools`, and **zero** `CONFIG_DEVMEM`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, or `libopenssl`.
-- **Full dual-stack IPv4 + IPv6 client support:** `odhcp6c` (DHCPv6 + PD client) and `odhcpd-ipv6only` (RA/SLAAC/DHCPv6 server), `network.lan.ip6assign='60'`, `dhcp.lan.{ra,dhcpv6}='server'`, `dhcp.lan.ra_slaac='1'`, `ra_flags='managed-config' 'other-config'`, `dhcp.wan.ignore='1'`, and `filter_aaaa='0'` where `dnsmasq` is installed (serving both delegated public ISP prefixes and ULA to LAN clients).
-- **Hardware UX & common CLI tools:** `green:wan` (`pon0` `netdev`) + `green:power` LEDs, `btn,reset` (`gpio1-5`, `kmod-gpio-button-hotplug`), `oamd`, tiny C11 **`pon-track`**, and interactive EPON wizard **`gr6011-setup`** (sets `0600` on `/etc/config/gr6011`, `/etc/config/network`, and `/etc/baresip/{config,accounts}`).
-- **VoIP stack split:**
-  - **Recommended no-FXS VoIP (`aio-gui-nofxs` / `gui-v-nofxs`, `headless-rb-voip` / `rb-v-nofxs`):** Ships **`siproxd`** (`CONFIG_SIPROXD_MAX_CLIENTS=32`, RTP `7070-7089`, zero ISP SIP creds on router) — clean, lightweight SIP/UDP proxy for softphones/IP phones over LAN (replaces `baresip` post-`8ca34b8`).
-  - **Experimental FXS (`*-fxs`):** Ships OpenSSL-free `baresip 4.9.0` + `baresip-mod-rtkfxs` (`libre 4.9.0` linked against `libmbedtls21` via `strip-openssl.py`, `VmRSS ~1.9 MiB`). Experimental — tricky to configure and can break easily.
-- **GPON warning:** **EPON only** is verified; GPON (`O1 -> O5` + OMCI) is very early stage and untested (no GPON hardware available).
+Every edition keeps slim flash/RAM defaults (`-Os` kernel, `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 512` GMAC rings, `eth0` IRQ `26` on `CPU1`, `vm.min_free_kbytes=2048`, `net.ipv4.tcp_mtu_probing=1`, `stp='0'`, `packet_steering='0'`, C-only `i2c-tools`, and **zero** `CONFIG_DEVMEM`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, `fw3`, or OpenSSL).
 
-> **Verify checksums before flashing:** Always run `sha256sum -c sha256sums`, confirm hardware revision first, and keep your original `16 MiB` SPI NOR backup safe. After `sysupgrade -n`, allow ~45–60 s on first boot for JFFS2 `/overlay` formatting on `mtd7`. For first-time stock-to-OpenWrt installation, see [`INSTALLATION.md`](INSTALLATION.md).
+> **Verify checksums before flashing:** Run `sha256sum -c sha256sums`, keep your original `16 MiB` SPI NOR backup safe, and allow ~45–60 s on first boot after `sysupgrade -n` for JFFS2 `/overlay` formatting on `mtd7`. See [`INSTALLATION.md`](INSTALLATION.md).
 
 ---
 
-## 7-Edition Release Matrix (Phase 6 — Dual-Stack IPv4/IPv6, Slim Defaults)
+## 5-Edition Streamlined Lineup (Next Release: `v0.1.3`)
 
-| Short Name | Edition (Artifact Name) | Config File | GUI (`luci-app-onu`) | FXS (`/dev/rtkfxs0`) | VoIP Stack | Route Stack (`fw4`/`ppp`/`dnsmasq`) | Default Mode |
-|---|---|---|---|---|---|---|---|
-| **`gui-v-nofxs`** | **`aio-gui-nofxs`** *(rec.)* | `gr6011-aio-gui-nofxs.config` | Lean LuCI + `luci-app-firewall` | No | **`siproxd`** (`MAX_CLIENTS=32`) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Bridge |
-| **`rb-v-nofxs`** | **`headless-rb-voip`** *(rec.)* | `gr6011-headless-rb-voip.config` | No | No | **`siproxd`** (`MAX_CLIENTS=32`) | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Router / Bridge |
-| **`rb-nofxs`** | `headless-rb-nofxs` | `gr6011-headless-rb-nofxs.config` | No | No | None | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Router / Bridge |
-| **`b-bare`** | `headless-bridge-bare` | `gr6011-headless-bridge-bare.config` | No | No | None | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge only |
-| **`gui-fxs`** *(exp.)* | `aio-gui-fxs` | `gr6011-aio-gui-fxs.config` | Lean LuCI + `luci-app-firewall` | Experimental + `rtkfxs-selftest` | `baresip` + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq` + `iperf3`) | Router / Bridge |
-| **`rb-fxs`** *(exp.)* | `headless-rb-fxs` | `gr6011-headless-rb-fxs.config` | No | Experimental + `rtkfxs-selftest` | `baresip` + `rtkfxs.so` | Yes (`fw4` `input=REJECT` + `ppp` + `dnsmasq`) | Router / Bridge |
-| **`b-fxs`** *(exp.)* | `headless-bridge-fxs` | `gr6011-headless-bridge-fxs.config` | No | Experimental + `rtkfxs-selftest` | `baresip` + `rtkfxs.so` | None *(keeps `odhcp6c` + `odhcpd-ipv6only`)* | Bridge only |
+| # | Spec | Artifact Name | Short Name | Config File | GUI | Mode / `fw4` | Router Extras (`SQM`+`DoH`+`Chrony`) | VoIP / FXS |
+|---:|---|---|---|---|---|---|---|---|
+| **1** | `gui+sqm+doh+rb+chr+voip+nofxs+pon` | **`gui-rb-voip-nofxs`** *(rec.)* | `gui-v-nofxs` | `gr6011-gui-rb-voip-nofxs.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | **SQM `90/90` + LuCI, DoH + LuCI, non-NTS Chrony (CLI)** | **`siproxd`** (`MAX_CLIENTS=32`, no FXS) |
+| **2** | `gui+sqm+doh+rb+chr+voip+fxs+pon` *(AIO)* | **`gui-rb-aio-fxs`** *(exp.)* | `gui-aio-fxs` | `gr6011-gui-rb-aio-fxs.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | **SQM `90/90` + LuCI, DoH + LuCI, non-NTS Chrony (CLI)** | `baresip` + FXS *(exp.)* |
+| **3** | `gui+pon+rb` | `gui-rb-bare` | `gui-pon-rb` | `gr6011-gui-rb-bare.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | None | None |
+| **4** | `gui+pon+b` | `gui-bridge` | `gui-pon-b` | `gr6011-gui-bridge.config` | Yes (`luci-app-onu` only) | `b` (Bridge only, no `fw4`) | None | None |
+| **5** | `hl+pon+bridge` | `headless-bridge-bare` | `hl-pon-bridge` | `gr6011-headless-bridge-bare.config` | No | `b` (Bridge only, no `fw4`) | None | None |
 
-*Code legend:* `aio`/`gui` = LuCI web UI · `headless` = SSH/CLI only · `r/b` (`rb`) = router + bridge (`fw4`/PPPoE/`dnsmasq`) · `b` = bridge only (no `fw4`/PPPoE/`dnsmasq`) · `nofxs` = no RJ11 phone port · `fxs` = experimental RJ11 phone port · `v`/`voip` = SIP/UDP calling via `siproxd` · `bare` = bare-metal bridge.
+### Built-In Router Extra Defaults (Editions 1 & 2 Only)
+- **SQM (`sqm-scripts` + `kmod-sched-cake` + `luci-app-sqm`):** `pppoe-wan`, **`90000`/`90000` kbit/s (`90/90 Mbps`)**, `layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, `nat dual-dsthost`/`dual-srchost`, flow offloading disabled.
+- **DoH (`https-dns-proxy` + `luci-app-https-dns-proxy`):** dual-stack IPv4+IPv6 **Cloudflare (`5053`) + Google (`5054`)**, `force_ip_family='auto'`, `noresolv='1'`, `wan.peerdns='0'` (no ISP DNS by default), `notrack_dns='0'`, preserves VoIP split-DNS.
+- **Chrony (`chrony`, plain non-NTS, NO `luci-app-chrony`):** `sysntpd` disabled, RAM driftfile (`/var/run/chrony/chrony.drift`), India S1 + PTB/Netnod/TimeNL/HKO/NICT consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`).
 
-*Firewall policy:* All 5 router/standalone editions (`aio-gui-*` with `luci-app-firewall` and `headless-rb-*`) plus legacy router configs include `firewall4` (`nftables`, `input=REJECT` default, zero legacy `fw3`). Only the 2 bridge-only editions (`headless-bridge-fxs`, `headless-bridge-bare`) omit `firewall4`.
+### Common CLI Tools in All 5 Editions
+- **`pon-track`**: tiny C11 `chronyc tracking`-style EPON telemetry CLI (zero external libs).
+- **`gr6011-tidy`**: tiny C11 threshold-gated RAM, conntrack & `/tmp` hygiene helper scheduled every 15 min via cron (RAM-only cooldown, drops pagecache only below `8 MiB` `MemAvailable` and slab only if still below `5 MiB`, zero SPI-NOR wear).
+- **`gr6011-setup`**: interactive EPON-only onboarding wizard (`0600` configs, sets `wan.mtu='1480'` for `1488 B` PPPoE/VLAN PMTU blackhole safety, keeps `wan.peerdns='0'` / `noresolv='1'` when DoH is installed).
 
-### Router Add-On Suffix Matrix (20 Additional Editions — Total `27`)
+---
 
-Every **router (`r/b`)** base (`gui-v-nofxs`, `gui-fxs`, `rb-v-nofxs`, `rb-nofxs`, `rb-fxs`) also builds with each suffix below (`5 × 4 = 20` new images). **Bridge-only (`b-bare`, `b-fxs`)** editions do not receive `sq`/`doh`/`chr`/`sqdoh`.
+## Previous Release `v0.1.2` (Historical 27-Edition Matrix — GH `51461661043`, 27/27 Green)
 
-| Suffix | Backend Packages | LuCI App (GUI only) | Preconfigured Defaults |
-|---|---|---|---|
-| **`-sq`** | `sqm-scripts`, `kmod-sched-cake` | `luci-app-sqm` *(omitted on headless)* | `pppoe-wan`, **`90000`/`90000` kbit/s (`90/90 Mbps`)**, `layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, `nat dual-dsthost`/`dual-srchost`, flow offloading off |
-| **`-doh`** | `https-dns-proxy` | `luci-app-https-dns-proxy` *(omitted on headless)* | Dual-stack IPv4+IPv6 **Cloudflare** (`5053`) + **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `wan.peerdns='0'` (no ISP DNS), `notrack_dns='0'`, preserves VoIP split-DNS |
-| **`-chr`** | `chrony` *(plain, non-NTS)* | **None** *(no `luci-app-chrony` on any edition)* | `sysntpd` disabled, RAM driftfile (`/var/run/chrony/chrony.drift`), India S1 + PTB/Netnod/TimeNL/HKO/NICT consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`) |
-| **`-sqdoh`** | Both `-sq` + `-doh` | Both `luci-app-sqm` + `luci-app-https-dns-proxy` *(GUI only)* | Combines both preconfigured defaults above |
-
-**Common across all `27` editions:** tiny C11 **`gr6011-tidy`** (threshold-gated RAM/`/tmp` hygiene via cron every 15 min, RAM-only cooldown, zero flash writes), `pon-track`, `gr6011-setup` (defaults `network.wan.mtu='1480'` for `1488 B` PPPoE/VLAN PMTU blackhole safety), `oamd`, dual-stack IPv4/IPv6, zero OpenSSL, zero `fw3`.
-
-### Common CLI Tools in All 27 Editions
-- **`gr6011-tidy`** (`gr6011-tidy -s`, `-q`, `-f`, `--dry-run`): tiny C11 threshold-gated RAM, conntrack & `/tmp` hygiene helper scheduled every 15 min via cron (RAM-only cooldown, drops pagecache only when `MemAvailable < 8 MiB` and slab only if still `< 5 MiB`, zero SPI-NOR wear).
-- **`pon-track`** (`pon-track`, `pon-track -w [SEC]`, `pon-track -c`): standalone C11 utility (`chronyc tracking`-style aligned EPON optical/OAM/FEC/IRQ/RAM status; zero external libs, zero `libm`, zero forks).
-- **`gr6011-setup`**: interactive EPON-only onboarding wizard prompting for WAN PPPoE MAC, PPPoE username/password (blank = L2 bridge), Internet VLAN ID + 802.1p priority, optional VoIP (phone user, password, VLAN ID + priority, SIP host, port on VoIP builds), and explicit laser TX opt-in (`0600` configs, no logged secrets). Configures `network.lan.ip6assign='60'`, removes static `network.wan6` so PPPoE `ipv6='auto'` owns dynamic `wan_6`, enables `odhcpd` RA/SLAAC/DHCPv6, and enforces `firewall.@defaults[0].input='REJECT'` when `fw4` is present.
+Published at [`releases/tag/v0.1.2`](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases/tag/v0.1.2) (`56` assets; all 27 passed `sha256sum` & OpenSSL-free manifest checks). Consolidated into the **5 clean editions** above for `v0.1.3+`. Reference sizes from `v0.1.2`:
+- `aio-gui-nofxs`: `6,074,639 B` (`115` pkgs) · `aio-gui-nofxs-sqdoh`: `6,758,671 B` (`129` pkgs) · `aio-gui-nofxs-chr`: `6,197,519 B` (`117` pkgs)
+- `aio-gui-fxs-sqdoh`: `7,586,063 B` (`131` pkgs) · `aio-gui-fxs-chr`: `6,959,375 B` (`119` pkgs)
+- `headless-bridge-bare`: `4,641,039 B` (`56` pkgs)
 
 ---
 

@@ -14,7 +14,7 @@ on:
       config_file:
         description: 'Config fragment under openwrt-port/config/'
         required: false
-        default: 'gr6011-aio-gui-nofxs-sqdoh.config'
+        default: 'gr6011-gui-rb-voip-nofxs.config'
         type: string
 
 permissions:
@@ -22,12 +22,12 @@ permissions:
   actions: write
 
 concurrency:
-  group: build-openwrt-${{ github.ref }}-${{ github.event.inputs.config_file || 'gr6011-aio-gui-nofxs-sqdoh.config' }}
+  group: build-openwrt-${{ github.ref }}-${{ github.event.inputs.config_file || 'gr6011-gui-rb-voip-nofxs.config' }}
   cancel-in-progress: true
 
 env:
   OPENWRT_COMMIT: b4e9ce1383970bbc50b59e082eefb453ff5f34e3
-  CONFIG_FILE: ${{ github.event.inputs.config_file || 'gr6011-aio-gui-nofxs-sqdoh.config' }}
+  CONFIG_FILE: ${{ github.event.inputs.config_file || 'gr6011-gui-rb-voip-nofxs.config' }}
   CCACHE_DIR: ${{ github.workspace }}/openwrt/.ccache
   CCACHE_MAXSIZE: 5G
   CCACHE_COMPRESS: '1'
@@ -93,7 +93,7 @@ jobs:
             openwrt-feeds-
 
       - name: Cache OpenWrt telephony feed
-        if: contains(github.event.inputs.config_file || '', 'voip') || contains(github.event.inputs.config_file || '', 'aio-gui') || contains(github.event.inputs.config_file || '', 'headless-bridge-fxs') || contains(github.event.inputs.config_file || '', 'headless-rb-fxs') || contains(github.event.inputs.config_file || '', 'headless-rb-voip')
+        if: contains(github.event.inputs.config_file || 'gr6011-gui-rb-voip-nofxs.config', 'voip') || contains(github.event.inputs.config_file || '', 'aio-fxs')
         uses: actions/cache@v6
         with:
           path: openwrt/feeds/telephony
@@ -164,7 +164,7 @@ jobs:
             openwrt/package/baresip-mod-rtkfxs/src/rtkfxs.h
 
           git -C openwrt apply ../openwrt-port/phase1.patch
-          if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ] && [ "${CONFIG_FILE}" != "gr6011-squashfs.config" ]; then
+          if [ "${CONFIG_FILE}" != "gr6011-initramfs.config" ]; then
             if [ -f openwrt-port/config/gr6011-kernel-slim.frag ]; then
               cat openwrt-port/config/gr6011-kernel-slim.frag >> openwrt/target/linux/realtek/rtl960x/config-6.18
             fi
@@ -178,7 +178,7 @@ jobs:
             grep '^FEATURES' openwrt/target/linux/realtek/rtl960x/target.mk
           fi
           case "${CONFIG_FILE}" in
-            *pon-only*|*nofxs*|*bridge-bare*|*rb-voip*)
+            *nofxs*|*rb-bare*|*bridge*)
             sed -i \
               -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
               -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
