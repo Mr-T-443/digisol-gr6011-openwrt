@@ -4,7 +4,7 @@ This guide covers clean, from-scratch configuration of **DIGISOL DG-GR6011** Ope
 
 > **Important warnings**
 > - **GPON is early stage and untested.** Only **EPON** is verified on live silicon.
-> - **Onboard FXS (RJ11 phone port) is experimental** and fragile. For reliable voice calling, use **`gui-rb-voip-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**, which ship **`siproxd`** (`MAX_CLIENTS=32`, plain SIP over UDP, zero ISP SIP credentials stored on the router).[^tls]
+> - **Onboard FXS (RJ11 phone port) is experimental** and fragile. For reliable voice calling, use **`gui-rb-voip-nofxs` (`gui-v-nofxs`)**, which ships **`siproxd`** (`MAX_CLIENTS=32`, plain SIP over UDP, zero ISP SIP credentials stored on the router).[^tls]
 > - Keep optical TX (`gr6011.pon.laser`) at **`0`** until fiber or an optical attenuator is connected.
 > - Never write to `boot`, `env`, `env2`, `config` (`mtd3`), or `opt3`, and never run `saveenv`.
 
@@ -32,6 +32,7 @@ Collect these from your ISP or existing working router before starting:
 |---|---|---|
 | `<EPON_MAC_CLONE>` | `xx:xx:xx:xx:xx:01` | ONU device/OAM MAC (used on `pon0` / `gr6011.pon.epon_mac`) |
 | `<WAN_PPPOE_MAC>` | `xx:xx:xx:xx:xx:02` | PPPoE VLAN MAC (keep distinct from `<EPON_MAC_CLONE>` if ISP binds both) |
+| `<VOIP_MAC>` | `xx:xx:xx:xx:xx:03` | Distinct VoIP VLAN MAC on `pon0.<VOIP_VLAN_ID>` (stock units typically assign 3 consecutive MACs: device/EPON, PPPoE, VoIP) |
 | `<WAN_VLAN_ID>` / `<WAN_VLAN_PRI>` | `202` / `0` | Internet 802.1Q VLAN ID and 802.1p priority |
 | `<PPPOE_USERNAME>` / `<PPPOE_PASSWORD>` | ISP login | Leave blank for bridge-only setups |
 | `<PPPOE_SERVICE>` | `isp-service` | Optional PPPoE service name (leave blank if unused) |
@@ -57,7 +58,7 @@ The wizard prompts for:
 1. WAN PPPoE MAC (`<WAN_PPPOE_MAC>`) — distinct from `epon_mac`.
 2. PPPoE username, password, optional service name (or leave blank for L2 bridge mode).
 3. Internet VLAN ID and 802.1p priority.
-4. Optional VoIP setup (on `siproxd` builds, configures zero-credential proxy on `pon0.<VOIP_VLAN_ID>` with RTP `7070-7089` and `fw4` `voip` zone).
+4. Optional VoIP setup (on `siproxd` builds, configures zero-credential proxy on `pon0.<VOIP_VLAN_ID>` with optional distinct `<VOIP_MAC>`, RTP `7070-7089`, and `fw4` `voip` zone).
 5. Explicit optical laser opt-in (`laser=1` only with fiber or an attenuator attached).
 
 All sensitive config files are locked to mode `0600` automatically.
@@ -66,7 +67,7 @@ All sensitive config files are locked to mode `0600` automatically.
 
 ## 4. Method B — Manual CLI / UCI Configuration (Router + `siproxd` Editions)
 
-This applies cleanly to **`gui-rb-voip-nofxs` (`gui-v-nofxs`)** and **`headless-rb-voip` (`rb-v-nofxs`)** after a factory reset.
+This applies cleanly to **`gui-rb-voip-nofxs` (`gui-v-nofxs`)** after a factory reset.
 
 ### 4.1 EPON Identity & Laser (Keep Distinct MACs)
 
@@ -75,6 +76,7 @@ uci set gr6011.pon=pon
 uci set gr6011.pon.mode='epon'
 uci set gr6011.pon.epon_mac='<EPON_MAC_CLONE>'
 uci set gr6011.pon.wan_mac='<WAN_PPPOE_MAC>'
+set gr6011.pon.voip_mac='<VOIP_MAC>'
 uci set gr6011.pon.topology='pppoe'
 uci set gr6011.pon.laser='1'   # ONLY with fiber/attenuator connected
 uci commit gr6011
@@ -132,6 +134,7 @@ set network.pon0_voip.type='8021q'
 set network.pon0_voip.ifname='pon0'
 set network.pon0_voip.vid='<VOIP_VLAN_ID>'
 set network.pon0_voip.name='pon0.<VOIP_VLAN_ID>'
+set network.pon0_voip.macaddr='<VOIP_MAC>'
 delete network.pon0_voip.egress_qos_mapping
 add_list network.pon0_voip.egress_qos_mapping='0:<VOIP_VLAN_PRI>'
 
@@ -308,15 +311,20 @@ After reboot, re-run `pon-track`, verify `mount | grep overlay` still shows `/de
 
 ---
 
-## 11. Router Add-On Editions (`-sq`, `-doh`, `-chr`, `-sqdoh`) & `gr6011-tidy`
+## 11. Built-In Router Extras (`SQM`, `DoH`, `Chrony`) & `gr6011-tidy`
 
-Router-mode bases (`aio-gui-*`, `headless-rb-*`) also ship preconfigured add-on images (bridge-only editions stay unchanged):
+Both GUI router VoIP editions (**`gui-rb-voip-nofxs`** and **`gui-rb-aio-fxs`**) bundle these preconfigured extras by default (omitted on `gui-rb-bare`, `gui-bridge`, and `headless-bridge-bare`):
 
-- **`-sq` (`sqm-scripts` + `kmod-sched-cake`, `luci-app-sqm` on GUI only):** preconfigured at `90/90 Mbps` (`90000`/`90000` kbit/s) on `pppoe-wan` (`layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, flow offloading off). Adjust `sqm.wan.download` / `sqm.wan.upload` to ~90% of your measured line rate.
-- **`-doh` (`https-dns-proxy`, `luci-app-https-dns-proxy` on GUI only):** preconfigured with dual-stack IPv4+IPv6 **Cloudflare** (`5053`) and **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `network.wan.peerdns='0'` (no ISP DNS by default), and `notrack_dns='0'`. Per-domain `server=/<VOIP_DNS_DOMAIN>/...` entries added by `95-gr6011-voip-routes` remain intact.
-- **`-chr` (`chrony`, plain non-NTS, NO LuCI on any edition):** disables built-in `sysntpd`, keeps the driftfile in RAM (`/var/run/chrony/chrony.drift`), omits `local stratum` (no hardware RTC on DG-GR6011), uses India Stratum 1/2 + metrology Stratum 1 sources (no leap-smearing providers), and serves **IPv4-only LAN NTP** on UDP/123 (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`). Verify with `chronyc tracking` and `chronyc sources`.
-- **`-sqdoh`:** combines both `-sq` and `-doh`.
-- **`gr6011-tidy` (all 27 editions):** runs via cron every 15 min (`gr6011-tidy -q`) with RAM-only cooldown; check status anytime with `gr6011-tidy -s`.
+- **SQM (`sqm-scripts` + `kmod-sched-cake` + `luci-app-sqm`):** preconfigured at `90/90 Mbps` (`90000`/`90000` kbit/s) on `pppoe-wan` (`layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, flow offloading off). Adjust `sqm.wan.download` / `sqm.wan.upload` to ~90% of your measured line rate.
+- **DoH (`https-dns-proxy` + `luci-app-https-dns-proxy`):** preconfigured with dual-stack IPv4+IPv6 **Cloudflare** (`5053`) and **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `network.wan.peerdns='0'` (no ISP DNS by default), and `notrack_dns='0'`. Per-domain `server=/<VOIP_DNS_DOMAIN>/...` entries added by `95-gr6011-voip-routes` remain intact.
+- **Chrony (`chrony`, plain non-NTS, no LuCI app):** disables built-in `sysntpd`, keeps the driftfile in RAM (`/var/run/chrony/chrony.drift`), omits `local stratum` (no hardware RTC on DG-GR6011), uses India Stratum 1/2 + metrology Stratum 1 sources (no leap-smearing providers), and serves **IPv4-only LAN NTP** on UDP/123 (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`). Verify with `chronyc tracking` and `chronyc sources`.
+- **`gr6011-tidy` (all 5 editions):** runs via cron every 15 min (`gr6011-tidy -q`) with RAM-only cooldown; check status anytime with `gr6011-tidy -s`.
 
 ### Note on Upstream PPPoE/VLAN Path MTU (`1488 B` Blackhole)
 Some PPPoE + 802.1Q VLAN FTTH paths silently drop IP packets larger than **`1488` bytes** even when `pppoe-wan` advertises MTU `1492`. Large TLS 1.3 / post-quantum handshakes (such as Tailscale control-plane connections) can hang unless `network.wan.mtu='1480'` is set (now the default in `gr6011-setup`, paired with `net.ipv4.tcp_mtu_probing=1` in `/etc/sysctl.d/99-gr6011.conf`).
+
+---
+
+## Optional Daily Reconnect & Conditional Weekly Reboot (`gr6011-maint`)
+
+For an optional, RAM-only scheduler (daily 60 s PON/PPPoE reconnect at `06:00` local time + Monday `06:00` conditional reboot gated on PON/PPPoE/internet/DNS/NTP health, **not** baked into firmware builds), see [`scripts/optional/gr6011-maint/README.md`](scripts/optional/gr6011-maint/README.md).

@@ -1,0 +1,736 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# gr6011-maint: optional RAM-only daily PON+PPPoE reconnect and weekly
+# conditional reboot scheduler for DIGISOL DG-GR6011 (OpenWrt / BusyBox sh).
+# Stores runtime state, lock, and logs in RAM; leaves /overlay untouched.
+set -u
+
+# --- Built-in defaults (overridable via CONF_FILE or env for testing) ---
+CONF_FILE="${GR6011_MAINT_CONF:-/etc/gr6011-maint.conf}"
+STATE_DIR="${GR6011_MAINT_STATE_DIR:-/var/run/gr6011-maint}"
+PON_DEBUG_DIR="${GR6011_MAINT_PON_DEBUG:-/sys/kernel/debug/rtl9603d-pon}"
+NET_SYS_DIR="${GR6011_MAINT_NET_SYS:-/sys/class/net}"
+PROC_UPTIME="${GR6011_MAINT_UPTIME:-/proc/uptime}"
+CHRONY_CONF="${GR6011_MAINT_CHRONY_CONF:-/etc/chrony/chrony.conf}"
+RC_DIR="${GR6011_MAINT_RC_DIR:-/etc/rc.d}"
+INIT_DIR="${GR6011_MAINT_INIT_DIR:-/etc/init.d}"
+
+PON_DEV="pon0"
+WAN_IFACE="wan"
+WAN6_IFACE="wan_6"
+VOIP_IFACE="voip"
+OFFLINE_SEC=60
+PON_WAIT_SEC=90
+PON_RETRY_WAIT_SEC=45
+WAN_WAIT_SEC=90
+VOIP_WAIT_SEC=45
+REBOOT_WEEKDAY=1
+SCHEDULE_HOUR=6
+CATCHUP_WINDOW_MIN=30
+MIN_UPTIME_SEC=3600
+MIN_VALID_EPOCH=1767225600
+REBOOT_DELAY_SEC=2
+PING_TARGETS="1.1.1.1 8.8.8.8 9.9.9.9"
+PING_QUORUM=2
+DNS_TARGETS="cloudflare.com example.org"
+DNS_QUORUM=2
+DNS_SERVER="127.0.0.1"
+REQUIRE_IPV6=0
+REQUIRE_VOIP=0
+MAX_NTP_STRATUM=4
+MAX_NTP_OFFSET_SEC="0.5"
+MAX_NTP_DISPERSION_SEC="0.5"
+MAX_NTP_DELAY_SEC="0.5"
+MIN_NTP_SOURCES=3
+DRY_RUN=0
+VERBOSE=0
+
+LOCK_FILE=""
+DAILY_STAMP=""
+REBOOT_PENDING=""
+PON_DIRTY=0
+FAIL_REASON=""
+LOCK_HELD=0
+CR=$(printf '\r')
+
+# --- Logging (RAM syslog ring buffer only; close FD 9 on child) ---
+log_msg() {
+	local level="$1" msg="$2"
+	if command -v logger >/dev/null 2>&1; then
+		logger -t gr6011-maint -p "daemon.${level}" -- "$msg" 9>&- 2>/dev/null || true
+	fi
+	if [ "$VERBOSE" -eq 1 ] || [ "$DRY_RUN" -eq 1 ] || [ -t 2 ]; then
+		printf '[gr6011-maint] %s: %s\n' "$level" "$msg" >&2
+	fi
+}
+
+die() {
+	log_msg err "$1"
+	exit 1
+}
+
+# Pure POSIX shell trim & quote strip (zero external forks per config line)
+trim() {
+	local v="$1"
+	v="${v#"${v%%[![:space:]]*}"}"
+	v="${v%"${v##*[![:space:]]}"}"
+	printf '%s' "$v"
+}
+
+strip_quotes() {
+	local v="$1"
+	case "$v" in
+		\"*\") v="${v#\"}"; v="${v%\"}" ;;
+		\'*\') v="${v#\'}"; v="${v%\'}" ;;
+	esac
+	printf '%s' "$v"
+}
+
+is_uint() {
+	case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+}
+
+is_unum() {
+	case "$1" in ''|.|*[!0-9.]*|*.*.*) return 1 ;; *) return 0 ;; esac
+}
+
+strip_zero() {
+	local v="$1"
+	while :; do
+		case "$v" in
+			0[0-9]*) v="${v#0}" ;;
+			*) break ;;
+		esac
+	done
+	printf '%s' "$v"
+}
+
+# --- Safe allowlisted KEY=VALUE config parser (pure shell, no eval) ---
+load_conf() {
+	local line key val
+	[ -r "$CONF_FILE" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		line="${line%"$CR"}"
+		line="${line#"${line%%[![:space:]]*}"}"
+		case "$line" in ''|'#'*) continue ;; esac
+		case "$line" in *=*) ;; *) continue ;; esac
+		key="${line%%=*}"
+		key="${key%"${key##*[![:space:]]}"}"
+		val="${line#*=}"
+		val="${val#"${val%%[![:space:]]*}"}"
+		val="${val%"${val##*[![:space:]]}"}"
+		case "$val" in
+			\"*\") val="${val#\"}"; val="${val%\"}" ;;
+			\'*\') val="${val#\'}"; val="${val%\'}" ;;
+		esac
+		case "$key" in
+			PON_DEV) PON_DEV="$val" ;;
+			WAN_IFACE) WAN_IFACE="$val" ;;
+			WAN6_IFACE) WAN6_IFACE="$val" ;;
+			VOIP_IFACE) VOIP_IFACE="$val" ;;
+			OFFLINE_SEC) is_uint "$val" && OFFLINE_SEC="$val" ;;
+			PON_WAIT_SEC) is_uint "$val" && PON_WAIT_SEC="$val" ;;
+			PON_RETRY_WAIT_SEC) is_uint "$val" && PON_RETRY_WAIT_SEC="$val" ;;
+			WAN_WAIT_SEC) is_uint "$val" && WAN_WAIT_SEC="$val" ;;
+			VOIP_WAIT_SEC) is_uint "$val" && VOIP_WAIT_SEC="$val" ;;
+			REBOOT_WEEKDAY) is_uint "$val" && [ "$val" -ge 1 ] && [ "$val" -le 7 ] && REBOOT_WEEKDAY="$val" ;;
+			SCHEDULE_HOUR) is_uint "$val" && [ "$val" -ge 0 ] && [ "$val" -le 23 ] && SCHEDULE_HOUR="$val" ;;
+			CATCHUP_WINDOW_MIN) is_uint "$val" && CATCHUP_WINDOW_MIN="$val" ;;
+			MIN_UPTIME_SEC) is_uint "$val" && MIN_UPTIME_SEC="$val" ;;
+			MIN_VALID_EPOCH) is_uint "$val" && MIN_VALID_EPOCH="$val" ;;
+			REBOOT_DELAY_SEC) is_uint "$val" && REBOOT_DELAY_SEC="$val" ;;
+			PING_TARGETS) PING_TARGETS="$val" ;;
+			PING_QUORUM) is_uint "$val" && PING_QUORUM="$val" ;;
+			DNS_TARGETS) DNS_TARGETS="$val" ;;
+			DNS_QUORUM) is_uint "$val" && DNS_QUORUM="$val" ;;
+			DNS_SERVER) DNS_SERVER="$val" ;;
+			REQUIRE_IPV6) case "$val" in 0|1) REQUIRE_IPV6="$val" ;; esac ;;
+			REQUIRE_VOIP) case "$val" in 0|1) REQUIRE_VOIP="$val" ;; esac ;;
+			MAX_NTP_STRATUM) is_uint "$val" && MAX_NTP_STRATUM="$val" ;;
+			MAX_NTP_OFFSET_SEC) is_unum "$val" && MAX_NTP_OFFSET_SEC="$val" ;;
+			MAX_NTP_DISPERSION_SEC) is_unum "$val" && MAX_NTP_DISPERSION_SEC="$val" ;;
+			MAX_NTP_DELAY_SEC) is_unum "$val" && MAX_NTP_DELAY_SEC="$val" ;;
+			MIN_NTP_SOURCES) is_uint "$val" && MIN_NTP_SOURCES="$val" ;;
+			*) log_msg warning "ignoring unknown config key: $key" ;;
+		esac
+	done < "$CONF_FILE"
+}
+
+# --- Monotonic clock (immune to NTP wall-clock steps) ---
+mono_now() {
+	local up=""
+	if [ -r "$PROC_UPTIME" ]; then
+		IFS=. read -r up _ < "$PROC_UPTIME"
+		if is_uint "$up"; then
+			printf '%s' "$up"
+			return 0
+		fi
+	fi
+	date +%s 9>&-
+}
+
+sleep_monotonic() {
+	local total="$1" start now elapsed rem chunk
+	[ "$total" -gt 0 ] || return 0
+	start=$(mono_now)
+	while :; do
+		now=$(mono_now)
+		elapsed=$((now - start))
+		[ "$elapsed" -ge "$total" ] && break
+		rem=$((total - elapsed))
+		chunk="$rem"
+		[ "$chunk" -gt 10 ] && chunk=10
+		sleep "$chunk" 9>&- || true
+	done
+}
+
+# --- RAM-only state & lock helpers ---
+init_state_dir() {
+	LOCK_FILE="${STATE_DIR}/lock"
+	DAILY_STAMP="${STATE_DIR}/daily-done"
+	REBOOT_PENDING="${STATE_DIR}/reboot-pending"
+	mkdir -p "$STATE_DIR" 2>/dev/null || die "failed to create RAM state dir: $STATE_DIR"
+	chmod 700 "$STATE_DIR" 2>/dev/null || true
+}
+
+acquire_lock() {
+	if ! command -v flock >/dev/null 2>&1; then
+		die "flock is required for overlap protection"
+	fi
+	exec 9>"$LOCK_FILE" || die "cannot open lock file: $LOCK_FILE"
+	if ! flock -n 9; then
+		exec 9>&- 2>/dev/null || true
+		log_msg notice "another gr6011-maint instance is running; skipping"
+		exit 0
+	fi
+	LOCK_HELD=1
+}
+
+write_ram_file() {
+	local path="$1" content="$2" tmp
+	[ "$DRY_RUN" -eq 1 ] && return 0
+	tmp="${path}.tmp.$$"
+	printf '%s\n' "$content" > "$tmp" && mv -f "$tmp" "$path"
+}
+
+has_uci_iface() {
+	[ -n "$1" ] || return 1
+	uci -q get "network.$1" 9>&- >/dev/null 2>&1
+}
+
+pon_bring_online() {
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log_msg info "DRY-RUN: ip link set ${PON_DEV} up; laser=1; oamd start"
+		return 0
+	fi
+	ip link set "$PON_DEV" up 9>&- 2>/dev/null || log_msg warning "ip link set ${PON_DEV} up failed"
+	if [ -w "${PON_DEBUG_DIR}/laser" ]; then
+		printf '1\n' > "${PON_DEBUG_DIR}/laser" 2>/dev/null || log_msg warning "failed to enable laser debugfs"
+	fi
+	if [ -x "${INIT_DIR}/oamd" ]; then
+		"${INIT_DIR}/oamd" start 9>&- >/dev/null 2>&1 || log_msg warning "oamd start returned nonzero"
+	fi
+}
+
+on_exit() {
+	local rc=$?
+	trap - EXIT INT TERM HUP
+	if [ "$PON_DIRTY" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+		log_msg warning "interrupted while PON offline; restoring PON, laser, oamd, and WAN"
+		pon_bring_online
+		has_uci_iface "$WAN_IFACE" && ifup "$WAN_IFACE" 9>&- >/dev/null 2>&1 || true
+		[ -n "$VOIP_IFACE" ] && has_uci_iface "$VOIP_IFACE" && ifup "$VOIP_IFACE" 9>&- >/dev/null 2>&1 || true
+		PON_DIRTY=0
+	fi
+	if [ "$LOCK_HELD" -eq 1 ]; then
+		exec 9>&- 2>/dev/null || true
+		LOCK_HELD=0
+	fi
+	exit "$rc"
+}
+
+valid_wan_ipv4() {
+	local ip="$1" o1 o2 o3 o4 o
+	case "$ip" in
+		*[!0-9.]*|''|.*|*.|*..*) return 1 ;;
+	esac
+	IFS=. read -r o1 o2 o3 o4 <<EOF_IP
+$ip
+EOF_IP
+	for o in "$o1" "$o2" "$o3" "$o4"; do
+		is_uint "$o" || return 1
+		[ "$o" -ge 0 ] && [ "$o" -le 255 ] || return 1
+	done
+	[ "$o1" -eq 0 ] && return 1
+	[ "$o1" -eq 127 ] && return 1
+	[ "$o1" -eq 169 ] && [ "$o2" -eq 254 ] && return 1
+	[ "$o1" -ge 224 ] && return 1
+	return 0
+}
+
+svc_enabled() {
+	local f
+	for f in "${RC_DIR}"/S[0-9][0-9]"$1"; do
+		[ -e "$f" ] && return 0
+	done
+	return 1
+}
+
+# --- Gate 1: PON registered & operational (single awk pass on epon_status) ---
+check_pon() {
+	local es="${PON_DEBUG_DIR}/epon_status" carrier="" oper="" reason
+	if ! pidof oamd 9>&- >/dev/null 2>&1; then
+		FAIL_REASON="pon:oamd-not-running"
+		return 1
+	fi
+	if [ -r "${NET_SYS_DIR}/${PON_DEV}/carrier" ]; then
+		IFS= read -r carrier < "${NET_SYS_DIR}/${PON_DEV}/carrier" 2>/dev/null || carrier="0"
+		if [ "$carrier" != "1" ]; then
+			FAIL_REASON="pon:${PON_DEV}-no-carrier"
+			return 1
+		fi
+	elif [ -r "${NET_SYS_DIR}/${PON_DEV}/operstate" ]; then
+		IFS= read -r oper < "${NET_SYS_DIR}/${PON_DEV}/operstate" 2>/dev/null || oper="down"
+		if [ "$oper" != "up" ]; then
+			FAIL_REASON="pon:${PON_DEV}-operstate-${oper}"
+			return 1
+		fi
+	fi
+	if [ ! -r "$es" ]; then
+		FAIL_REASON="pon:epon_status-unreadable"
+		return 1
+	fi
+	reason=$(awk '
+		/^laser 1 /       { laser=1 }
+		/^signal_detect 1$/ { sig=1 }
+		/^rx_sync 1$/     { sync=1 }
+		/^oam_up 1 /      { oam=1 }
+		/^llid 0 valid 1 / { llid=1 }
+		END {
+			if (!laser) { print "pon:laser-off"; exit 1 }
+			if (!sig)   { print "pon:no-signal-detect"; exit 1 }
+			if (!sync)  { print "pon:no-rx-sync"; exit 1 }
+			if (!oam)   { print "pon:oam-not-up"; exit 1 }
+			if (!llid)  { print "pon:llid0-invalid"; exit 1 }
+			exit 0
+		}
+	' "$es" 9>&- 2>/dev/null) || { FAIL_REASON="${reason:-pon:epon_status-invalid}"; return 1; }
+	return 0
+}
+
+# --- Gate 2: PPPoE connected & valid IP ---
+check_pppoe() {
+	local json fields up pend l3 ip v6_up vp_up
+	json=$(ifstatus "$WAN_IFACE" 9>&- 2>/dev/null) || { FAIL_REASON="pppoe:ifstatus-failed"; return 1; }
+	[ -n "$json" ] || { FAIL_REASON="pppoe:ifstatus-empty"; return 1; }
+	up=$(printf '%s' "$json" | jsonfilter -e '@.up' 9>&- 2>/dev/null || true)
+	pend=$(printf '%s' "$json" | jsonfilter -e '@.pending' 9>&- 2>/dev/null || true)
+	l3=$(printf '%s' "$json" | jsonfilter -e '@.l3_device' 9>&- 2>/dev/null || true)
+	ip=$(printf '%s' "$json" | jsonfilter -e '@["ipv4-address"][0].address' 9>&- 2>/dev/null || true)
+	[ "$up" = "true" ] || { FAIL_REASON="pppoe:wan-not-up"; return 1; }
+	[ "$pend" != "true" ] || { FAIL_REASON="pppoe:wan-pending"; return 1; }
+	[ -n "$l3" ] || { FAIL_REASON="pppoe:no-l3-device"; return 1; }
+	valid_wan_ipv4 "$ip" || { FAIL_REASON="pppoe:invalid-ipv4"; return 1; }
+	if [ "$REQUIRE_IPV6" -eq 1 ] && [ -n "$WAN6_IFACE" ]; then
+		v6_up=$(ifstatus "$WAN6_IFACE" 9>&- 2>/dev/null | jsonfilter -e '@.up' 9>&- 2>/dev/null || true)
+		[ "$v6_up" = "true" ] || { FAIL_REASON="pppoe:wan6-not-up"; return 1; }
+	fi
+	if [ "$REQUIRE_VOIP" -eq 1 ] && [ -n "$VOIP_IFACE" ]; then
+		vp_up=$(ifstatus "$VOIP_IFACE" 9>&- 2>/dev/null | jsonfilter -e '@.up' 9>&- 2>/dev/null || true)
+		[ "$vp_up" = "true" ] || { FAIL_REASON="voip:not-up"; return 1; }
+	fi
+	return 0
+}
+
+# --- Gate 3: Internet connectivity ---
+check_internet() {
+	local ok=0 target
+	for target in $PING_TARGETS; do
+		if ping -c 1 -W 2 "$target" 9>&- >/dev/null 2>&1; then
+			ok=$((ok + 1))
+			[ "$ok" -ge "$PING_QUORUM" ] && return 0
+		fi
+	done
+	FAIL_REASON="inet:ping-quorum-${ok}-of-${PING_QUORUM}"
+	return 1
+}
+
+# --- Gate 4: DNS resolution (single awk handles error + Address check) ---
+run_nslookup() {
+	local nsl_cmd
+	nsl_cmd=$(command -v nslookup 2>/dev/null || echo nslookup)
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 5 "$nsl_cmd" "$1" "$2" 9>&- 2>&1
+	else
+		"$nsl_cmd" "$1" "$2" 9>&- 2>&1
+	fi
+}
+
+check_dns() {
+	local ok=0 host out
+	for host in $DNS_TARGETS; do
+		out=$(run_nslookup "$host" "$DNS_SERVER") || continue
+		if printf '%s\n' "$out" | awk '
+			{
+				lo = tolower($0)
+				if (lo ~ /nxdomain|servfail|refused|can'\''t find|timed out/) { bad=1; exit 1 }
+			}
+			/^Name:/ { seen=1; next }
+			seen && /^Address/ {
+				a=$2
+				if (a != "" && a != "0.0.0.0" && a != "::") found=1
+			}
+			END { exit ((!bad && found) ? 0 : 1) }
+		' 9>&-; then
+			ok=$((ok + 1))
+			[ "$ok" -ge "$DNS_QUORUM" ] && return 0
+		fi
+	done
+	FAIL_REASON="dns:quorum-${ok}-of-${DNS_QUORUM}"
+	return 1
+}
+
+# --- Gate 5: NTP synchronized & accurate (reject local stratum fallback) ---
+check_ntp() {
+	local now_epoch trk src reason
+	if ! pidof chronyd 9>&- >/dev/null 2>&1; then
+		FAIL_REASON="ntp:chronyd-not-running"
+		return 1
+	fi
+	if pidof ntpd 9>&- >/dev/null 2>&1; then
+		FAIL_REASON="ntp:conflicting-ntpd-running"
+		return 1
+	fi
+	if [ -r "$CHRONY_CONF" ] && grep -Eq '^[[:space:]]*local[[:space:]]' "$CHRONY_CONF" 9>&-; then
+		FAIL_REASON="ntp:forbidden-local-stratum-directive"
+		return 1
+	fi
+	now_epoch=$(date +%s 9>&-)
+	if ! is_uint "$now_epoch" || [ "$now_epoch" -lt "$MIN_VALID_EPOCH" ]; then
+		FAIL_REASON="ntp:wall-clock-before-min-epoch"
+		return 1
+	fi
+	trk=$(chronyc -n tracking 9>&- 2>/dev/null) || { FAIL_REASON="ntp:chronyc-tracking-failed"; return 1; }
+	reason=$(printf '%s\n' "$trk" | awk \
+		-v max_st="$MAX_NTP_STRATUM" \
+		-v max_off="$MAX_NTP_OFFSET_SEC" \
+		-v max_disp="$MAX_NTP_DISPERSION_SEC" \
+		-v max_del="$MAX_NTP_DELAY_SEC" '
+		/^Reference ID/    { ref=$4 }
+		/^Stratum/         { st=$3+0 }
+		/^System time/     { off=$4+0; if (off < 0) off=-off }
+		/^Root delay/      { del=$4+0 }
+		/^Root dispersion/ { disp=$4+0 }
+		/^Leap status/     { sub(/^[^:]*:[[:space:]]*/, ""); leap=$0 }
+		END {
+			if (leap != "Normal")            { print "ntp:leap-" leap; exit 1 }
+			if (st < 1 || st > max_st)       { print "ntp:bad-stratum-" st; exit 1 }
+			if (ref == "" || ref == "00000000" || substr(ref,1,4) == "7F7F") { print "ntp:bad-refid-" ref; exit 1 }
+			if (off > max_off)               { print "ntp:offset-" off "s"; exit 1 }
+			if (disp > max_disp)             { print "ntp:dispersion-" disp "s"; exit 1 }
+			if (del > max_del)               { print "ntp:delay-" del "s"; exit 1 }
+			exit 0
+		}
+	' 9>&-) || { FAIL_REASON="${reason:-ntp:tracking-invalid}"; return 1; }
+
+	src=$(chronyc -n sources 9>&- 2>/dev/null) || { FAIL_REASON="ntp:chronyc-sources-failed"; return 1; }
+	reason=$(printf '%s\n' "$src" | awk -v max_st="$MAX_NTP_STRATUM" -v min_src="$MIN_NTP_SOURCES" '
+		/^\^\*/ {
+			st=$3+0; reach=$5
+			if (st >= 1 && st <= max_st && reach != "0") { sel++; ok++ }
+			next
+		}
+		/^\^[\+\-]/ {
+			st=$3+0; reach=$5
+			if (st >= 1 && st <= max_st && reach != "0") ok++
+		}
+		END {
+			if (sel < 1)      { print "ntp:no-selected-source"; exit 1 }
+			if (ok < min_src) { print "ntp:sources-" ok "-of-" min_src; exit 1 }
+			exit 0
+		}
+	' 9>&-) || { FAIL_REASON="${reason:-ntp:sources-invalid}"; return 1; }
+	return 0
+}
+
+check_all_reboot_gates() {
+	local g
+	for g in pon pppoe internet dns ntp; do
+		if ! "check_${g}"; then
+			log_msg warning "reboot gate FAIL [$g]: $FAIL_REASON"
+			return 1
+		fi
+		log_msg info "reboot gate PASS [$g]"
+	done
+	return 0
+}
+
+# --- Flash-wear safe service restoration (restart only missing daemons/qdisc) ---
+ensure_services() {
+	local svc l3
+	for svc in dnsmasq odhcpd chronyd https-dns-proxy siproxd; do
+		svc_enabled "$svc" || continue
+		[ -x "${INIT_DIR}/${svc}" ] || continue
+		if ! pidof "$svc" 9>&- >/dev/null 2>&1; then
+			log_msg warning "service $svc not running after reconnect; restarting"
+			[ "$DRY_RUN" -eq 0 ] && "${INIT_DIR}/${svc}" restart 9>&- >/dev/null 2>&1 || true
+		fi
+	done
+	if svc_enabled sqm && [ "$(uci -q get sqm.wan.enabled 9>&- 2>/dev/null || echo 0)" = "1" ]; then
+		l3=$(ifstatus "$WAN_IFACE" 9>&- 2>/dev/null | jsonfilter -e '@.l3_device' 9>&- 2>/dev/null || true)
+		if [ -n "$l3" ] && command -v tc >/dev/null 2>&1; then
+			if ! tc qdisc show dev "$l3" 9>&- 2>/dev/null | grep -q cake; then
+				log_msg warning "SQM cake missing on $l3; restarting sqm"
+				[ "$DRY_RUN" -eq 0 ] && "${INIT_DIR}/sqm" restart 9>&- >/dev/null 2>&1 || true
+			fi
+		fi
+	fi
+}
+
+wait_for_check() {
+	local fn="$1" max_sec="$2" label="$3" start now
+	start=$(mono_now)
+	while :; do
+		if "$fn"; then
+			log_msg info "$label ready after $(( $(mono_now) - start ))s"
+			return 0
+		fi
+		now=$(mono_now)
+		[ $((now - start)) -ge "$max_sec" ] && return 1
+		sleep 2 9>&- || true
+	done
+}
+
+# --- Daily 60s PON + PPPoE reconnect ---
+do_reconnect() {
+	local today="$1" v_start v_ok
+	log_msg info "starting daily PON+PPPoE reconnect (offline hold=${OFFLINE_SEC}s)"
+
+	if [ "$DRY_RUN" -eq 1 ]; then
+		log_msg info "DRY-RUN: ifdown ${WAN_IFACE}${VOIP_IFACE:+ + ${VOIP_IFACE}}; oamd stop; laser=0; ip link set ${PON_DEV} down"
+		log_msg info "DRY-RUN: sleep_monotonic ${OFFLINE_SEC}s"
+		log_msg info "DRY-RUN: ip link set ${PON_DEV} up; laser=1; oamd start; wait_pon; ifup ${WAN_IFACE}; wait_pppoe; verify"
+		return 0
+	fi
+
+	PON_DIRTY=1
+	has_uci_iface "$WAN_IFACE" && ifdown "$WAN_IFACE" 9>&- >/dev/null 2>&1 || true
+	if [ -n "$VOIP_IFACE" ] && has_uci_iface "$VOIP_IFACE"; then
+		ifdown "$VOIP_IFACE" 9>&- >/dev/null 2>&1 || true
+	fi
+	if [ -x "${INIT_DIR}/oamd" ]; then
+		"${INIT_DIR}/oamd" stop 9>&- >/dev/null 2>&1 || true
+	fi
+	if [ -w "${PON_DEBUG_DIR}/laser" ]; then
+		printf '0\n' > "${PON_DEBUG_DIR}/laser" 2>/dev/null || log_msg warning "failed to disable laser debugfs"
+	fi
+	ip link set "$PON_DEV" down 9>&- 2>/dev/null || log_msg warning "ip link set ${PON_DEV} down failed"
+
+	sleep_monotonic "$OFFLINE_SEC"
+
+	pon_bring_online
+	if ! wait_for_check check_pon "$PON_WAIT_SEC" "PON"; then
+		log_msg warning "PON did not register within ${PON_WAIT_SEC}s ($FAIL_REASON); restarting oamd once"
+		[ -x "${INIT_DIR}/oamd" ] && "${INIT_DIR}/oamd" restart 9>&- >/dev/null 2>&1 || true
+		wait_for_check check_pon "$PON_RETRY_WAIT_SEC" "PON-retry" || \
+			log_msg err "PON registration still failing after retry: $FAIL_REASON"
+	fi
+
+	has_uci_iface "$WAN_IFACE" && ifup "$WAN_IFACE" 9>&- >/dev/null 2>&1 || true
+	if [ -n "$VOIP_IFACE" ] && has_uci_iface "$VOIP_IFACE"; then
+		ifup "$VOIP_IFACE" 9>&- >/dev/null 2>&1 || true
+	fi
+	PON_DIRTY=0
+
+	if ! wait_for_check check_pppoe "$WAN_WAIT_SEC" "PPPoE"; then
+		log_msg warning "PPPoE not up within ${WAN_WAIT_SEC}s ($FAIL_REASON); retrying ifup ${WAN_IFACE}"
+		has_uci_iface "$WAN_IFACE" && ifup "$WAN_IFACE" 9>&- >/dev/null 2>&1 || true
+		wait_for_check check_pppoe 45 "PPPoE-retry" || \
+			log_msg err "PPPoE still down after retry: $FAIL_REASON"
+	fi
+
+	if [ -n "$VOIP_IFACE" ] && has_uci_iface "$VOIP_IFACE"; then
+		v_start=$(mono_now)
+		v_ok=0
+		while [ $(( $(mono_now) - v_start )) -lt "$VOIP_WAIT_SEC" ]; do
+			if [ "$(ifstatus "$VOIP_IFACE" 9>&- 2>/dev/null | jsonfilter -e '@.up' 9>&- 2>/dev/null || true)" = "true" ]; then
+				v_ok=1
+				break
+			fi
+			sleep 2 9>&- || true
+		done
+		[ "$v_ok" -eq 1 ] && log_msg info "VoIP interface $VOIP_IFACE up" || log_msg warning "VoIP interface $VOIP_IFACE not yet up"
+	fi
+
+	ensure_services
+	if check_internet && check_dns; then
+		log_msg info "daily reconnect complete: PON/PPPoE/internet/DNS verified OK"
+	else
+		log_msg warning "daily reconnect completed with verification warning: $FAIL_REASON"
+	fi
+
+	if check_ntp; then
+		log_msg info "NTP check after reconnect: OK"
+	else
+		log_msg notice "NTP still settling after reconnect: $FAIL_REASON"
+	fi
+
+	[ -n "$today" ] && write_ram_file "$DAILY_STAMP" "$today"
+	return 0
+}
+
+# --- Conditional reboot ---
+do_conditional_reboot() {
+	local today="$1" up_sec reason
+	up_sec=$(mono_now)
+	if [ "$up_sec" -lt "$MIN_UPTIME_SEC" ]; then
+		FAIL_REASON="uptime:${up_sec}s-below-${MIN_UPTIME_SEC}s"
+		write_ram_file "$REBOOT_PENDING" "${today} ${FAIL_REASON}"
+		log_msg warning "conditional reboot SKIPPED ($FAIL_REASON); rescheduled for next day"
+		return 1
+	fi
+
+	if check_all_reboot_gates; then
+		log_msg info "ALL 5 reboot gates PASSED; executing scheduled reboot"
+		if [ "$DRY_RUN" -eq 1 ]; then
+			log_msg info "DRY-RUN: would stamp daily-done=${today}, clear reboot-pending, sync, sleep ${REBOOT_DELAY_SEC}, reboot"
+			return 0
+		fi
+		write_ram_file "$DAILY_STAMP" "$today"
+		rm -f "$REBOOT_PENDING"
+		sync 9>&-
+		sleep "$REBOOT_DELAY_SEC" 9>&-
+		reboot 9>&-
+		sleep 15 9>&-
+		return 0
+	fi
+
+	reason="$FAIL_REASON"
+	write_ram_file "$REBOOT_PENDING" "${today} ${reason}"
+	log_msg warning "conditional reboot SKIPPED (${reason}); rescheduled for next day $(printf '%02d:00' "$SCHEDULE_HOUR")"
+	return 1
+}
+
+# --- Coordinated daily/weekly scheduler ---
+cmd_scheduled() {
+	local catchup="$1" now_epoch today weekday hour min min_after
+	now_epoch=$(date +%s 9>&-)
+	if ! is_uint "$now_epoch" || [ "$now_epoch" -lt "$MIN_VALID_EPOCH" ]; then
+		log_msg err "wall clock invalid/unsynced (epoch=${now_epoch} < ${MIN_VALID_EPOCH}); skipping scheduled run"
+		exit 1
+	fi
+	today=$(date +%Y-%m-%d 9>&-)
+	weekday=$(date +%u 9>&-)
+	hour=$(strip_zero "$(date +%H 9>&-)")
+	min=$(strip_zero "$(date +%M 9>&-)")
+
+	if [ "$catchup" -eq 1 ]; then
+		min_after=$(( (hour - SCHEDULE_HOUR) * 60 + min ))
+		if [ "$min_after" -lt 0 ] || [ "$min_after" -gt "$CATCHUP_WINDOW_MIN" ]; then
+			log_msg notice "outside catch-up window (${SCHEDULE_HOUR}:00 +${CATCHUP_WINDOW_MIN}m); exiting"
+			return 0
+		fi
+	fi
+
+	acquire_lock
+
+	if [ -r "$DAILY_STAMP" ] && [ "$(cat "$DAILY_STAMP" 2>/dev/null)" = "$today" ]; then
+		log_msg notice "scheduled task already ran for ${today}; skipping duplicate"
+		return 0
+	fi
+
+	if [ "$weekday" = "$REBOOT_WEEKDAY" ] || [ -f "$REBOOT_PENDING" ]; then
+		if [ -f "$REBOOT_PENDING" ]; then
+			log_msg info "deferred reboot pending ($(cat "$REBOOT_PENDING" 2>/dev/null)); running reboot checks"
+		else
+			log_msg info "weekly reboot day (weekday=${weekday}); running pre-reboot checks"
+		fi
+		if do_conditional_reboot "$today"; then
+			return 0
+		fi
+		log_msg info "falling back to daily ${OFFLINE_SEC}s PON+PPPoE reconnect after skipped reboot"
+	fi
+
+	do_reconnect "$today"
+}
+
+cmd_status() {
+	local now_epoch weekday tz_val g
+	now_epoch=$(date +%s 9>&-)
+	weekday=$(date +%u 9>&-)
+	tz_val=$(cat /etc/TZ 2>/dev/null || echo "${TZ:-unset}")
+	printf 'Local Time      : %s (weekday=%s, epoch=%s, TZ=%s)\n' "$(date 9>&-)" "$weekday" "$now_epoch" "$tz_val"
+	printf 'Uptime          : %ss (min reboot uptime=%ss)\n' "$(mono_now)" "$MIN_UPTIME_SEC"
+	printf 'RAM State Dir   : %s\n' "$STATE_DIR"
+	printf 'Daily Done      : %s\n' "$(cat "$DAILY_STAMP" 2>/dev/null || echo none)"
+	printf 'Reboot Pending  : %s\n' "$(cat "$REBOOT_PENDING" 2>/dev/null || echo no)"
+	printf 'Config File     : %s (%s)\n' "$CONF_FILE" "$([ -r "$CONF_FILE" ] && echo loaded || echo defaults)"
+	for g in pon pppoe internet dns ntp; do
+		FAIL_REASON=""
+		if "check_${g}"; then
+			printf 'Gate %-10s : PASS\n' "$g"
+		else
+			printf 'Gate %-10s : FAIL (%s)\n' "$g" "$FAIL_REASON"
+		fi
+	done
+}
+
+usage() {
+	cat >&2 <<'EOF_USAGE'
+Usage: gr6011-maint [--dry-run] [-v] <command> [args]
+Commands:
+  scheduled [--catchup]  Run coordinated daily/weekly schedule (cron target)
+  reconnect              Run daily PON+PPPoE offline cycle now (bypasses daily stamp)
+  reboot                 Run conditional reboot checks; reboot if all 5 pass
+  reboot-check           Read-only check of all 5 pre-reboot gates (exit 0=pass)
+  verify                 Check connectivity, DNS, NTP, and services
+  status                 Print RAM state, timezone, and all 5 gate results
+EOF_USAGE
+}
+
+# --- Argument parsing ---
+load_conf
+CMD=""
+CATCHUP=0
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--dry-run|-n) DRY_RUN=1; shift ;;
+		-v|--verbose) VERBOSE=1; shift ;;
+		--catchup) CATCHUP=1; shift ;;
+		-h|--help) usage; exit 0 ;;
+		scheduled|reconnect|reboot|reboot-check|verify|status)
+			[ -z "$CMD" ] || { usage; exit 2; }
+			CMD="$1"; shift ;;
+		*) usage; exit 2 ;;
+	esac
+done
+
+[ -n "$CMD" ] || { usage; exit 2; }
+init_state_dir
+trap 'on_exit' EXIT INT TERM HUP
+
+case "$CMD" in
+	scheduled) cmd_scheduled "$CATCHUP" ;;
+	reconnect) acquire_lock; do_reconnect "$(date +%Y-%m-%d 9>&-)" ;;
+	reboot)    acquire_lock; do_conditional_reboot "$(date +%Y-%m-%d 9>&-)" ;;
+	reboot-check)
+		VERBOSE=1
+		if check_all_reboot_gates; then
+			log_msg info "ALL 5 reboot gates PASSED"
+			exit 0
+		fi
+		exit 1
+		;;
+	verify)
+		VERBOSE=1
+		ensure_services
+		rc=0
+		check_pon && log_msg info "PON: OK" || { log_msg warning "PON: $FAIL_REASON"; rc=1; }
+		check_pppoe && log_msg info "PPPoE: OK" || { log_msg warning "PPPoE: $FAIL_REASON"; rc=1; }
+		check_internet && log_msg info "Internet: OK" || { log_msg warning "Internet: $FAIL_REASON"; rc=1; }
+		check_dns && log_msg info "DNS: OK" || { log_msg warning "DNS: $FAIL_REASON"; rc=1; }
+		check_ntp && log_msg info "NTP: OK" || { log_msg warning "NTP: $FAIL_REASON"; rc=1; }
+		exit "$rc"
+		;;
+	status) cmd_status ;;
+esac

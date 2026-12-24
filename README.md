@@ -81,19 +81,23 @@ Download verified images and `sha256sums` from [GitHub Releases](https://github.
 
 Every edition enforces `-Os`, `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 512` GMAC rings, C-only `i2c-tools`, and `libmbedtls21` (no OpenSSL).
 
-### Common Base (All 7 Editions — `55` Packages)
-`apk-mbedtls`, `base-files`, `busybox`, `ca-bundle`, `dropbear`, `ethtool`, `fstools`, `fwtool`, `getrandom`, `i2c-tools`, `jshn`, `jsonfilter`, `kernel`, `kmod-gpio-button-hotplug`, `libblobmsg-json20261127`, `libc`, `libgcc1`, `libi2c`, `libjson-c5`, `libjson-script20261127`, `libmbedtls21`, `libnl-tiny1`, `libubox20261127`, `libubus20261123`, `libuci20250120`, `libuclient20201210`, `libucode20261009`, `libudebug`, `libustream-mbedtls20201210`, `logd`, `mtd`, `netifd`, `oamd`, `odhcp6c`, `odhcpd-ipv6only`, `openwrt-keyring`, `pon-track`, `procd`, `procd-seccomp`, `procd-ujail`, `ubox`, `ubus`, `ubusd`, `uci`, `uclient-fetch`, `ucode`, `ucode-mod-digest`, `ucode-mod-fs`, `ucode-mod-ubus`, `ucode-mod-uci`, `ucode-mod-uloop`, `urandom-seed`, `urngd`, `usign`, `zlib`
+### Common Base (All 5 Editions — `56` Packages)
+`apk-mbedtls`, `base-files`, `busybox`, `ca-bundle`, `dropbear`, `ethtool`, `fstools`, `fwtool`, `getrandom`, `gr6011-tidy`, `i2c-tools`, `jshn`, `jsonfilter`, `kernel`, `kmod-gpio-button-hotplug`, `libblobmsg-json20261127`, `libc`, `libgcc1`, `libi2c`, `libjson-c5`, `libjson-script20261127`, `libmbedtls21`, `libnl-tiny1`, `libubox20261127`, `libubus20261123`, `libuci20250120`, `libuclient20201210`, `libucode20261009`, `libudebug`, `libustream-mbedtls20201210`, `logd`, `mtd`, `netifd`, `oamd`, `odhcp6c`, `odhcpd-ipv6only`, `openwrt-keyring`, `pon-track`, `procd`, `procd-seccomp`, `procd-ujail`, `ubox`, `ubus`, `ubusd`, `uci`, `uclient-fetch`, `ucode`, `ucode-mod-digest`, `ucode-mod-fs`, `ucode-mod-ubus`, `ucode-mod-uci`, `ucode-mod-uloop`, `urandom-seed`, `urngd`, `usign`, `zlib`
 
 ### Added by Feature Group
 
 | Group | Editions | Added Packages |
 |---|---|---|
-| **Router (`r/b`) Stack** (`+24`) | `gui-v-nofxs`, `rb-v-nofxs`, `rb-nofxs`, `gui-fxs`, `rb-fxs` | `dnsmasq`, `firewall4`, `jansson4`, `kmod-lib-crc-ccitt`, `kmod-nf-conntrack`, `kmod-nf-flow`, `kmod-nf-log`, `kmod-nf-nat`, `kmod-nf-reject`, `kmod-nf-reject6`, `kmod-nfnetlink`, `kmod-nft-core`, `kmod-nft-fib`, `kmod-nft-nat`, `kmod-nft-offload`, `kmod-ppp`, `kmod-pppoe`, `kmod-pppox`, `kmod-slhc`, `libmnl0`, `libnftnl11`, `nftables-json`, `ppp`, `ppp-mod-pppoe` |
-| **Web GUI Stack** (`+29`) | `gui-v-nofxs`, `gui-fxs` | `cgi-io`, `iperf3`, `libiperf3`, `libiwinfo-data`, `libiwinfo20230701`, `liblucihttp-ucode`, `liblucihttp0`, `luci-app-firewall`, `luci-app-onu`, `luci-base`, `luci-lib-uqr`, `luci-mod-admin-full`, `luci-mod-network`, `luci-mod-status`, `luci-mod-system`, `luci-proto-ipv6`, `luci-proto-ppp`, `luci-theme-bootstrap`, `onud`, `rpcd`, `rpcd-mod-file`, `rpcd-mod-iwinfo`, `rpcd-mod-luci`, `rpcd-mod-rrdns`, `rpcd-mod-ucode`, `ucode-mod-html`, `ucode-mod-log`, `uhttpd`, `uhttpd-mod-ubus` |
-| **No-FXS VoIP (`siproxd`)** | `gui-v-nofxs`, `rb-v-nofxs` | `siproxd` (`MAX_CLIENTS=32`), plus feed deps `libosip2`, `libltdl`, `librt`, `libpthread` *(replaces `baresip`; exact count recorded in each `.manifest`)* |
-| **Experimental FXS (`baresip`)** (`+8`) | `gui-fxs`, `rb-fxs`, `b-fxs` | `baresip`, `baresip-mod-g711`, `baresip-mod-rtkfxs`, `baresip-mod-stdio`, `libatomic1`, `libpthread`, `libre2`, `rtkfxs-selftest` |
+| **Router (`rb`) Stack** | `gui-rb-voip-nofxs`, `gui-rb-aio-fxs`, `gui-rb-bare` | `dnsmasq`, `firewall4`, `iperf3`, `jansson4`, `kmod-lib-crc-ccitt`, `kmod-nf-*`, `kmod-nft-*`, `kmod-ppp`, `kmod-pppoe`, `kmod-pppox`, `kmod-slhc`, `libmnl0`, `libnftnl11`, `nftables-json`, `ppp`, `ppp-mod-pppoe` |
+| **Web GUI Stack** | All `gui-*` editions | `cgi-io`, `libiwinfo*`, `liblucihttp*`, `luci-app-onu`, `luci-base`, `luci-lib-uqr`, `luci-mod-*`, `luci-proto-ipv6`, `luci-theme-bootstrap`, `rpcd*`, `ucode-mod-{html,log}`, `uhttpd`, `uhttpd-mod-ubus` *(+ `luci-app-firewall`, `luci-proto-ppp` on router builds)* |
+| **Built-In Router Extras** | `gui-rb-voip-nofxs`, `gui-rb-aio-fxs` | `sqm-scripts`, `kmod-sched-cake`, `tc-tiny`, `luci-app-sqm`, `https-dns-proxy`, `luci-app-https-dns-proxy`, `libcurl4` (`libmbedtls21`), `libnghttp2-14`, `libcares`, `libev`, `chrony` *(non-NTS, no LuCI)* |
+| **No-FXS VoIP (`siproxd`)** | `gui-rb-voip-nofxs` | `siproxd` (`MAX_CLIENTS=32`), plus `libosip2`, `libltdl`, `librt`, `libpthread` |
+| **Experimental FXS (`baresip`)** | `gui-rb-aio-fxs` | `baresip`, `baresip-mod-g711`, `baresip-mod-rtkfxs`, `baresip-mod-stdio`, `libatomic1`, `libpthread`, `libre2`, `rtkfxs-selftest` |
 
-**Explicitly excluded across all 7 editions:** `libopenssl` / `openssl` / `libcrypto` / `libssl`, legacy `firewall` (`fw3`), `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, and `CONFIG_DEVMEM` *(kept only in `gr6011-initramfs.config` for RAM-boot debugging)*.
+**Excluded across all 5 editions:** `libopenssl` / `openssl` / `libcrypto` / `libssl`, legacy `firewall` (`fw3`), `chrony-nts`, `luci-app-chrony`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, and `CONFIG_DEVMEM` *(kept only in `gr6011-initramfs.config` for RAM-boot debugging)*.
+
+### Optional Host/Router Scripts (Not Baked Into Firmware)
+- **[`scripts/optional/gr6011-maint/`](scripts/optional/gr6011-maint/README.md)** — RAM-only daily 60 s PON/PPPoE reconnect (`06:00` local time) and Monday conditional reboot scheduler gated on PON, PPPoE, internet, DNS, and Chrony NTP accuracy (zero persistent runtime writes; install only if wanted).
 
 ---
 

@@ -1,0 +1,43 @@
+# Optional configuration for gr6011-maint (copy to /etc/gr6011-maint.conf, chmod 600).
+# Every key is optional; built-in defaults below apply when the file is absent.
+# Runtime state, lock, and logs always stay in RAM (/var/run/gr6011-maint + syslog).
+
+PON_DEV=pon0
+WAN_IFACE=wan
+WAN6_IFACE=wan_6
+# Set empty string to skip VoIP VLAN handling on non-VoIP editions.
+VOIP_IFACE=voip
+
+# Daily offline hold duration (monotonic seconds via /proc/uptime).
+OFFLINE_SEC=60
+PON_WAIT_SEC=90
+PON_RETRY_WAIT_SEC=45
+WAN_WAIT_SEC=90
+VOIP_WAIT_SEC=45
+
+# Conditional reboot schedule (ISO weekday: 1=Monday .. 7=Sunday).
+REBOOT_WEEKDAY=1
+SCHEDULE_HOUR=6
+# Catch-up window in minutes after SCHEDULE_HOUR:00 when invoked with --catchup.
+CATCHUP_WINDOW_MIN=30
+# Anti-reboot-loop guard: never auto-reboot if uptime is below this threshold.
+MIN_UPTIME_SEC=3600
+# Reject pre-sync/bogus wall clocks (2026-01-01T00:00:00Z).
+MIN_VALID_EPOCH=1767225600
+REBOOT_DELAY_SEC=2
+
+# Connectivity & DNS gates.
+PING_TARGETS="1.1.1.1 8.8.8.8 9.9.9.9"
+PING_QUORUM=2
+DNS_TARGETS="cloudflare.com example.org"
+DNS_QUORUM=2
+DNS_SERVER=127.0.0.1
+REQUIRE_IPV6=0
+REQUIRE_VOIP=0
+
+# Strict NTP gates (chronyc -n tracking + sources).
+MAX_NTP_STRATUM=4
+MAX_NTP_OFFSET_SEC=0.5
+MAX_NTP_DISPERSION_SEC=0.5
+MAX_NTP_DELAY_SEC=0.5
+MIN_NTP_SOURCES=3

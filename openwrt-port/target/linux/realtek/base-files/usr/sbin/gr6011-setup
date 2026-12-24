@@ -156,6 +156,7 @@ voip_user=""
 voip_pass=""
 voip_vid=""
 voip_pri="0"
+voip_mac=""
 voip_host=""
 voip_port="5060"
 if [ "$has_voip" = yes ]; then
@@ -175,6 +176,10 @@ if [ "$has_voip" = yes ]; then
 			fi
 			voip_port=$(ask "VoIP SIP listen port" "5060")
 			valid_port "$voip_port" || die "Invalid SIP port"
+			voip_mac=$(ask "VoIP VLAN MAC (xx:xx:xx:xx:xx:xx, blank to keep default)" "" | tr 'A-F' 'a-f')
+			if [ -n "$voip_mac" ]; then
+				valid_mac "$voip_mac" || die "Invalid unicast VoIP MAC address"
+			fi
 		else
 			voip_user=$(ask "VoIP username / phone number (exact auth ID, e.g. no leading + if SBC requires it)" "")
 			case "$voip_user" in ''|*[!a-zA-Z0-9._+-]*) die "Invalid VoIP username" ;; esac
@@ -188,6 +193,10 @@ if [ "$has_voip" = yes ]; then
 			valid_host "$voip_host" || die "Invalid SIP hostname"
 			voip_port=$(ask "VoIP SIP port" "5060")
 			valid_port "$voip_port" || die "Invalid SIP port"
+			voip_mac=$(ask "VoIP VLAN MAC (xx:xx:xx:xx:xx:xx, blank to keep default)" "" | tr 'A-F' 'a-f')
+			if [ -n "$voip_mac" ]; then
+				valid_mac "$voip_mac" || die "Invalid unicast VoIP MAC address"
+			fi
 		fi
 		;;
 	*) voip_en="n" ;;
@@ -217,6 +226,7 @@ pppoe_service=${pppoe_service}
 voip_enabled=${voip_en}
 voip_vid=${voip_vid}
 voip_pri=${voip_pri}
+voip_mac=${voip_mac}
 voip_host=${voip_host}
 voip_mode=$([ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ] && echo siproxd || ([ "$has_baresip" = yes ] && echo baresip || echo bridge))
 voip_port=${voip_port}
@@ -242,6 +252,9 @@ uci -q set gr6011.pon.laser="$laser_val"
 # Override gr6011.pon.epon_mac explicitly via UCI only if your OLT requires cloning it.
 if [ -n "$wan_mac" ]; then
 	uci -q set gr6011.pon.wan_mac="$wan_mac"
+fi
+if [ -n "$voip_mac" ]; then
+	uci -q set gr6011.pon.voip_mac="$voip_mac"
 fi
 uci -q set gr6011.pon.topology="$([ -n "$pppoe_user" ] && echo pppoe || echo bridge)"
 uci commit gr6011
@@ -373,6 +386,7 @@ set network.pon0_${voip_vid}.name='pon0.${voip_vid}'
 delete network.pon0_${voip_vid}.egress_qos_mapping
 add_list network.pon0_${voip_vid}.egress_qos_mapping='0:${voip_pri}'
 EOF
+	[ -n "$voip_mac" ] && uci -q set "network.pon0_${voip_vid}.macaddr=${voip_mac}"
 	if [ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ]; then
 		lan_cidr=$(lan_subnet_cidr)
 		uci -q batch <<EOF

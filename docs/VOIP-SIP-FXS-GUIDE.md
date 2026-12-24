@@ -3,7 +3,7 @@
 Complete guide to setting up **SIP/VoIP calling** on the **DIGISOL DG-GR6011** running OpenWrt (`realtek/rtl960x`, `Linux 6.18.68`).
 
 > **Recommendations & warnings:**
-> - **Recommended for calling:** Use **`aio-gui-nofxs` (`gui-v-nofxs`)** or **`headless-rb-voip` (`rb-v-nofxs`)**. Both include **`siproxd`** (plain SIP over UDP proxy, `CONFIG_SIPROXD_MAX_CLIENTS=32`, **zero ISP SIP credentials stored on the router**), so softphones (Zoiper/Linphone) or IP phones on your LAN work cleanly with reliable two-way audio.
+> - **Recommended for calling:** Use **`gui-rb-voip-nofxs` (`gui-v-nofxs`)**. It includes **`siproxd`** (plain SIP over UDP proxy, `CONFIG_SIPROXD_MAX_CLIENTS=32`, **zero ISP SIP credentials stored on the router**), so softphones (Zoiper/Linphone) or IP phones on your LAN work cleanly with reliable two-way audio.
 > - **Onboard FXS (RJ11 landline port) is experimental:** It somewhat works, is tricky to set up (requires locally extracted proprietary DXS firmware blobs), and can break easily. Use `*-fxs` editions only if you specifically want to experiment with an analog telephone handset.
 > - **Plain SIP (`sip:` UDP):** Standard ISP FTTH VoIP runs plain **SIP over UDP** (default port `5060`) with `G.711` (`PCMA` A-law preferred, `PCMU` fallback). Encrypted SIP-over-TLS (`sips:` port `5061`) and SRTP are **not** bundled in these slim builds — only needed if you intentionally want encrypted softphone legs behind a LAN PBX or VPN.
 > - **Zero secrets in git:** Never commit phone numbers, SIP usernames/passwords, registrar hostnames, MACs, or vendor firmware blobs (`fw_dxs-2.1.3.bin`, `IBB12_R600.BIN`).
@@ -12,19 +12,14 @@ Complete guide to setting up **SIP/VoIP calling** on the **DIGISOL DG-GR6011** r
 
 ## 1. Which Edition to Pick for VoIP
 
-| Short Name | Artifact Name | VoIP Stack | Onboard RJ11 FXS? | `fw4` Firewall | Recommended Use |
+| Short Name | Artifact Name | Voice Stack | Onboard FXS | `fw4` | Best For |
 |---|---|---|---|---|---|
-| **`gui-v-nofxs`** | **`aio-gui-nofxs`** | **`siproxd`** (SIP/UDP proxy) | No | Yes (`luci-app-firewall`) | **Best choice** — Web GUI + router + calling via softphones/IP phones |
-| **`rb-v-nofxs`** | **`headless-rb-voip`** | **`siproxd`** (SIP/UDP proxy) | No | Yes | **Best headless** — router + calling via softphones/IP phones |
-| **`rb-nofxs`** | `headless-rb-nofxs` | None | No | Yes | Router without VoIP (or bridge VoIP VLAN downstream) |
-| **`b-bare`** | `headless-bridge-bare` | None | No | No (bridge only) | Bridge VoIP + Internet VLANs to your own router |
-| **`gui-fxs`** *(exp.)* | `aio-gui-fxs` | `baresip` + `rtkfxs.so` | Yes *(experimental)* | Yes (`luci-app-firewall`) | Experimental RJ11 phone + GUI |
-| **`rb-fxs`** *(exp.)* | `headless-rb-fxs` | `baresip` + `rtkfxs.so` | Yes *(experimental)* | Yes | Experimental RJ11 phone (headless) |
-| **`b-fxs`** *(exp.)* | `headless-bridge-fxs` | `baresip` + `rtkfxs.so` | Yes *(experimental)* | No (bridge only) | Experimental RJ11 phone behind a router |
+| **`gui-v-nofxs`** | **`gui-rb-voip-nofxs`** | **`siproxd`** (SIP/UDP proxy) | No | Yes (`luci-app-firewall`) | **Best choice** — Web GUI + router + SQM/DoH/Chrony + calling via softphones/IP phones |
+| **`gui-aio-fxs`** | **`gui-rb-aio-fxs`** | `baresip` + `rtkfxs.so` *(exp.)* | Yes *(exp.)* | Yes (`luci-app-firewall`) | Experimental onboard RJ11 phone port with full router stack |
 
 ---
 
-## 2. Recommended Setup: `siproxd` (`aio-gui-nofxs` / `headless-rb-voip`)
+## 2. Recommended Setup: `siproxd` (`gui-rb-voip-nofxs`)
 
 `siproxd` runs jailed as `nobody:nogroup` (`CONFIG_SIPROXD_MAX_CLIENTS=32` to keep RAM low on `64 MiB` DDR2), binds its inbound side to `br-lan` (`lan`) and outbound side to `pon0.<VOIP_VID>` (`voip`), rewrites SIP `Via`/`Contact`/SDP headers, and proxies RTP audio on UDP `7070–7089` — **without** needing kernel SIP ALG (`nf_nat_sip`) or storing SIP passwords on the GR6011.
 
@@ -40,6 +35,7 @@ When prompted for VoIP on a `siproxd` edition (no SIP username/password is reque
 2. **VoIP VLAN ID (`1–4094`) & priority (`0–7`):** Your ISP's VoIP VLAN and 802.1p priority (usually `0`).
 3. **VoIP SIP domain / hostname:** Optional hostname for `dnsmasq` split-DNS + `rebind_domain` (e.g., `<ISP_SIP_HOST>`).
 4. **VoIP SIP listen port:** Usually `5060`.
+5. **VoIP VLAN MAC (optional):** Distinct unicast MAC for `pon0.<VOIP_VID>` (keep separate from `epon_mac` and `wan_mac`; blank leaves the default).
 
 What `gr6011-setup` configures automatically:
 - Creates `pon0.<VOIP_VID>` (`8021q`) and UCI `network.voip` (`proto='dhcp'`, `defaultroute='0'`, `peerdns='0'`).
@@ -108,6 +104,7 @@ Avoids double-NAT for SIP/RTP completely while keeping PPPoE and `fw4` on the GR
    uci set network.pon0_<VOIP_VID>.ifname='pon0'
    uci set network.pon0_<VOIP_VID>.vid='<VOIP_VID>'
    uci set network.pon0_<VOIP_VID>.name='pon0.<VOIP_VID>'
+uci set network.pon0_<VOIP_VID>.macaddr='<VOIP_MAC>'  # optional distinct VoIP MAC
    uci set network.br_voip<VOIP_VID>=device
    uci set network.br_voip<VOIP_VID>.name='br-voip<VOIP_VID>'
    uci set network.br_voip<VOIP_VID>.type='bridge'
@@ -162,7 +159,7 @@ Enable `firewall.voip.masq='1'` and `lan -> voip` forwarding on the GR6011, ensu
 | **Two softphones drop/conflict** | Single-binding ISP account | Keep only one active registration, or terminate the trunk on a LAN PBX (Asterisk). |
 | **`device busy (16)`** on `rtkfxs_selftest` *(FXS)* | `baresip` holds single-open `/dev/rtkfxs0` | Stop `baresip-rtkfxs` before running `rtkfxs_selftest`; use `ubus call luci.onu status` for read-only status while running. |
 | **`fw_loaded=0` / `cal_done=0`** *(FXS)* | Missing `/lib/firmware/dxs/` blobs after `sysupgrade -n` | Re-stage both DXS files and re-run `/etc/init.d/gr6011-dxs-cal start`. |
-| **Note on `baresip` on older `8ca34b8` `nofxs` builds** | Earlier `nofxs` releases bundled `baresip` instead of `siproxd` | Upgrade to the current `siproxd` release (`aio-gui-nofxs` / `headless-rb-voip`) for softphone calling. |
+| **Note on `baresip` on older `8ca34b8` `nofxs` builds** | Earlier `nofxs` releases bundled `baresip` instead of `siproxd` | Upgrade to the current `siproxd` release (`gui-rb-voip-nofxs`) for softphone calling. |
 
 ---
 
@@ -175,7 +172,7 @@ Help me configure/debug SIP VoIP (or experimental FXS) on my DIGISOL DG-GR6011 r
 Hard rules:
 1. Never ask me to commit or paste real SIP passwords, phone numbers, MACs, or vendor
    firmware blobs into git. Keep /etc/config/{gr6011,network,siproxd} at mode 0600.
-2. No-FXS VoIP editions (aio-gui-nofxs / gui-v-nofxs, headless-rb-voip / rb-v-nofxs) ship
+2. The no-FXS VoIP edition (gui-rb-voip-nofxs / gui-v-nofxs) ships
    siproxd (MAX_CLIENTS=32, RTP 7070-7089, zero SIP creds on router). Softphones use plain
    SIP/UDP 5060 with the GR6011 LAN IP as outbound proxy and STUN/ICE off.
 3. For strict IMS/C-DOT SBCs: use bare auth user (no leading +), omit :5060 from the domain,
@@ -183,6 +180,6 @@ Hard rules:
 4. Onboard FXS (*-fxs editions, baresip-mod-rtkfxs) is experimental and uses single-open
    /dev/rtkfxs0; stop baresip before running rtkfxs_selftest.
 
-My edition: <aio-gui-nofxs|headless-rb-voip|aio-gui-fxs|headless-rb-fxs|headless-bridge-fxs>
+My edition: <gui-rb-voip-nofxs|gui-rb-aio-fxs>
 Symptom / goal: <describe setup step or redacted SIP/FXS error>
 ```

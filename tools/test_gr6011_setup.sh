@@ -34,6 +34,8 @@ if printf '\n\n202\n9\nn\n' | "$setup" --dry-run --out-dir "$tmp/t5" 2>/dev/null
 
 grep -q 'gui-rb-voip-nofxs|gui-rb-aio-fxs' "$setup"
 grep -q "network.wan.mtu='1480'" "$setup"
+grep -q 'gr6011.pon.voip_mac=' "$setup"
+grep -q 'network.pon0_${voip_vid}.macaddr=' "$setup"
 grep -q 'https-dns-proxy' "$setup"
 grep -q 'gr6011-tidy' "$u99"
 grep -q 'layer_cake.qos' "$u99"
