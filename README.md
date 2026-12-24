@@ -40,7 +40,7 @@ flowchart LR
 
 ## Release Editions & Short Names (5 Clean Editions)
 
-Download verified images and `sha256sums` from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases). Releases auto-increment (`v0.1.3`, `v0.1.4`, ...) every **Monday at 03:00 UTC** and never overwrite prior tags.
+Download verified images and `sha256sums` from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases). Releases auto-increment (`v0.1.4`, `v0.1.5`, ...) on the **1st of every month at 03:00 UTC** (cold build: nukes all caches, fetches latest OpenWrt `main`, and saves warm caches even on failure for fast manual retries) and never overwrite prior tags.
 
 | # | Spec | Artifact Name (`gr6011-...`) | Short Name | GUI | Mode | Extras (`SQM` + `DoH` + `Chrony`) | VoIP / FXS |
 |---:|---|---|---|---|---|---|---|

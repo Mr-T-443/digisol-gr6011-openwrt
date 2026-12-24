@@ -1,12 +1,13 @@
-name: Weekly Release (DG-GR6011 5 Editions)
+name: Monthly Cold Release (DG-GR6011 5 Editions)
 
 on:
   schedule:
-    - cron: '0 3 * * 1'
+    # 1st of every month at 03:00 UTC: nukes all Actions caches & builds cold from latest OpenWrt main
+    - cron: '0 3 1 * *'
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Publish GitHub Release with auto-incrementing version (e.g. v0.1.1)'
+        description: 'Publish GitHub Release with auto-incrementing version (e.g. v0.1.4)'
         required: false
         default: true
         type: boolean
@@ -16,21 +17,26 @@ on:
         default: ''
         type: string
       openwrt_ref:
-        description: 'OpenWrt snapshot commit/branch to build against (default: pinned verified snapshot)'
+        description: 'OpenWrt commit/branch ("latest" = main HEAD; blank = latest on cold run, warm cache commit on retry)'
         required: false
-        default: 'b4e9ce1383970bbc50b59e082eefb453ff5f34e3'
+        default: ''
         type: string
+      nuke_cache:
+        description: 'Cold build: delete ALL Actions caches & build from scratch (always true on monthly schedule)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
   actions: write
 
 concurrency:
-  group: weekly-release-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  OPENWRT_COMMIT: ${{ github.event.inputs.openwrt_ref || 'b4e9ce1383970bbc50b59e082eefb453ff5f34e3' }}
+  PINNED_OPENWRT_COMMIT: b4e9ce1383970bbc50b59e082eefb453ff5f34e3
   CCACHE_DIR: ${{ github.workspace }}/openwrt/.ccache
   CCACHE_MAXSIZE: 4G
   CCACHE_COMPRESS: '1'
@@ -39,9 +45,85 @@ env:
   CCACHE_NOHASHDIR: 'true'
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      is_cold: ${{ steps.meta.outputs.is_cold }}
+      openwrt_commit: ${{ steps.meta.outputs.openwrt_commit }}
+    steps:
+      - name: Resolve build mode & OpenWrt commit
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_NUKE: ${{ github.event.inputs.nuke_cache || 'false' }}
+          INPUT_REF: ${{ github.event.inputs.openwrt_ref || '' }}
+        run: |
+          set -euo pipefail
+          IS_COLD="false"
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$INPUT_NUKE" = "true" ]; then
+            IS_COLD="true"
+          fi
+
+          if [ "$INPUT_REF" = "latest" ] || { [ -z "$INPUT_REF" ] && [ "$IS_COLD" = "true" ]; }; then
+            COMMIT=$(git ls-remote https://github.com/openwrt/openwrt.git refs/heads/main | awk 'NR==1{print $1}')
+            if [ -z "$COMMIT" ]; then
+              COMMIT=$(git ls-remote https://github.com/openwrt/openwrt.git HEAD | awk 'NR==1{print $1}')
+            fi
+          elif [ -n "$INPUT_REF" ]; then
+            if printf '%s' "$INPUT_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+              COMMIT="$INPUT_REF"
+            else
+              COMMIT=$(git ls-remote https://github.com/openwrt/openwrt.git "$INPUT_REF" | awk 'NR==1{print $1}')
+              test -n "$COMMIT" || COMMIT="$INPUT_REF"
+            fi
+          else
+            # Warm manual rebuild with blank openwrt_ref: reuse newest warm dl cache SHA if present, else pinned.
+            COMMIT=$(gh cache list --repo "$GITHUB_REPOSITORY" --limit 100 --json key,createdAt \
+              --jq '[.[] | select(.key | test("^openwrt-dl-v2-[0-9a-f]{40}$"))] | sort_by(.createdAt) | reverse | .[0].key // empty' \
+              | sed 's/^openwrt-dl-v2-//' || true)
+            if ! printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+              COMMIT="$PINNED_OPENWRT_COMMIT"
+            fi
+          fi
+
+          printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || {
+            echo "ERROR: resolved invalid OpenWrt commit '$COMMIT'" >&2
+            exit 1
+          }
+          echo "is_cold=${IS_COLD}" >> "$GITHUB_OUTPUT"
+          echo "openwrt_commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "Build mode: is_cold=${IS_COLD} | OpenWrt commit=${COMMIT}"
+          {
+            echo "### Release Build Plan"
+            echo "- Mode: **`$([ "$IS_COLD" = "true" ] && echo "COLD (cache nuked, fresh upstream)" || echo "WARM (reusing cached artifacts for fast rebuild)")`**"
+            echo "- OpenWrt commit: `${COMMIT}`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Nuke all existing Actions caches (cold build only)
+        if: steps.meta.outputs.is_cold == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          deleted=0
+          while true; do
+            IDS=$(gh cache list --repo "$GITHUB_REPOSITORY" --limit 100 --json id --jq '.[].id')
+            [ -n "$IDS" ] || break
+            for id in $IDS; do
+              echo "Deleting Actions cache id=$id"
+              gh cache delete "$id" --repo "$GITHUB_REPOSITORY" || true
+              deleted=$((deleted + 1))
+            done
+          done
+          echo "Total caches nuked before cold build: $deleted"
+
   build:
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      OPENWRT_COMMIT: ${{ needs.prepare.outputs.openwrt_commit }}
     strategy:
       fail-fast: false
       max-parallel: 5
@@ -108,6 +190,7 @@ jobs:
             has_doh: 'false'
             has_chrony: 'false'
 
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -141,17 +224,20 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -n 1 --oneline
 
-      - name: Cache OpenWrt downloads
-        uses: actions/cache@v6
+      - name: Restore OpenWrt downloads (warm runs only)
+        id: restore_dl
+        if: needs.prepare.outputs.is_cold != 'true'
+        uses: actions/cache/restore@v6
         with:
           path: openwrt/dl
           key: openwrt-dl-v2-${{ env.OPENWRT_COMMIT }}
           restore-keys: |
             openwrt-dl-v2-
-            openwrt-dl-
 
-      - name: Cache OpenWrt packages and luci feeds
-        uses: actions/cache@v6
+      - name: Restore OpenWrt packages and luci feeds (warm runs only)
+        id: restore_feeds
+        if: needs.prepare.outputs.is_cold != 'true'
+        uses: actions/cache/restore@v6
         with:
           path: |
             openwrt/feeds/packages
@@ -160,17 +246,20 @@ jobs:
           restore-keys: |
             openwrt-feeds-
 
-      - name: Cache OpenWrt telephony feed
-        if: matrix.has_voip == 'true'
-        uses: actions/cache@v6
+      - name: Restore OpenWrt telephony feed (warm runs only)
+        id: restore_tel
+        if: needs.prepare.outputs.is_cold != 'true' && matrix.has_voip == 'true'
+        uses: actions/cache/restore@v6
         with:
           path: openwrt/feeds/telephony
           key: openwrt-feeds-telephony-${{ env.OPENWRT_COMMIT }}
           restore-keys: |
             openwrt-feeds-telephony-
 
-      - name: Cache OpenWrt host tools and toolchain
-        uses: actions/cache@v6
+      - name: Restore OpenWrt host tools and toolchain (warm runs only)
+        id: restore_tc
+        if: needs.prepare.outputs.is_cold != 'true'
+        uses: actions/cache/restore@v6
         with:
           path: |
             openwrt/staging_dir/host
@@ -181,13 +270,14 @@ jobs:
           key: openwrt-tc-v3-${{ env.OPENWRT_COMMIT }}
           restore-keys: |
             openwrt-tc-v3-
-            openwrt-tc-
 
-      - name: Cache ccache
-        uses: actions/cache@v6
+      - name: Restore ccache (warm runs only)
+        id: restore_ccache
+        if: needs.prepare.outputs.is_cold != 'true'
+        uses: actions/cache/restore@v6
         with:
           path: openwrt/.ccache
-          key: openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-${{ github.sha }}
+          key: openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-
             openwrt-ccache-${{ env.OPENWRT_COMMIT }}-
@@ -391,7 +481,7 @@ jobs:
             make -C openwrt -j1 V=s 2>&1 | tee "build-verbose-${{ matrix.edition }}.log"
             rc=${PIPESTATUS[0]}
             {
-              echo "### Failed Build Tail (\`${{ matrix.edition }}\`)"
+              echo "### Failed Build Tail (`${{ matrix.edition }}`)"
               echo '```text'
               tail -n 120 "build-verbose-${{ matrix.edition }}.log"
               echo '```'
@@ -430,21 +520,56 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Prune superseded caches to stay within 10 GB repo limit
+      # Always save fresh warm caches (even on failure!) so an instant fix can rebuild warm.
+      - name: Save OpenWrt downloads cache
+        if: always() && steps.restore_dl.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: openwrt/dl
+          key: openwrt-dl-v2-${{ env.OPENWRT_COMMIT }}
+
+      - name: Save OpenWrt packages and luci feeds cache
+        if: always() && steps.restore_feeds.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            openwrt/feeds/packages
+            openwrt/feeds/luci
+          key: openwrt-feeds-${{ env.OPENWRT_COMMIT }}
+
+      - name: Save OpenWrt telephony feed cache
+        if: always() && matrix.has_voip == 'true' && steps.restore_tel.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: openwrt/feeds/telephony
+          key: openwrt-feeds-telephony-${{ env.OPENWRT_COMMIT }}
+
+      - name: Save OpenWrt host tools and toolchain cache
+        if: always() && steps.restore_tc.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            openwrt/staging_dir/host
+            openwrt/staging_dir/hostpkg
+            openwrt/staging_dir/toolchain-*
+            openwrt/build_dir/host
+            openwrt/build_dir/hostpkg
+          key: openwrt-tc-v3-${{ env.OPENWRT_COMMIT }}
+
+      - name: Save ccache (always, including on failure for warm retries)
         if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for prefix in "openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-" openwrt-tc-v3- openwrt-dl-v2- openwrt-feeds- openwrt-feeds-telephony-; do
-            gh cache list --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF}" --limit 100 --json id,key,createdAt \
-              --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
-              | while read -r id; do
-                  [ -n "$id" ] && gh cache delete "$id" --repo "${GITHUB_REPOSITORY}" || true
-                done
-          done
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: openwrt/.ccache
+          key: openwrt-ccache-${{ env.OPENWRT_COMMIT }}-${{ matrix.cache_group }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   release:
-    needs: build
+    needs: [prepare, build]
     if: success() && (github.event_name == 'schedule' || github.event.inputs.publish_release != 'false')
     runs-on: ubuntu-latest
     steps:
@@ -537,7 +662,7 @@ jobs:
               "version": "${TAG}",
               "tag": "${TAG}",
               "date_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "openwrt_ref": "${{ env.OPENWRT_COMMIT }}",
+              "openwrt_ref": "${{ needs.prepare.outputs.openwrt_commit }}",
               "source_commit": "${{ github.sha }}",
               "profiles": {
                   "gui-rb-voip-nofxs": {"short_name": "gui-v-nofxs", "spec": "gui+sqm+doh+rb+chr+voip+nofxs+pon", "config": "gr6011-gui-rb-voip-nofxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'route-bridge', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'sqm-cake-90m-luci', 'https-dns-proxy-v4v6-luci', 'chrony-ipv4-lan-ntp', 'voip-siproxd']},
@@ -562,7 +687,7 @@ jobs:
           name: "DG-GR6011 ${{ env.RELEASE_TAG }} (${{ env.RELEASE_DATE }})"
           make_latest: "true"
           body: |
-            Automated versioned build **`${{ env.RELEASE_TAG }}`** (`${{ env.RELEASE_DATE }}`, never overwrites prior releases) for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt snapshot `${{ env.OPENWRT_COMMIT }}`, **EPON only**).
+            Automated versioned **${{ needs.prepare.outputs.is_cold == 'true' && 'cold monthly' || 'warm' }}** build **`${{ env.RELEASE_TAG }}`** (`${{ env.RELEASE_DATE }}`, never overwrites prior releases) for **DIGISOL DG-GR6011** (`realtek/rtl960x`, OpenWrt snapshot `${{ needs.prepare.outputs.openwrt_commit }}`, **EPON only**).
 
             Streamlined **5-edition** lineup (GUI router builds include SQM + DoH + non-NTS Chrony by default; bridge-only builds exclude all router extras):
 
@@ -578,3 +703,31 @@ jobs:
 
             Verify checksums with `sha256sum -c sha256sums` before flashing. See `README.md`, `OPENWRT-CONFIG-GUIDE.md`, and `docs/RELEASES.md`.
           files: release-assets/*
+
+  prune-caches:
+    needs: [prepare, build, release]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Prune superseded caches to stay within 10 GB repo limit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT: ${{ needs.prepare.outputs.openwrt_commit }}
+        run: |
+          set -euo pipefail
+          for prefix in openwrt-dl-v2- openwrt-feeds- openwrt-feeds-telephony- openwrt-tc-v3-; do
+            gh cache list --repo "$GITHUB_REPOSITORY" --limit 100 --json id,key,createdAt \
+              --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
+              | while read -r id; do
+                  [ -n "$id" ] && gh cache delete "$id" --repo "$GITHUB_REPOSITORY" || true
+                done
+          done
+          for grp in gui-rb-voip-nofxs gui-rb-aio-fxs gui-rb-bare gui-bridge headless-bridge-bare; do
+            prefix="openwrt-ccache-${COMMIT}-${grp}-"
+            gh cache list --repo "$GITHUB_REPOSITORY" --limit 100 --json id,key,createdAt \
+              --jq "[.[] | select(.key | startswith(\"${prefix}\"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id" \
+              | while read -r id; do
+                  [ -n "$id" ] && gh cache delete "$id" --repo "$GITHUB_REPOSITORY" || true
+                done
+          done
+          gh api "repos/${GITHUB_REPOSITORY}/actions/cache/usage" || true

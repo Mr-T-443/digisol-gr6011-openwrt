@@ -8,7 +8,7 @@ Every edition keeps slim flash/RAM defaults (`-Os` kernel, `CONFIG_SLUB_TINY=y`,
 
 ---
 
-## 5-Edition Streamlined Lineup (Next Release: `v0.1.3`)
+## Current Verified Release `v0.1.3` (`master` @ `82aea9a`, GH `51534421160`)
 
 | # | Spec | Artifact Name | Short Name | Config File | GUI | Mode / `fw4` | Router Extras (`SQM`+`DoH`+`Chrony`) | VoIP / FXS |
 |---:|---|---|---|---|---|---|---|---|
@@ -17,6 +17,16 @@ Every edition keeps slim flash/RAM defaults (`-Os` kernel, `CONFIG_SLUB_TINY=y`,
 | **3** | `gui+pon+rb` | `gui-rb-bare` | `gui-pon-rb` | `gr6011-gui-rb-bare.config` | Yes + `iperf3` | `r/b` (`fw4` + `luci-app-firewall`) | None | None |
 | **4** | `gui+pon+b` | `gui-bridge` | `gui-pon-b` | `gr6011-gui-bridge.config` | Yes (`luci-app-onu` only) | `b` (Bridge only, no `fw4`) | None | None |
 | **5** | `hl+pon+bridge` | `headless-bridge-bare` | `hl-pon-bridge` | `gr6011-headless-bridge-bare.config` | No | `b` (Bridge only, no `fw4`) | None | None |
+
+| Edition | Size (Bytes / MiB) | Pkgs | SHA-256 (`v0.1.3`) |
+|---|---:|---:|---|
+| **`gui-rb-voip-nofxs`** (`gui-v-nofxs`) | `6,877,455 B` (`6.56 MiB`) | `131` | `23f0bd34bd0801deb8324cd5e7d28b96e065269891f73f9b223e19c32ae61d78` |
+| **`gui-rb-aio-fxs`** (`gui-aio-fxs`) | `7,704,847 B` (`7.35 MiB`) | `133` | `331bb88a186377439b446740f917e7b2b554fb78c087f58c0dd65866985e4755` |
+| **`gui-rb-bare`** (`gui-pon-rb`) | `5,980,431 B` (`5.70 MiB`) | `110` | `b79d6fd44898abf4e90977d3ad7a3b710b9cc9b53fb26bdcc94083a5f124ae60` |
+| **`gui-bridge`** (`gui-pon-b`) | `5,128,463 B` (`4.89 MiB`) | `81` | `b5a7cd54f33b1868e1b71ab83bc91ae87561dc100958ebdfa599b2999e9f04ea` |
+| **`headless-bridge-bare`** (`hl-pon-bridge`) | `4,641,039 B` (`4.43 MiB`) | `56` | `38a75faf39239164cdbde2580e42815a4e073d1587ec88ecade0630e7c795b88` |
+
+- **Manifest audit (5/5):** Zero `libopenssl`, `openssl`, `libcrypto`, `libssl`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, `firewall` (`fw3`), `chrony-nts`, or `luci-app-chrony`. `v0.1.3` is the sole retained release on GitHub (older `weekly-2026-12-23`, `v0.1.1`, `v0.1.2` cleaned up).
 
 ### Built-In Router Extra Defaults (Editions 1 & 2 Only)
 - **SQM (`sqm-scripts` + `kmod-sched-cake` + `luci-app-sqm`):** `pppoe-wan`, **`90000`/`90000` kbit/s (`90/90 Mbps`)**, `layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, `nat dual-dsthost`/`dual-srchost`, flow offloading disabled.
@@ -95,12 +105,13 @@ Live at [`releases/tag/weekly-2026-12-23`](https://github.com/Mr-T-443/digisol-g
 
 ---
 
-## Auto-Incrementing Versioned Releases (`.github/workflows/weekly-release.yml`)
-- **Schedule:** Every **Monday at 03:00 UTC** (`cron: '0 3 * * 1'`) plus manual `workflow_dispatch` (`publish_release` toggle, optional `release_version`, `openwrt_ref` defaulting to `b4e9ce1383970bbc50b59e082eefb453ff5f34e3`).
-- **Non-overwriting versioning:** Each published release resolves the highest existing `vX.Y.Z` tag across GitHub Releases and git tags, increments the patch number (`v0.1.1`, `v0.1.2`, ...; starts at `v0.1.1` leaving historical `weekly-2026-12-23` intact), and refuses to overwrite if a tag or release already exists.
-- **GitHub Releases active:** Historical baseline **`weekly-2026-12-23`** (`0dba90f`, GH `51447238264`) holds all 7 `siproxd`-updated `.bin` images, `.manifest` files, combined `sha256sums`, and `profiles.json`.
-- **On failure:** Retries single-threaded with `V=s`, appends the last 120 lines to the workflow summary, and uploads **`build-verbose-<edition>-<run>.log`** (`30`-day retention).
-- **Branch policy:** Stay on OpenWrt snapshot (`b4e9ce1`, `Linux 6.18.68`) until an OpenWrt stable release includes `realtek/rtl960x`.
+## Monthly Cold Auto-Release & Warm-Cache Retries (`.github/workflows/weekly-release.yml`)
+- **Schedule:** **1st of every month at 03:00 UTC** (`cron: '0 3 1 * *'`).
+- **Cold monthly builds (`is_cold=true`):** Triggered automatically on schedule (or manually with `nuke_cache=true`). The `prepare` job resolves the latest OpenWrt `main` commit SHA and **deletes all existing GitHub Actions caches** before building all 5 editions from scratch with fresh feeds/sources/toolchain — while **saving fresh warm caches** (`actions/cache/save@v6` with `if: always()`) even if a build fails.
+- **Instant warm-cache retries (`is_cold=false`):** Trigger manually via `workflow_dispatch` with defaults (`nuke_cache=false`, blank `openwrt_ref`) after fixing a build error — automatically reuses the newest warm `dl` cache's OpenWrt commit SHA (or the pinned fallback) and restores `dl`, `feeds`, `toolchain`, and per-edition `ccache` for a fast rebuild.
+- **Race-free pruning:** A single `prune-caches` job (`if: always()`) keeps only the newest cache per prefix after all matrix jobs finish to stay inside GitHub's 10 GB cache cap.
+- **Non-overwriting versioning:** Resolves the highest existing `vX.Y.Z` tag and increments the patch (`v0.1.4`, `v0.1.5`, ...); refuses to overwrite existing tags/releases.
+- **On failure:** Retries single-threaded with `V=s`, appends the last 120 lines to the workflow summary, and uploads `build-verbose-<edition>-<run>.log` (`30`-day retention).
 
 ---
 
