@@ -195,6 +195,12 @@ jobs:
           grep -q '^CONFIG_PACKAGE_sqm-scripts=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p packages sqm-scripts) || true
           grep -q '^CONFIG_PACKAGE_https-dns-proxy=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p packages https-dns-proxy) || true
           grep -q '^CONFIG_PACKAGE_chrony=y' "openwrt-port/config/${CONFIG_FILE}" && (cd openwrt && ./scripts/feeds install -p packages chrony) || true
+          if grep -q '^CONFIG_PACKAGE_mosquitto-nossl=y' "openwrt-port/config/${CONFIG_FILE}"; then
+            python3 openwrt-port/package/utils/mosquitto-min/enable-ws-mbedtls.py \
+              openwrt/feeds/packages/net/mosquitto/Makefile
+            (cd openwrt && ./scripts/feeds update -i)
+            (cd openwrt && ./scripts/feeds install -p packages mosquitto libwebsockets)
+          fi
           python3 openwrt-port/package/utils/i2c-tools-min/strip-python.py \
             openwrt/feeds/packages/utils/i2c-tools/Makefile
           if grep -q '^CONFIG_PACKAGE_luci' "openwrt-port/config/${CONFIG_FILE}"; then
@@ -238,7 +244,7 @@ jobs:
           cp "openwrt-port/config/${CONFIG_FILE}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(libopenssl|libmbedtls|libatomic|libre|baresip|siproxd|libosip2|libltdl|pon-track|firewall|firewall4|luci-app-firewall|uboot-envtools|odhcp6c|odhcpd-ipv6only)=)' openwrt/.config || true
+          grep -E '^(CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_PACKAGE_(libopenssl|libmbedtls|libatomic|libre|baresip|siproxd|libosip2|libltdl|mosquitto-nossl|mosquitto-ssl|libwebsockets-mbedtls|libwebsockets-openssl|pon-track|firewall|firewall4|luci-app-firewall|uboot-envtools|odhcp6c|odhcpd-ipv6only)=)' openwrt/.config || true
           grep -E '^(CONFIG_TARGET_realtek|CONFIG_TARGET_ROOTFS_|CONFIG_TARGET_INITRAMFS_|CONFIG_DEVEL=|CONFIG_CCACHE=|CONFIG_KERNEL_DEBUG_INFO|CONFIG_REALTEK_RTL9603D_|CONFIG_PACKAGE_(ethtool|uboot-envtools|kmod-gpio-button-hotplug|dropbear|iperf3|i2c-tools|oamd|rtkfxs-selftest|baresip-mod-rtkfxs|luci-light|luci-app-onu|onud)=)' openwrt/.config || true
 
       - name: Download sources

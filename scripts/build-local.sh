@@ -131,6 +131,12 @@ fi
 grep -q '^CONFIG_PACKAGE_sqm-scripts=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p packages sqm-scripts) || true
 grep -q '^CONFIG_PACKAGE_https-dns-proxy=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p packages https-dns-proxy) || true
 grep -q '^CONFIG_PACKAGE_chrony=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}" && (cd "${OW}" && ./scripts/feeds install -p packages chrony) || true
+if grep -q '^CONFIG_PACKAGE_mosquitto-nossl=y' "${REPO_ROOT}/openwrt-port/config/${CONFIG_FILE}"; then
+  python3 "${REPO_ROOT}/openwrt-port/package/utils/mosquitto-min/enable-ws-mbedtls.py" \
+    "${OW}/feeds/packages/net/mosquitto/Makefile"
+  (cd "${OW}" && ./scripts/feeds update -i)
+  (cd "${OW}" && ./scripts/feeds install -p packages mosquitto libwebsockets)
+fi
 python3 "${REPO_ROOT}/openwrt-port/package/utils/i2c-tools-min/strip-python.py" \
   "${OW}/feeds/packages/utils/i2c-tools/Makefile"
 

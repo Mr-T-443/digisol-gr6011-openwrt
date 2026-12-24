@@ -42,10 +42,10 @@ flowchart LR
 
 Download verified images and `sha256sums` from [GitHub Releases](https://github.com/Mr-T-443/digisol-gr6011-openwrt/releases). Releases auto-increment (`v0.1.4`, `v0.1.5`, ...) on the **1st of every month at 03:00 UTC** (cold build: nukes all caches, fetches latest OpenWrt `main`, and saves warm caches even on failure for fast manual retries) and never overwrite prior tags.
 
-| # | Spec | Artifact Name (`gr6011-...`) | Short Name | GUI | Mode | Extras (`SQM` + `DoH` + `Chrony`) | VoIP / FXS |
+| # | Spec | Artifact Name (`gr6011-...`) | Short Name | GUI | Mode | Extras (`SQM` + `DoH` + `Chrony` + `MQTT+WS`) | VoIP / FXS |
 |---:|---|---|---|---|---|---|---|
-| **1** | `gui+sqm+doh+rb+chr+voip+nofxs+pon` | **`gui-rb-voip-nofxs`** *(recommended)* | `gui-v-nofxs` | Yes | `r/b` (`fw4`) | **Yes** (`90/90` SQM + LuCI, DoH + LuCI, Chrony CLI) | **`siproxd`** (`MAX_CLIENTS=32`, no FXS) |
-| **2** | `gui+sqm+doh+rb+chr+voip+fxs+pon` *(AIO)* | **`gui-rb-aio-fxs`** *(exp. FXS)* | `gui-aio-fxs` | Yes | `r/b` (`fw4`) | **Yes** (`90/90` SQM + LuCI, DoH + LuCI, Chrony CLI) | `baresip` + FXS *(exp.)* |
+| **1** | `gui+sqm+doh+rb+chr+mqtt+ws+voip+nofxs+pon` | **`gui-rb-voip-nofxs`** *(recommended)* | `gui-v-nofxs` | Yes | `r/b` (`fw4`) | **Yes** (`90/90` SQM + LuCI, DoH + LuCI, Chrony CLI, MQTT+WS CLI) | **`siproxd`** (`MAX_CLIENTS=32`, no FXS) |
+| **2** | `gui+sqm+doh+rb+chr+mqtt+ws+voip+fxs+pon` *(AIO)* | **`gui-rb-aio-fxs`** *(exp. FXS)* | `gui-aio-fxs` | Yes | `r/b` (`fw4`) | **Yes** (`90/90` SQM + LuCI, DoH + LuCI, Chrony CLI, MQTT+WS CLI) | `baresip` + FXS *(exp.)* |
 | **3** | `gui+pon+rb` | `gui-rb-bare` | `gui-pon-rb` | Yes | `r/b` (`fw4`) | None | None |
 | **4** | `gui+pon+b` | `gui-bridge` | `gui-pon-b` | Yes | `b` (Bridge only) | None | None |
 | **5** | `hl+pon+bridge` | `headless-bridge-bare` | `hl-pon-bridge` | No | `b` (Bridge only) | None | None |
@@ -56,6 +56,7 @@ Download verified images and `sha256sums` from [GitHub Releases](https://github.
   - **`sqm`**: `sqm-scripts` + `kmod-sched-cake` + `luci-app-sqm` — preconfigured **`90/90 Mbps`** (`layer_cake.qos`, `pppoe-wan`, overhead `44`, `tcMPU=64`, flow offloading off).
   - **`doh`**: `https-dns-proxy` + `luci-app-https-dns-proxy` — dual-stack IPv4+IPv6 **Cloudflare (`5053`) + Google (`5054`)**, `noresolv='1'`, `wan.peerdns='0'` (no ISP DNS default), `notrack_dns='0'`, preserves VoIP split-DNS.
   - **`chr`**: plain non-NTS **`chrony`** *(no `luci-app-chrony`)* — `sysntpd` disabled, RAM driftfile (`/var/run/chrony/chrony.drift`), India S1 + metrology S1 consensus (no leap smearing, no fake `local stratum`), **IPv4-only LAN NTP server** (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`).
+  - **`mqtt+ws`**: plain **`mosquitto-nossl` `2.0.23`** + **`libwebsockets-mbedtls` `5.1.0`** *(no LuCI, zero OpenSSL, `WITH_TLS=OFF`, `LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT` guarded behind `#ifdef WITH_TLS`)* — RAM-only (`persistence false`, `sys_interval 0`, `memory_limit 4194304`), disabled until configured via `gr6011-setup`, IPv4 LAN-only `1883` (TCP, `max_connections 48`) + `9001` (WebSockets, `max_connections 16`), `allow_anonymous false` default.
 - **VoIP:** **`nofxs`** uses `siproxd` (plain SIP over UDP, zero ISP creds on router); **`fxs`** *(experimental)* uses `baresip` + `rtkfxs.so` (`libmbedtls21`).
 - **Included in all 5 editions:** `oamd`, dual-stack IPv4/IPv6, `pon-track`, **`gr6011-tidy`** (C11 threshold-gated RAM/`/tmp` hygiene cron every 15 min, zero flash wear), `gr6011-setup` (`wan.mtu='1480'` default to prevent `1488 B` PPPoE/VLAN PMTU blackholes), `green:wan` LED + reset button, zero OpenSSL, zero `fw3`.
 
@@ -90,11 +91,11 @@ Every edition enforces `-Os`, `CONFIG_SLUB_TINY=y`, `NO_HZ_IDLE`, `RX 256 / TX 5
 |---|---|---|
 | **Router (`rb`) Stack** | `gui-rb-voip-nofxs`, `gui-rb-aio-fxs`, `gui-rb-bare` | `dnsmasq`, `firewall4`, `iperf3`, `jansson4`, `kmod-lib-crc-ccitt`, `kmod-nf-*`, `kmod-nft-*`, `kmod-ppp`, `kmod-pppoe`, `kmod-pppox`, `kmod-slhc`, `libmnl0`, `libnftnl11`, `nftables-json`, `ppp`, `ppp-mod-pppoe` |
 | **Web GUI Stack** | All `gui-*` editions | `cgi-io`, `libiwinfo*`, `liblucihttp*`, `luci-app-onu`, `luci-base`, `luci-lib-uqr`, `luci-mod-*`, `luci-proto-ipv6`, `luci-theme-bootstrap`, `rpcd*`, `ucode-mod-{html,log}`, `uhttpd`, `uhttpd-mod-ubus` *(+ `luci-app-firewall`, `luci-proto-ppp` on router builds)* |
-| **Built-In Router Extras** | `gui-rb-voip-nofxs`, `gui-rb-aio-fxs` | `sqm-scripts`, `kmod-sched-cake`, `tc-tiny`, `luci-app-sqm`, `https-dns-proxy`, `luci-app-https-dns-proxy`, `libcurl4` (`libmbedtls21`), `libnghttp2-14`, `libcares`, `libev`, `chrony` *(non-NTS, no LuCI)* |
+| **Built-In Router Extras** | `gui-rb-voip-nofxs`, `gui-rb-aio-fxs` | `sqm-scripts`, `kmod-sched-cake`, `tc-tiny`, `luci-app-sqm`, `https-dns-proxy`, `luci-app-https-dns-proxy`, `libcurl4` (`libmbedtls21`), `libnghttp2-14`, `libcares`, `libev`, `chrony` *(non-NTS, no LuCI)*, `mosquitto-nossl` (`2.0.23`), `libwebsockets-mbedtls` (`5.1.0`), `libcap` *(no LuCI)* |
 | **No-FXS VoIP (`siproxd`)** | `gui-rb-voip-nofxs` | `siproxd` (`MAX_CLIENTS=32`), plus `libosip2`, `libltdl`, `librt`, `libpthread` |
 | **Experimental FXS (`baresip`)** | `gui-rb-aio-fxs` | `baresip`, `baresip-mod-g711`, `baresip-mod-rtkfxs`, `baresip-mod-stdio`, `libatomic1`, `libpthread`, `libre2`, `rtkfxs-selftest` |
 
-**Excluded across all 5 editions:** `libopenssl` / `openssl` / `libcrypto` / `libssl`, legacy `firewall` (`fw3`), `chrony-nts`, `luci-app-chrony`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, and `CONFIG_DEVMEM` *(kept only in `gr6011-initramfs.config` for RAM-boot debugging)*.
+**Excluded across all 5 editions:** `libopenssl` / `openssl` / `libcrypto` / `libssl`, legacy `firewall` (`fw3`), `chrony-nts`, `luci-app-chrony`, `mosquitto-ssl`, `libwebsockets-openssl`, `libwebsockets-full`, `luci-app-mosquitto`, `uboot-envtools`, `ubi-utils`, `ustp`, `python3`, and `CONFIG_DEVMEM` *(kept only in `gr6011-initramfs.config` for RAM-boot debugging)*.
 
 ### Optional Host/Router Scripts (Not Baked Into Firmware)
 - **[`scripts/optional/gr6011-maint/`](scripts/optional/gr6011-maint/README.md)** — RAM-only daily 60 s PON/PPPoE reconnect (`06:00` local time) and Monday conditional reboot scheduler gated on PON, PPPoE, internet, DNS, and Chrony NTP accuracy (zero persistent runtime writes; install only if wanted).

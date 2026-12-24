@@ -141,6 +141,7 @@ jobs:
             has_sqm: 'true'
             has_doh: 'true'
             has_chrony: 'true'
+            has_mqtt: 'true'
           - edition: gui-rb-aio-fxs
             config_file: gr6011-gui-rb-aio-fxs.config
             cache_group: gui-rb-aio-fxs
@@ -153,6 +154,7 @@ jobs:
             has_sqm: 'true'
             has_doh: 'true'
             has_chrony: 'true'
+            has_mqtt: 'true'
           - edition: gui-rb-bare
             config_file: gr6011-gui-rb-bare.config
             cache_group: gui-rb-bare
@@ -165,6 +167,7 @@ jobs:
             has_sqm: 'false'
             has_doh: 'false'
             has_chrony: 'false'
+            has_mqtt: 'false'
           - edition: gui-bridge
             config_file: gr6011-gui-bridge.config
             cache_group: gui-bridge
@@ -177,6 +180,7 @@ jobs:
             has_sqm: 'false'
             has_doh: 'false'
             has_chrony: 'false'
+            has_mqtt: 'false'
           - edition: headless-bridge-bare
             config_file: gr6011-headless-bridge-bare.config
             cache_group: headless-bridge-bare
@@ -189,6 +193,7 @@ jobs:
             has_sqm: 'false'
             has_doh: 'false'
             has_chrony: 'false'
+            has_mqtt: 'false'
 
 
     steps:
@@ -353,6 +358,12 @@ jobs:
           [ "${{ matrix.has_sqm }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p packages sqm-scripts) || true
           [ "${{ matrix.has_doh }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p packages https-dns-proxy) || true
           [ "${{ matrix.has_chrony }}" = "true" ] && (cd openwrt && ./scripts/feeds install -p packages chrony) || true
+          if [ "${{ matrix.has_mqtt }}" = "true" ]; then
+            python3 openwrt-port/package/utils/mosquitto-min/enable-ws-mbedtls.py \
+              openwrt/feeds/packages/net/mosquitto/Makefile
+            (cd openwrt && ./scripts/feeds update -i)
+            (cd openwrt && ./scripts/feeds install -p packages mosquitto libwebsockets)
+          fi
 
           if [ "${{ matrix.has_gui }}" = "true" ]; then
             if [ ! -f openwrt/feeds/luci/collections/luci-light/Makefile ]; then
@@ -387,7 +398,7 @@ jobs:
           cp "openwrt-port/config/${{ matrix.config_file }}" openwrt/.config
           printf 'CONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> openwrt/.config
           make -C openwrt defconfig
-          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_SIPROXD_MAX_CLIENTS=|CONFIG_PACKAGE_(oamd|pon-track|gr6011-tidy|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|siproxd|sqm-scripts|kmod-sched-cake|luci-app-sqm|https-dns-proxy|luci-app-https-dns-proxy|chrony|chrony-nts|luci-app-chrony|luci-app-onu|luci-app-firewall|firewall|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
+          grep -E '^(CONFIG_TARGET_realtek|CONFIG_KERNEL_DEVMEM|CONFIG_KERNEL_CC_OPTIMIZE_FOR_SIZE|CONFIG_SIPROXD_MAX_CLIENTS=|CONFIG_PACKAGE_(oamd|pon-track|gr6011-tidy|rtkfxs-selftest|baresip|baresip-mod-rtkfxs|siproxd|sqm-scripts|kmod-sched-cake|luci-app-sqm|https-dns-proxy|luci-app-https-dns-proxy|chrony|chrony-nts|luci-app-chrony|mosquitto-nossl|mosquitto-ssl|libwebsockets-mbedtls|libwebsockets-openssl|luci-app-mosquitto|luci-app-onu|luci-app-firewall|firewall|firewall4|uboot-envtools|odhcp6c|odhcpd-ipv6only|libopenssl|libmbedtls)=)' openwrt/.config || true
           # Enforce common slim & safety invariants across all 5 editions.
           grep -q '^CONFIG_PACKAGE_gr6011-tidy=y' openwrt/.config || { echo "ERROR: missing gr6011-tidy!" >&2; exit 1; }
           if grep -q '^CONFIG_PACKAGE_libopenssl=y' openwrt/.config; then echo "ERROR: OpenSSL unexpectedly pulled in!" >&2; exit 1; fi
@@ -414,6 +425,15 @@ jobs:
             grep -q '^CONFIG_PACKAGE_chrony=y' openwrt/.config || { echo "ERROR: missing chrony!" >&2; exit 1; }
           elif grep -q '^CONFIG_PACKAGE_chrony=y' openwrt/.config; then
             echo "ERROR: unexpected chrony!" >&2; exit 1
+          fi
+          if [ "${{ matrix.has_mqtt }}" = "true" ]; then
+            grep -q '^CONFIG_PACKAGE_mosquitto-nossl=y' openwrt/.config || { echo "ERROR: missing mosquitto-nossl!" >&2; exit 1; }
+            grep -q '^CONFIG_PACKAGE_libwebsockets-mbedtls=y' openwrt/.config || { echo "ERROR: missing libwebsockets-mbedtls!" >&2; exit 1; }
+            if grep -qE '^CONFIG_PACKAGE_(mosquitto-ssl|libwebsockets-openssl|libwebsockets-full|luci-app-mosquitto)=y' openwrt/.config; then
+              echo "ERROR: forbidden OpenSSL/LuCI mosquitto package enabled!" >&2; exit 1
+            fi
+          elif grep -qE '^CONFIG_PACKAGE_(mosquitto-nossl|mosquitto-ssl|libwebsockets-mbedtls|libwebsockets-openssl|luci-app-mosquitto)=y' openwrt/.config; then
+            echo "ERROR: unexpected MQTT package on non-AIO edition ${{ matrix.edition }}!" >&2; exit 1
           fi
           # Enforce firewall4 on every non-bridge (router/standalone) edition; forbid legacy firewall3.
           if grep -q '^CONFIG_PACKAGE_firewall=y' openwrt/.config; then
@@ -665,8 +685,8 @@ jobs:
               "openwrt_ref": "${{ needs.prepare.outputs.openwrt_commit }}",
               "source_commit": "${{ github.sha }}",
               "profiles": {
-                  "gui-rb-voip-nofxs": {"short_name": "gui-v-nofxs", "spec": "gui+sqm+doh+rb+chr+voip+nofxs+pon", "config": "gr6011-gui-rb-voip-nofxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'route-bridge', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'sqm-cake-90m-luci', 'https-dns-proxy-v4v6-luci', 'chrony-ipv4-lan-ntp', 'voip-siproxd']},
-                  "gui-rb-aio-fxs": {"short_name": "gui-aio-fxs", "spec": "gui+sqm+doh+rb+chr+voip+fxs+pon", "config": "gr6011-gui-rb-aio-fxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'route-bridge', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'sqm-cake-90m-luci', 'https-dns-proxy-v4v6-luci', 'chrony-ipv4-lan-ntp', 'fxs', 'voip-baresip-mbedtls']},
+                  "gui-rb-voip-nofxs": {"short_name": "gui-v-nofxs", "spec": "gui+sqm+doh+rb+chr+mqtt+ws+voip+nofxs+pon", "config": "gr6011-gui-rb-voip-nofxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'route-bridge', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'sqm-cake-90m-luci', 'https-dns-proxy-v4v6-luci', 'chrony-ipv4-lan-ntp', 'mqtt-ws-mbedtls', 'voip-siproxd']},
+                  "gui-rb-aio-fxs": {"short_name": "gui-aio-fxs", "spec": "gui+sqm+doh+rb+chr+mqtt+ws+voip+fxs+pon", "config": "gr6011-gui-rb-aio-fxs.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'route-bridge', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall', 'sqm-cake-90m-luci', 'https-dns-proxy-v4v6-luci', 'chrony-ipv4-lan-ntp', 'mqtt-ws-mbedtls', 'fxs', 'voip-baresip-mbedtls']},
                   "gui-rb-bare": {"short_name": "gui-pon-rb", "spec": "gui+pon+rb", "config": "gr6011-gui-rb-bare.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'route-bridge', 'fw4', 'pppoe', 'dnsmasq', 'luci-app-onu', 'luci-app-firewall']},
                   "gui-bridge": {"short_name": "gui-pon-b", "spec": "gui+pon+b", "config": "gr6011-gui-bridge.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'bridge-default', 'luci-app-onu']},
                   "headless-bridge-bare": {"short_name": "hl-pon-bridge", "spec": "hl+pon+bridge", "config": "gr6011-headless-bridge-bare.config", "features": ['epon', 'ipv4-ipv6', 'oamd', 'pon-track', 'gr6011-tidy', 'gr6011-setup', 'led-reset', 'bridge-default', 'bare-metal']},
@@ -691,10 +711,10 @@ jobs:
 
             Streamlined **5-edition** lineup (GUI router builds include SQM + DoH + non-NTS Chrony by default; bridge-only builds exclude all router extras):
 
-            1. **`gui-rb-voip-nofxs`** (`gui-v-nofxs`, **Recommended**) — `gui+sqm+doh+rb+chr+voip+nofxs+pon`: LuCI, `fw4`, **`siproxd`** (`MAX_CLIENTS=32`, plain SIP/UDP), SQM/CAKE `90/90` + LuCI, Cloudflare+Google dual-stack DoH (`noresolv=1`, `wan.peerdns=0`) + LuCI, non-NTS `chrony` (no LuCI, `sysntpd` off, RAM driftfile, IPv4-only LAN NTP).
-            2. **`gui-rb-aio-fxs`** (`gui-aio-fxs`, *AIO / Experimental FXS*) — `gui+sqm+doh+rb+chr+voip+fxs+pon`: same as above, replacing `siproxd` with experimental onboard FXS (`baresip` + `rtkfxs.so` + `rtkfxs-selftest`, `libmbedtls21`).
-            3. **`gui-rb-bare`** (`gui-pon-rb`) — `gui+pon+rb`: bare GUI router (`luci-app-onu`, `fw4`, `luci-app-firewall`, PPPoE, `dnsmasq`, IPv4+IPv6); no VoIP, FXS, SQM, DoH, or Chrony.
-            4. **`gui-bridge`** (`gui-pon-b`) — `gui+pon+b`: bridge-only with GUI (`luci-app-onu`, `odhcp6c`, `odhcpd-ipv6only`); no `fw4`, PPPoE, `dnsmasq`, VoIP, FXS, SQM, DoH, or Chrony.
+            1. **`gui-rb-voip-nofxs`** (`gui-v-nofxs`, **Recommended**) — `gui+sqm+doh+rb+chr+mqtt+ws+voip+nofxs+pon`: LuCI, `fw4`, **`siproxd`** (`MAX_CLIENTS=32`, plain SIP/UDP), SQM/CAKE `90/90` + LuCI, Cloudflare+Google dual-stack DoH (`noresolv=1`, `wan.peerdns=0`) + LuCI, non-NTS `chrony` (no LuCI, `sysntpd` off, RAM driftfile, IPv4-only LAN NTP), Mosquitto MQTT+WS (`1883`/`9001`, `libwebsockets-mbedtls`, no LuCI, RAM-only, zero OpenSSL).
+            2. **`gui-rb-aio-fxs`** (`gui-aio-fxs`, *AIO / Experimental FXS*) — `gui+sqm+doh+rb+chr+mqtt+ws+voip+fxs+pon`: same as above, replacing `siproxd` with experimental onboard FXS (`baresip` + `rtkfxs.so` + `rtkfxs-selftest`, `libmbedtls21`).
+            3. **`gui-rb-bare`** (`gui-pon-rb`) — `gui+pon+rb`: bare GUI router (`luci-app-onu`, `fw4`, `luci-app-firewall`, PPPoE, `dnsmasq`, IPv4+IPv6); no VoIP, FXS, SQM, DoH, Chrony, or MQTT.
+            4. **`gui-bridge`** (`gui-pon-b`) — `gui+pon+b`: bridge-only with GUI (`luci-app-onu`, `odhcp6c`, `odhcpd-ipv6only`); no `fw4`, PPPoE, `dnsmasq`, VoIP, FXS, SQM, DoH, Chrony, or MQTT.
             5. **`headless-bridge-bare`** (`hl-pon-bridge`) — `hl+pon+bridge`: headless super bare-metal bridge-only (no GUI, `fw4`, PPPoE, `dnsmasq`, VoIP, FXS, SQM, DoH, or Chrony).
 
             **Common across all 5 editions:** `oamd`, dual-stack IPv4/IPv6, `pon-track`, `gr6011-tidy` (15-min RAM/`/tmp` hygiene, zero flash wear), `gr6011-setup` (`wan.mtu=1480` PMTU default), `green:wan` LED + reset button, zero OpenSSL, zero `fw3`.

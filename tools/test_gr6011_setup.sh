@@ -86,4 +86,39 @@ if grep -qE '^CONFIG_PACKAGE_(firewall4|luci-app-firewall|luci-proto-ppp|ppp|dns
 
 if grep -qE '^CONFIG_PACKAGE_(luci-|uhttpd|rpcd|firewall4|ppp|dnsmasq|sqm-scripts|https-dns-proxy|chrony|siproxd|baresip|rtkfxs-selftest)=y' "$cfg/gr6011-headless-bridge-bare.config"; then exit 1; fi
 
+
+# MQTT+WS dry-run via GR6011_SETUP_HAS_MQTT=1 (must NOT leak password into summary.conf)
+mqtt_pw="MqTt#S3cr3t!"
+printf '00:11:22:33:44:56\n\n202\n0\ny\n192.168.3.1\n1883\n9001\nn\niotuser\n%s\nn\n' "$mqtt_pw" | \
+	GR6011_SETUP_HAS_MQTT=1 "$setup" --dry-run --out-dir "$tmp/tmqtt" 2>/dev/null
+grep -qx 'mqtt_enabled=y' "$tmp/tmqtt/summary.conf"
+grep -qx 'mqtt_bind=192.168.3.1' "$tmp/tmqtt/summary.conf"
+grep -qx 'mqtt_port=1883' "$tmp/tmqtt/summary.conf"
+grep -qx 'mqtt_ws_port=9001' "$tmp/tmqtt/summary.conf"
+grep -qx 'mqtt_anon=n' "$tmp/tmqtt/summary.conf"
+grep -qx 'mqtt_user=iotuser' "$tmp/tmqtt/summary.conf"
+if grep -Fq "$mqtt_pw" "$tmp/tmqtt/summary.conf"; then echo "FAIL: mqtt password leaked" >&2; exit 1; fi
+
+# Reject colliding TCP & WS ports and bad username containing ':'
+if printf '\n\n202\n0\ny\n192.168.3.1\n1883\n1883\ny\nn\n' | GR6011_SETUP_HAS_MQTT=1 "$setup" --dry-run --out-dir "$tmp/tmbad1" 2>/dev/null; then exit 1; fi
+if printf '\n\n202\n0\ny\n192.168.3.1\n1883\n9001\nn\nbad:user\npw\nn\n' | GR6011_SETUP_HAS_MQTT=1 "$setup" --dry-run --out-dir "$tmp/tmbad2" 2>/dev/null; then exit 1; fi
+
+# 99-gr6011 Mosquitto 2.0.23 invariants (no 2.1-only global_max_connections!)
+grep -q 'persistence false' "$u99"
+grep -q 'sys_interval 0' "$u99"
+grep -q 'memory_limit 4194304' "$u99"
+grep -q 'allow_anonymous false' "$u99"
+grep -q 'protocol websockets' "$u99"
+if grep -q 'global_max_connections' "$u99" "$setup"; then echo "FAIL: global_max_connections invalid in 2.0.23" >&2; exit 1; fi
+
+# Config split: MQTT+WS ONLY on AIO editions (1 & 2), absent on bare & bridges (3, 4, 5)
+for ed in gui-rb-voip-nofxs gui-rb-aio-fxs; do
+	grep -q '^CONFIG_PACKAGE_mosquitto-nossl=y' "$cfg/gr6011-$ed.config"
+	grep -q '^CONFIG_PACKAGE_libwebsockets-mbedtls=y' "$cfg/gr6011-$ed.config"
+	if grep -qE '^CONFIG_PACKAGE_(mosquitto-ssl|libwebsockets-openssl|libwebsockets-full|luci-app-mosquitto)=y' "$cfg/gr6011-$ed.config"; then exit 1; fi
+done
+for ed in gui-rb-bare gui-bridge headless-bridge-bare; do
+	if grep -qE '^CONFIG_PACKAGE_(mosquitto-nossl|mosquitto-ssl|libwebsockets-mbedtls|libwebsockets-openssl|luci-app-mosquitto)=y' "$cfg/gr6011-$ed.config"; then exit 1; fi
+done
+
 echo "gr6011-setup & 5-edition config tests passed"

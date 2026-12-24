@@ -468,7 +468,7 @@ check_all_reboot_gates() {
 # --- Flash-wear safe service restoration (restart only missing daemons/qdisc) ---
 ensure_services() {
 	local svc l3
-	for svc in dnsmasq odhcpd chronyd https-dns-proxy siproxd; do
+	for svc in dnsmasq odhcpd chronyd https-dns-proxy siproxd mosquitto; do
 		svc_enabled "$svc" || continue
 		[ -x "${INIT_DIR}/${svc}" ] || continue
 		if ! pidof "$svc" 9>&- >/dev/null 2>&1; then

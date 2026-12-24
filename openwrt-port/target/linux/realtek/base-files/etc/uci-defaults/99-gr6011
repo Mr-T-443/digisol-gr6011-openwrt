@@ -236,6 +236,71 @@ EOF_CHRONY
 	[ -x /etc/init.d/chronyd ] && /etc/init.d/chronyd enable
 fi
 
+
+# Preconfigure lean, zero-flash-wear LAN MQTT + WebSocket broker (Mosquitto 2.0.23 + libwebsockets-mbedtls).
+# Disabled by default until credentials are set via gr6011-setup (or manually in /etc/mosquitto/passwd).
+if [ -x /usr/sbin/mosquitto ]; then
+	mkdir -p /etc/mosquitto
+	cat > /etc/mosquitto/mosquitto.conf <<'EOF_MOSQ'
+# DIGISOL DG-GR6011 — Fine-Tuned LAN MQTT + WebSocket Broker (64 MiB DDR2 / Zero Flash Wear)
+# Plaintext LAN-only listeners (no OpenSSL/TLS); keep config & passwd mode 0600 mosquitto:mosquitto.
+user mosquitto
+per_listener_settings false
+
+# Zero SPI-NOR flash wear: RAM-only state & syslog ring buffer
+persistence false
+autosave_interval 0
+log_dest syslog
+log_type error
+log_type warning
+log_type notice
+connection_messages false
+sys_interval 0
+
+# Low-memory / low-latency IoT & browser WS dashboard tuning
+memory_limit 4194304
+persistent_client_expiration 1h
+max_keepalive 600
+max_inflight_messages 16
+max_queued_messages 64
+max_queued_bytes 65536
+max_packet_size 65536
+message_size_limit 32768
+set_tcp_nodelay true
+allow_zero_length_clientid false
+retain_available true
+check_retain_source true
+queue_qos0_messages false
+websockets_headers_size 2048
+websockets_log_level 0
+
+# Authentication (fail-closed by default; gr6011-setup updates bind IP, ports, and credentials)
+allow_anonymous false
+password_file /etc/mosquitto/passwd
+
+# MQTT over TCP (IPv4 LAN-only)
+listener 1883 192.168.3.1
+protocol mqtt
+socket_domain ipv4
+max_connections 48
+
+# MQTT over WebSockets (IPv4 LAN-only)
+listener 9001 192.168.3.1
+protocol websockets
+socket_domain ipv4
+max_connections 16
+EOF_MOSQ
+	[ -f /etc/mosquitto/passwd ] || : > /etc/mosquitto/passwd
+	chmod 600 /etc/mosquitto/mosquitto.conf /etc/mosquitto/passwd
+	chown mosquitto:mosquitto /etc/mosquitto/mosquitto.conf /etc/mosquitto/passwd 2>/dev/null || true
+	touch /etc/config/mosquitto
+	uci -q set mosquitto.owrt=owrt
+	uci -q set mosquitto.owrt.use_uci='0'
+	uci -q set mosquitto.owrt.write_pid='0'
+	uci -q commit mosquitto
+	chmod 600 /etc/config/mosquitto
+fi
+
 # Create /etc/config/gr6011 defaulting to EPON mode and ELAN_MAC_ADDR.
 # Users can override epon_mac to clone any BSNL ONU MAC (no MAC_KEY required)
 # and optionally set wan_mac (defaults to epon_mac when distinct from lan1).
@@ -304,7 +369,7 @@ fi
 [ -c /dev/rtkfxs0 ] && [ -x /etc/init.d/gr6011-dxs-cal ] && /etc/init.d/gr6011-dxs-cal enable
 
 # Disable unrelated/unused services on DG-GR6011 (single-port br-lan, no PoE/fan/UBI).
-for svc in i2c_poe hwmon_fancontrol ubihealthd rtl9607c_sw_commit baresip siproxd ustpd packet_steering; do
+for svc in i2c_poe hwmon_fancontrol ubihealthd rtl9607c_sw_commit baresip siproxd mosquitto ustpd packet_steering; do
 	[ -x "/etc/init.d/${svc}" ] && /etc/init.d/"${svc}" disable 2>/dev/null || true
 done
 # Disable SFP onud daemon when native rtl9603d-pon telemetry is present and backend != sfp.

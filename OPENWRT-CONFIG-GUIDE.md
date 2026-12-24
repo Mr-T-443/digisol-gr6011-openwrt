@@ -41,6 +41,9 @@ Collect these from your ISP or existing working router before starting:
 | `<VOIP_DNS_DOMAIN>` | `voip.example.invalid` | Domain suffix for split-DNS on the VoIP VLAN |
 | `<VOIP_EXTRA_CIDRS>` | `<VOIP_CIDR_1> <VOIP_CIDR_2>` | Optional static CIDRs reachable via the VoIP gateway |
 | `<LAN_SUBNET_CIDR>` | `192.168.3.0/24` | Router LAN subnet allowed to register via `siproxd` |
+| `<MQTT_BIND_IP>` | `192.168.3.1` | LAN IPv4 bind address for Mosquitto (or `0.0.0.0`; `fw4` blocks `wan`/`voip`) |
+| `<MQTT_PORT>` / `<MQTT_WS_PORT>` | `1883` / `9001` | MQTT TCP and WebSocket listener ports (blank WS disables WebSockets) |
+| `<MQTT_USER>` / `<MQTT_PASS>` | IoT client login | Stored `0600 mosquitto:mosquitto` plaintext (`WITH_TLS=OFF`, no OpenSSL) |
 
 Default router LAN address after factory reset (`sysupgrade -n`): **`192.168.3.1/24`**. Wait ~45–60 seconds on first boot while JFFS2 formats `/overlay` on `/dev/mtdblock7`, then verify `mount | grep overlay` shows `/dev/mtdblock7` (reboot once if still on `tmpfs`).
 
@@ -59,7 +62,8 @@ The wizard prompts for:
 2. PPPoE username, password, optional service name (or leave blank for L2 bridge mode).
 3. Internet VLAN ID and 802.1p priority.
 4. Optional VoIP setup (on `siproxd` builds, configures zero-credential proxy on `pon0.<VOIP_VLAN_ID>` with optional distinct `<VOIP_MAC>`, RTP `7070-7089`, and `fw4` `voip` zone).
-5. Explicit optical laser opt-in (`laser=1` only with fiber or an attenuator attached).
+5. Optional LAN MQTT + WebSocket broker (`mosquitto-nossl` builds only): bind IP, TCP port (`1883`), WebSocket port (`9001`), anonymous access (`n` default), username, and hidden password.
+6. Explicit optical laser opt-in (`laser=1` only with fiber or an attenuator attached).
 
 All sensitive config files are locked to mode `0600` automatically.
 
@@ -311,13 +315,14 @@ After reboot, re-run `pon-track`, verify `mount | grep overlay` still shows `/de
 
 ---
 
-## 11. Built-In Router Extras (`SQM`, `DoH`, `Chrony`) & `gr6011-tidy`
+## 11. Built-In Router Extras (`SQM`, `DoH`, `Chrony`, `MQTT+WS`) & `gr6011-tidy`
 
 Both GUI router VoIP editions (**`gui-rb-voip-nofxs`** and **`gui-rb-aio-fxs`**) bundle these preconfigured extras by default (omitted on `gui-rb-bare`, `gui-bridge`, and `headless-bridge-bare`):
 
 - **SQM (`sqm-scripts` + `kmod-sched-cake` + `luci-app-sqm`):** preconfigured at `90/90 Mbps` (`90000`/`90000` kbit/s) on `pppoe-wan` (`layer_cake.qos`, `ethernet` overhead `44`, `tcMPU=64`, flow offloading off). Adjust `sqm.wan.download` / `sqm.wan.upload` to ~90% of your measured line rate.
 - **DoH (`https-dns-proxy` + `luci-app-https-dns-proxy`):** preconfigured with dual-stack IPv4+IPv6 **Cloudflare** (`5053`) and **Google** (`5054`), `force_ip_family='auto'`, `noresolv='1'`, `network.wan.peerdns='0'` (no ISP DNS by default), and `notrack_dns='0'`. Per-domain `server=/<VOIP_DNS_DOMAIN>/...` entries added by `95-gr6011-voip-routes` remain intact.
 - **Chrony (`chrony`, plain non-NTS, no LuCI app):** disables built-in `sysntpd`, keeps the driftfile in RAM (`/var/run/chrony/chrony.drift`), omits `local stratum` (no hardware RTC on DG-GR6011), uses India Stratum 1/2 + metrology Stratum 1 sources (no leap-smearing providers), and serves **IPv4-only LAN NTP** on UDP/123 (`bindaddress 0.0.0.0`, `deny ::/0`, `cmdport 0`). Verify with `chronyc tracking` and `chronyc sources`.
+- **MQTT + WebSockets (`mosquitto-nossl` `2.0.23` + `libwebsockets-mbedtls` `5.1.0`, no LuCI, zero OpenSSL, `WITH_TLS=OFF`):** preconfigured at `/etc/mosquitto/mosquitto.conf` (`use_uci='0'`, `write_pid='0'`, mode `0600 mosquitto:mosquitto`) and **disabled until configured** via `gr6011-setup` (or manual edits to `/etc/mosquitto/mosquitto.conf` + `/etc/mosquitto/passwd`). RAM-only (`persistence false`, `autosave_interval 0`, `sys_interval 0`, `log_dest syslog` ring buffer), low-memory capped (`memory_limit 4194304`, `max_inflight_messages 16`, `max_queued_messages 64`, `max_queued_bytes 65536`, `max_packet_size 65536`, `message_size_limit 32768`, `queue_qos0_messages false`, `set_tcp_nodelay true`), IPv4 LAN-only `192.168.3.1:1883` (`protocol mqtt`, `max_connections 48`) and `192.168.3.1:9001` (`protocol websockets`, `max_connections 16`). `LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT` is patched inside `#ifdef WITH_TLS` so no SSL global context initializes at runtime. Plaintext credentials are LAN-scoped behind `fw4` (`wan`/`voip` input rejected).
 - **`gr6011-tidy` (all 5 editions):** runs via cron every 15 min (`gr6011-tidy -q`) with RAM-only cooldown; check status anytime with `gr6011-tidy -s`.
 
 ### Note on Upstream PPPoE/VLAN Path MTU (`1488 B` Blackhole)

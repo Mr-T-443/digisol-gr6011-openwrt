@@ -16,7 +16,8 @@ usage() {
 Usage: gr6011-setup [--dry-run] [--out-dir DIR]
 Interactive EPON setup wizard (EPON only — GPON is untested).
 Prompts for WAN PPPoE MAC, PPPoE credentials, VLAN ID + priority,
-optional VoIP settings (on VoIP builds), and laser TX opt-in.
+optional VoIP settings (on VoIP builds), optional MQTT+WS broker (AIO builds),
+and laser TX opt-in.
 EOF
 	exit "$1"
 }
@@ -45,6 +46,9 @@ has_siproxd=no
 [ -x /usr/sbin/siproxd ] && has_siproxd=yes
 has_baresip=no
 [ -x /usr/bin/baresip ] && has_baresip=yes
+has_mqtt=no
+[ -x /usr/sbin/mosquitto ] && has_mqtt=yes
+[ "${GR6011_SETUP_HAS_MQTT:-0}" = "1" ] && has_mqtt=yes
 has_voip=no
 case "$edition" in
 	gui-rb-voip-nofxs|gui-rb-aio-fxs) has_voip=yes ;;
@@ -62,6 +66,37 @@ lan_subnet_cidr() {
 	*)
 		printf '192.168.3.0/24' ;;
 	esac
+}
+
+lan_ipv4() {
+	local ip_cidr
+	ip_cidr=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}')
+	ip_cidr="${ip_cidr%%/*}"
+	case "$ip_cidr" in
+	[0-9]*.[0-9]*.[0-9]*.[0-9]*) printf '%s' "$ip_cidr" ;;
+	*) printf '192.168.3.1' ;;
+	esac
+}
+
+is_ipv4() {
+	local ip="$1" o1 o2 o3 o4 o
+	case "$ip" in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+	IFS=. read -r o1 o2 o3 o4 <<-EOF_V4
+		$ip
+	EOF_V4
+	for o in "$o1" "$o2" "$o3" "$o4"; do
+		case "$o" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$o" -ge 0 ] && [ "$o" -le 255 ] || return 1
+	done
+	return 0
+}
+
+valid_ip() {
+	is_ipv4 "$1" && return 0
+	case "$1" in
+	*:*) case "$1" in *[!0-9a-fA-F:.]*) return 1 ;; *) return 0 ;; esac ;;
+	esac
+	return 1
 }
 
 valid_mac() {
@@ -203,6 +238,44 @@ if [ "$has_voip" = yes ]; then
 	esac
 fi
 
+# 5b. Optional LAN MQTT + WebSocket broker (AIO builds only)
+mqtt_en="n"
+mqtt_bind=""
+mqtt_port="1883"
+mqtt_ws_port="9001"
+mqtt_anon="n"
+mqtt_user=""
+mqtt_pass=""
+if [ "$has_mqtt" = yes ]; then
+	mqtt_en=$(ask "Enable local MQTT + WebSocket broker (Mosquitto)? (y/N)" "n")
+	case "$mqtt_en" in
+	y|Y|yes|YES)
+		mqtt_en="y"
+		mqtt_bind=$(ask "MQTT broker bind IP (LAN IP or 0.0.0.0)" "$(lan_ipv4)")
+		valid_ip "$mqtt_bind" || die "Invalid MQTT broker bind IP"
+		mqtt_port=$(ask "MQTT TCP port (1-65535)" "1883")
+		valid_port "$mqtt_port" || die "Invalid MQTT TCP port"
+		mqtt_ws_port=$(ask "MQTT WebSocket port (1-65535, blank to disable)" "9001")
+		if [ -n "$mqtt_ws_port" ]; then
+			valid_port "$mqtt_ws_port" || die "Invalid MQTT WebSocket port"
+			[ "$mqtt_ws_port" != "$mqtt_port" ] || die "MQTT WebSocket port must differ from TCP port"
+		fi
+		mqtt_anon=$(ask "Allow anonymous LAN MQTT connections? (y/N)" "n")
+		case "$mqtt_anon" in
+		y|Y|yes|YES) mqtt_anon="y" ;;
+		*)
+			mqtt_anon="n"
+			mqtt_user=$(ask "MQTT username" "")
+			case "$mqtt_user" in ''|*[!a-zA-Z0-9._@-]*) die "Invalid MQTT username (avoid ':' or spaces)" ;; esac
+			mqtt_pass=$(ask_secret "MQTT password (stored 0600 plaintext — no OpenSSL)")
+			case "$mqtt_pass" in ''|*[[:cntrl:]]*) die "MQTT password cannot be empty or contain control characters" ;; esac
+			;;
+		esac
+		;;
+	*) mqtt_en="n" ;;
+	esac
+fi
+
 # 6. Explicit optical laser opt-in
 laser_ans=$(ask "Enable optical TX laser now (fiber MUST be attached)? (y/N)" "n")
 case "$laser_ans" in
@@ -230,6 +303,12 @@ voip_mac=${voip_mac}
 voip_host=${voip_host}
 voip_mode=$([ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ] && echo siproxd || ([ "$has_baresip" = yes ] && echo baresip || echo bridge))
 voip_port=${voip_port}
+mqtt_enabled=${mqtt_en}
+mqtt_bind=${mqtt_bind}
+mqtt_port=${mqtt_port}
+mqtt_ws_port=${mqtt_ws_port}
+mqtt_anon=${mqtt_anon}
+mqtt_user=${mqtt_user}
 laser=${laser_val}
 EOF
 	chmod 600 "$out_dir/summary.conf"
@@ -531,7 +610,82 @@ fi
 
 uci commit network
 chmod 600 /etc/config/network
-unset pppoe_pass voip_pass
+
+if [ "$mqtt_en" = "y" ] && [ -x /usr/sbin/mosquitto ]; then
+	mkdir -p /etc/mosquitto
+	mqtt_dom=""
+	is_ipv4 "$mqtt_bind" && mqtt_dom="socket_domain ipv4"
+	{
+		cat <<'EOF_MQ_HEAD'
+# DIGISOL DG-GR6011 — Fine-Tuned LAN MQTT + WebSocket Broker (64 MiB DDR2 / Zero Flash Wear)
+# Plaintext LAN-only listeners (no OpenSSL/TLS); keep config & passwd mode 0600 mosquitto:mosquitto.
+user mosquitto
+per_listener_settings false
+
+# Zero SPI-NOR flash wear: RAM-only state & syslog ring buffer
+persistence false
+autosave_interval 0
+log_dest syslog
+log_type error
+log_type warning
+log_type notice
+connection_messages false
+sys_interval 0
+
+# Low-memory / low-latency IoT & browser WS dashboard tuning
+memory_limit 4194304
+persistent_client_expiration 1h
+max_keepalive 600
+max_inflight_messages 16
+max_queued_messages 64
+max_queued_bytes 65536
+max_packet_size 65536
+message_size_limit 32768
+set_tcp_nodelay true
+allow_zero_length_clientid false
+retain_available true
+check_retain_source true
+queue_qos0_messages false
+websockets_headers_size 2048
+websockets_log_level 0
+EOF_MQ_HEAD
+		echo ""
+		if [ "$mqtt_anon" = "y" ]; then
+			echo "allow_anonymous true"
+		else
+			echo "allow_anonymous false"
+			echo "password_file /etc/mosquitto/passwd"
+		fi
+		echo ""
+		echo "listener ${mqtt_port} ${mqtt_bind}"
+		echo "protocol mqtt"
+		[ -n "$mqtt_dom" ] && echo "$mqtt_dom"
+		echo "max_connections 48"
+		if [ -n "$mqtt_ws_port" ]; then
+			echo ""
+			echo "listener ${mqtt_ws_port} ${mqtt_bind}"
+			echo "protocol websockets"
+			[ -n "$mqtt_dom" ] && echo "$mqtt_dom"
+			echo "max_connections 16"
+		fi
+	} > /etc/mosquitto/mosquitto.conf
+	if [ "$mqtt_anon" = "y" ]; then
+		: > /etc/mosquitto/passwd
+	else
+		printf '%s:%s\n' "$mqtt_user" "$mqtt_pass" > /etc/mosquitto/passwd
+	fi
+	chmod 600 /etc/mosquitto/mosquitto.conf /etc/mosquitto/passwd
+	chown mosquitto:mosquitto /etc/mosquitto/mosquitto.conf /etc/mosquitto/passwd 2>/dev/null || true
+	touch /etc/config/mosquitto
+	uci -q set mosquitto.owrt=owrt
+	uci -q set mosquitto.owrt.use_uci='0'
+	uci -q set mosquitto.owrt.write_pid='0'
+	uci -q commit mosquitto
+	chmod 600 /etc/config/mosquitto
+	echo "Configured Mosquitto MQTT (${mqtt_bind}:${mqtt_port}${mqtt_ws_port:+, WS:${mqtt_ws_port}}; anon=${mqtt_anon})." >&2
+fi
+
+unset pppoe_pass voip_pass mqtt_pass
 
 [ -x /etc/init.d/gr6011-tune ] && /etc/init.d/gr6011-tune start
 [ -x /etc/init.d/network ] && /etc/init.d/network reload
@@ -540,4 +694,5 @@ unset pppoe_pass voip_pass
 [ -x /etc/init.d/oamd ] && /etc/init.d/oamd enable && /etc/init.d/oamd restart
 [ -c /dev/rtkfxs0 ] && [ -x /etc/init.d/gr6011-dxs-cal ] && /etc/init.d/gr6011-dxs-cal enable
 [ "$voip_en" = "y" ] && [ "$has_siproxd" = yes ] && [ "$has_baresip" != yes ] && [ -x /etc/init.d/siproxd ] && /etc/init.d/siproxd enable && /etc/init.d/siproxd restart || true
+[ "$mqtt_en" = "y" ] && [ -x /etc/init.d/mosquitto ] && /etc/init.d/mosquitto enable && /etc/init.d/mosquitto restart || true
 echo "Setup applied. Run 'pon-track' to monitor EPON optical/OAM metrics." >&2
