@@ -114,12 +114,13 @@
 			default-state = "on";
 		};
 
-		/* Front-panel LED order (L->R): PHONE, LAN, WAN, LOS, PON, POWER.
-		 * Phone stays strictly off on hl-mc and *nofxs* editions. */
+		/* Front-panel LED order (1..6): POWER, PON, LOS, WAN, LAN, FXS/PHONE.
+		 * All 6 LEDs verified GPIO_ACTIVE_LOW on live Unit #2.
+		 * Phone/FXS stays strictly off on hl-mc and *nofxs* editions. */
 		led_phone: phone {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_INDICATOR;
-			gpios = <&gpio1 6 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
 			default-state = "off";
 		};
 
