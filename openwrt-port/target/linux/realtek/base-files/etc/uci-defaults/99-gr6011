@@ -357,18 +357,8 @@ for bf in /etc/baresip/config /etc/baresip/accounts /etc/config/baresip /etc/con
 	[ -f "$bf" ] && chmod 600 "$bf"
 done
 
-# Drive the verified front-panel Internet/WAN LED (gpio1-7, green:wan) from pon0 link+activity.
-if [ -d /sys/class/leds/green:wan ]; then
-	uci -q batch <<-EOF_LED
-		set system.led_internet=led
-		set system.led_internet.name='Internet'
-		set system.led_internet.sysfs='green:wan'
-		set system.led_internet.trigger='netdev'
-		set system.led_internet.dev='pon0'
-		set system.led_internet.mode='link tx rx'
-		commit system
-	EOF_LED
-fi
+# Front-panel LEDs (POWER, LAN, WAN, PON, LOS, PHONE) are configured declaratively
+# in DTS (pon-link/pon-los kernel triggers) and /etc/board.d/01_leds (netdev).
 
 # Schedule threshold-gated gr6011-tidy hygiene every 15 minutes (zero RAM when idle).
 if [ -x /usr/sbin/gr6011-tidy ]; then

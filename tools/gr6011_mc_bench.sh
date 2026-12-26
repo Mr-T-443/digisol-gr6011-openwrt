@@ -55,7 +55,7 @@ ps w | grep -v '\[' | awk 'END {if (NR) print "processes", NR-1}'
 df -k /overlay | awk 'END {if (NR>1) print "overlay", $(NF-4), $(NF-3), $(NF-2)}'
 awk '{print "ipv4", $1}' /proc/sys/net/ipv4/ip_forward 2>/dev/null
 awk '{print "ipv6", $1}' /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null
-lsmod | awk 'END {if (NR) print "modules", NR-1}'
+lsmod | awk '!/^Module[[:space:]]/ && NF {n++} END {print "modules", n+0}'
 (netstat -lntp 2>/dev/null || netstat -lnt 2>/dev/null) | awk '$1 ~ /^tcp/ && ($0 ~ /dropbear/ || ($4 ~ /:22$/ && ($7=="-" || NF==6))) {print "bind", $4}'
 REMOTE
 if [ "$dry" = 1 ]; then

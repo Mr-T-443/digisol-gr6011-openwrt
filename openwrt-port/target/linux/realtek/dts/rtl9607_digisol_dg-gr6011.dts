@@ -114,11 +114,46 @@
 			default-state = "on";
 		};
 
+		/* Front-panel LED order (L->R): PHONE, LAN, WAN, LOS, PON, POWER.
+		 * Phone stays strictly off on hl-mc and *nofxs* editions. */
+		led_phone: phone {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_INDICATOR;
+			gpios = <&gpio1 6 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+
+		/* Switch HW pled5 pad (gpio0-12); driven as native netdev LAN LED. */
+		led_lan: lan {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			gpios = <&gpio0 12 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
 		/* Note: gpio1 7 overlaps unused pcie1 reset-gpios; pcie1 deleted. */
 		led_internet: internet {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WAN;
 			gpios = <&gpio1 7 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		/* Switch HW pled14 pad (gpio0-21); driven by rtl9603d-pon "pon-los". */
+		led_los: los {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_FAULT;
+			gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon-los";
+			default-state = "off";
+		};
+
+		/* Switch HW pled4 pad (gpio0-10); driven by rtl9603d-pon "pon-link". */
+		led_pon: pon {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon-link";
 			default-state = "off";
 		};
 	};

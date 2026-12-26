@@ -48,6 +48,9 @@ DEVMEM_CMD="${DEVMEM_CMD:-devmem}"
 SLEEP_CMD="${SLEEP_CMD:-sleep}"
 BLINK_COUNT="${BLINK_COUNT:-3}"
 BLINK_DELAY="${BLINK_DELAY:-0.25}"
+if [ "$SLEEP_CMD" = "sleep" ] && ! sleep 0.1 2>/dev/null; then
+	BLINK_DELAY=1
+fi
 
 MODE="status"
 USE_DEVMEM=0

@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Native OpenWrt LED defaults for DIGISOL DG-GR6011 (all 6 front-panel LEDs).
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+board=$(board_name)
+
+case "$board" in
+digisol,dg-gr6011)
+	edition="unknown"
+	[ -r /etc/gr6011-edition ] && IFS= read -r edition < /etc/gr6011-edition
+
+	# LAN: link + TX/RX activity on lan1 (switch port 3 / PHY 3).
+	ucidef_set_led_netdev "lan" "LAN" "green:lan" "lan1" "link tx rx"
+
+	# WAN: on bridge/media-converter editions pon0 is a fixed-link DSA port,
+	# so track real tx/rx activity only (avoid permanent fake solid-on).
+	# On router editions, track pppoe-wan link + tx/rx.
+	case "$edition" in
+	*bridge*|*media-converter*)
+		ucidef_set_led_netdev "wan" "WAN" "green:wan" "pon0" "tx rx"
+		;;
+	*)
+		ucidef_set_led_netdev "wan" "WAN" "green:wan" "pppoe-wan" "link tx rx"
+		;;
+	esac
+	;;
+esac
+
+board_config_flush
+
+exit 0
