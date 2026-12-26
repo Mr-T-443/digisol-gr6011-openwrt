@@ -7,10 +7,15 @@
 #include "pon_track.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#define PT_SCHEMA_VERSION 1
 
 /* 100 * log10(1 + i/16) rounded, i=0..16 for integer-only dBm*10 conversion. */
 static const int16_t log16_x100[17] = {
@@ -72,10 +77,54 @@ static void copy_str(char *dst, size_t n, const char *src)
 	dst[i] = '\0';
 }
 
+static int parse_i32(const char *s, int32_t *out)
+{
+	char *end = NULL;
+	long v;
+
+	errno = 0;
+	v = strtol(s, &end, 10);
+	if (errno != 0 || end == s || v < INT32_MIN || v > INT32_MAX)
+		return 0;
+	*out = (int32_t)v;
+	return 1;
+}
+
+static int parse_u64(const char *s, uint64_t *out)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	char *end = NULL;
+	unsigned long long v;
+
+	while (isspace(*p))
+		p++;
+	if (*p == '-' || *p == '\0')
+		return 0;
+	errno = 0;
+	v = strtoull((const char *)p, &end, 10);
+	if (errno != 0 || end == (const char *)p)
+		return 0;
+	*out = (uint64_t)v;
+	return 1;
+}
+
+static int parse_u32(const char *s, uint32_t *out)
+{
+	uint64_t v = 0;
+
+	if (!parse_u64(s, &v) || v > UINT32_MAX)
+		return 0;
+	*out = (uint32_t)v;
+	return 1;
+}
+
 static int read_str(const char *path, char *buf, size_t n)
 {
-	FILE *fp = fopen(path, "r");
+	FILE *fp;
 
+	if (!path || n == 0)
+		return 0;
+	fp = fopen(path, "r");
 	if (!fp)
 		return 0;
 	if (!fgets(buf, (int)n, fp)) {
@@ -87,28 +136,33 @@ static int read_str(const char *path, char *buf, size_t n)
 	return 1;
 }
 
-static int read_i32(const char *dir, const char *leaf, int32_t *out)
+static int read_str_leaf(const char *dir, const char *leaf, char *buf, size_t n)
 {
 	char path[160];
-	char buf[48];
 
+	if (!dir || !leaf)
+		return 0;
 	if (snprintf(path, sizeof(path), "%s/%s", dir, leaf) >= (int)sizeof(path))
 		return 0;
-	if (!read_str(path, buf, sizeof(buf)))
-		return 0;
-	*out = (int32_t)strtol(buf, NULL, 10);
-	return 1;
+	return read_str(path, buf, n);
 }
 
-static void read_u64_file(const char *dir, const char *leaf, uint64_t *out)
+static int read_i32(const char *dir, const char *leaf, int32_t *out)
 {
-	char path[160];
 	char buf[48];
 
-	if (snprintf(path, sizeof(path), "%s/%s", dir, leaf) >= (int)sizeof(path))
-		return;
-	if (read_str(path, buf, sizeof(buf)))
-		*out = (uint64_t)strtoull(buf, NULL, 10);
+	if (!read_str_leaf(dir, leaf, buf, sizeof(buf)))
+		return 0;
+	return parse_i32(buf, out);
+}
+
+static int read_u64_file(const char *dir, const char *leaf, uint64_t *out)
+{
+	char buf[48];
+
+	if (!read_str_leaf(dir, leaf, buf, sizeof(buf)))
+		return 0;
+	return parse_u64(buf, out);
 }
 
 static int kv_u32(const char *line, const char *key, uint32_t *out)
@@ -117,9 +171,7 @@ static int kv_u32(const char *line, const char *key, uint32_t *out)
 
 	if (!hit)
 		return 0;
-	hit += strlen(key);
-	*out = (uint32_t)strtoul(hit, NULL, 10);
-	return 1;
+	return parse_u32(hit + strlen(key), out);
 }
 
 static int parse_epon_counters(const char *line, struct pt_data *d)
@@ -145,68 +197,97 @@ static int parse_epon_counters(const char *line, struct pt_data *d)
 	return 0;
 }
 
-static void parse_epon_line(const char *line, struct pt_data *d)
+static int parse_epon_flags(const char *line, struct pt_data *d)
 {
-	if (parse_epon_counters(line, d))
-		return;
-	if (strncmp(line, "mode ", 5) == 0)
-		copy_str(d->mode, sizeof(d->mode), line + 5);
-	else if (strncmp(line, "sds_cfg ", 8) == 0)
-		(void)sscanf(line + 8, "%15s", d->sds_cfg);
-	else if (strncmp(line, "laser ", 6) == 0)
+	if (strncmp(line, "laser ", 6) == 0) {
 		d->laser = (int)strtol(line + 6, NULL, 10);
-	else if (strncmp(line, "signal_detect ", 14) == 0)
+		return 1;
+	}
+	if (strncmp(line, "signal_detect ", 14) == 0) {
 		d->sig_det = (int)strtol(line + 14, NULL, 10);
-	else if (strncmp(line, "rx_sync ", 8) == 0)
+		return 1;
+	}
+	if (strncmp(line, "rx_sync ", 8) == 0) {
 		d->rx_sync = (int)strtol(line + 8, NULL, 10);
-	else if (strncmp(line, "rx_state ", 9) == 0)
-		(void)sscanf(line + 9, "%15s", d->rx_state);
-	else if (strncmp(line, "oam_up ", 7) == 0)
+		return 1;
+	}
+	if (strncmp(line, "oam_up ", 7) == 0) {
 		d->oam_up = (int)strtol(line + 7, NULL, 10);
-	else if (strncmp(line, "llid 0 valid 1 llid ", 20) == 0)
-		(void)sscanf(line + 20, "%15s", d->llid0);
+		return 1;
+	}
+	return 0;
 }
 
-static void parse_oamd_line(const char *line, struct pt_data *d)
+static int parse_epon_line(const char *line, struct pt_data *d)
+{
+	if (parse_epon_counters(line, d) || parse_epon_flags(line, d))
+		return 1;
+	if (strncmp(line, "mode ", 5) == 0) {
+		copy_str(d->mode, sizeof(d->mode), line + 5);
+		return 1;
+	}
+	if (strncmp(line, "sds_cfg ", 8) == 0)
+		return sscanf(line + 8, "%15s", d->sds_cfg) == 1;
+	if (strncmp(line, "rx_state ", 9) == 0)
+		return sscanf(line + 9, "%15s", d->rx_state) == 1;
+	if (strncmp(line, "llid 0 valid 1 llid ", 20) == 0)
+		return sscanf(line + 20, "%15s", d->llid0) == 1;
+	return 0;
+}
+
+static int parse_oamd_line(const char *line, struct pt_data *d)
 {
 	if (strncmp(line, "state ", 6) == 0)
 		copy_str(d->oamd_state, sizeof(d->oamd_state), line + 6);
 	else if (strncmp(line, "ctc_version ", 12) == 0)
-		sscanf(line + 12, "%15s", d->ctc_ver);
+		(void)sscanf(line + 12, "%15s", d->ctc_ver);
 	else if (strncmp(line, "auth ", 5) == 0)
 		copy_str(d->auth, sizeof(d->auth), line + 5);
 	else if (strncmp(line, "registered ", 11) == 0)
-		d->reg = (uint32_t)strtoul(line + 11, NULL, 10);
+		(void)parse_u32(line + 11, &d->reg);
 	else if (strncmp(line, "deregistered ", 13) == 0)
-		d->dereg = (uint32_t)strtoul(line + 13, NULL, 10);
+		(void)parse_u32(line + 13, &d->dereg);
 	else if (strncmp(line, "los ", 4) == 0)
-		d->los = (uint32_t)strtoul(line + 4, NULL, 10);
+		(void)parse_u32(line + 4, &d->los);
 	else if (strncmp(line, "oam_lost ", 9) == 0)
-		d->oam_lost = (uint32_t)strtoul(line + 9, NULL, 10);
+		(void)parse_u32(line + 9, &d->oam_lost);
 	else if (strncmp(line, "driver_errors ", 14) == 0)
-		d->drv_err = (uint32_t)strtoul(line + 14, NULL, 10);
+		(void)parse_u32(line + 14, &d->drv_err);
+	else
+		return 0;
+	return 1;
 }
 
-static void read_file_lines(const char *path, void (*cb)(const char *, struct pt_data *),
-			    struct pt_data *d)
+static int read_file_lines(const char *path, int (*cb)(const char *, struct pt_data *),
+			   struct pt_data *d, int *matched)
 {
-	FILE *fp = fopen(path, "r");
+	FILE *fp;
 	char line[256];
 
+	if (matched)
+		*matched = 0;
+	if (!path)
+		return 0;
+	fp = fopen(path, "r");
 	if (!fp)
-		return;
+		return 0;
 	while (fgets(line, (int)sizeof(line), fp)) {
 		line[strcspn(line, "\r\n")] = '\0';
-		cb(line, d);
+		if (cb(line, d) && matched)
+			*matched = 1;
 	}
 	fclose(fp);
+	return 1;
 }
 
 static void parse_irqs(const char *path, struct pt_data *d)
 {
-	FILE *fp = fopen(path, "r");
+	FILE *fp;
 	char line[256];
 
+	if (!path)
+		return;
+	fp = fopen(path, "r");
 	if (!fp)
 		return;
 	while (fgets(line, (int)sizeof(line), fp)) {
@@ -220,87 +301,203 @@ static void parse_irqs(const char *path, struct pt_data *d)
 				d->eth_c1 = (uint64_t)c1;
 			}
 		} else if (strncmp(line, "ERR:", 4) == 0) {
-			d->irq_err = (uint64_t)strtoull(line + 4, NULL, 10);
+			if (parse_u64(line + 4, &d->irq_err))
+				d->has_irq_err = 1;
 		}
 	}
 	fclose(fp);
 }
 
+static void parse_mem_field(const char *line, const char *key,
+			    uint32_t *out, uint8_t *flags, uint8_t bit)
+{
+	size_t klen = strlen(key);
+
+	if (strncmp(line, key, klen) == 0 && parse_u32(line + klen, out))
+		*flags |= bit;
+}
+
 static void parse_mem(const char *path, struct pt_data *d)
 {
-	FILE *fp = fopen(path, "r");
+	FILE *fp;
 	char line[128];
 
+	if (!path)
+		return;
+	fp = fopen(path, "r");
 	if (!fp)
 		return;
 	while (fgets(line, (int)sizeof(line), fp)) {
-		if (strncmp(line, "MemFree:", 8) == 0)
-			d->mem_free_kb = (uint32_t)strtoul(line + 8, NULL, 10);
-		else if (strncmp(line, "MemAvailable:", 13) == 0)
-			d->mem_avail_kb = (uint32_t)strtoul(line + 13, NULL, 10);
+		parse_mem_field(line, "MemTotal:", &d->mem_total_kb, &d->mem_flags, PT_MEM_TOTAL);
+		parse_mem_field(line, "MemFree:", &d->mem_free_kb, &d->mem_flags, PT_MEM_FREE);
+		parse_mem_field(line, "MemAvailable:", &d->mem_avail_kb, &d->mem_flags, PT_MEM_AVAIL);
+		parse_mem_field(line, "Slab:", &d->slab_kb, &d->mem_flags, PT_MEM_SLAB);
 	}
 	fclose(fp);
 }
 
-static void read_net_if(const struct pt_paths *p, struct pt_data *d)
+static int is_decimal_str(const char *s)
 {
-	char path[160];
+	int dots = 0;
+	int digits = 0;
+
+	while (*s != '\0') {
+		if (*s == '.' && dots == 0) {
+			dots = 1;
+		} else if (isdigit((unsigned char)*s)) {
+			digits = 1;
+		} else {
+			return 0;
+		}
+		s++;
+	}
+	return digits;
+}
+
+static void parse_uptime(const char *path, struct pt_data *d)
+{
+	char buf[64];
+
+	if (read_str(path, buf, sizeof(buf)) && parse_u64(buf, &d->uptime_s))
+		d->has_uptime = 1;
+}
+
+static void parse_loadavg(const char *path, struct pt_data *d)
+{
+	char buf[128];
+
+	if (!read_str(path, buf, sizeof(buf)))
+		return;
+	if (sscanf(buf, "%15s %15s %15s", d->load1, d->load5, d->load15) != 3)
+		return;
+	if (is_decimal_str(d->load1) && is_decimal_str(d->load5) && is_decimal_str(d->load15))
+		d->has_load = 1;
+}
+
+static void parse_stat(const char *path, struct pt_data *d)
+{
+	FILE *fp;
+	char line[256];
+	unsigned long long u = 0, n = 0, s = 0, id = 0, io = 0, irq = 0, sirq = 0;
+
+	if (!path)
+		return;
+	fp = fopen(path, "r");
+	if (!fp)
+		return;
+	if (fgets(line, (int)sizeof(line), fp) && strncmp(line, "cpu ", 4) == 0 &&
+	    sscanf(line + 4, " %llu %llu %llu %llu %llu %llu %llu",
+		   &u, &n, &s, &id, &io, &irq, &sirq) == 7) {
+		(void)n;
+		d->cpu_user = (uint64_t)u;
+		d->cpu_sys = (uint64_t)s;
+		d->cpu_idle = (uint64_t)id;
+		d->cpu_iowait = (uint64_t)io;
+		d->cpu_irq = (uint64_t)irq;
+		d->cpu_softirq = (uint64_t)sirq;
+		d->has_cpu = 1;
+	}
+	fclose(fp);
+}
+
+static void read_one_net_stat(const char *dir, const char *leaf,
+			      uint64_t *out, uint8_t *mask, uint8_t bit)
+{
+	if (read_u64_file(dir, leaf, out))
+		*mask |= bit;
+}
+
+static void read_net_dir(const char *dir, struct pt_net *n)
+{
 	int32_t spd = 0;
 
-	if (snprintf(path, sizeof(path), "%s/operstate", p->pon_dir) < (int)sizeof(path))
-		(void)read_str(path, d->pon_state, sizeof(d->pon_state));
-	if (read_i32(p->pon_dir, "speed", &spd))
-		d->pon_speed = spd;
-	if (snprintf(path, sizeof(path), "%s/duplex", p->pon_dir) < (int)sizeof(path))
-		(void)read_str(path, d->pon_duplex, sizeof(d->pon_duplex));
-	read_u64_file(p->pon_dir, "statistics/rx_packets", &d->pon_rx_pkt);
-	read_u64_file(p->pon_dir, "statistics/tx_packets", &d->pon_tx_pkt);
-	read_u64_file(p->pon_dir, "statistics/rx_dropped", &d->pon_rx_drop);
-	read_u64_file(p->pon_dir, "statistics/tx_dropped", &d->pon_tx_drop);
-	if (read_i32(p->lan_dir, "speed", &spd))
-		d->lan_speed = spd;
-	if (snprintf(path, sizeof(path), "%s/duplex", p->lan_dir) < (int)sizeof(path))
-		(void)read_str(path, d->lan_duplex, sizeof(d->lan_duplex));
+	if (!dir)
+		return;
+	if (read_str_leaf(dir, "operstate", n->state, sizeof(n->state)))
+		n->present = 1;
+	if (read_i32(dir, "speed", &spd) && spd >= 0) {
+		n->speed = spd;
+		n->has_speed = 1;
+		n->present = 1;
+	}
+	if (read_str_leaf(dir, "duplex", n->duplex, sizeof(n->duplex)))
+		n->present = 1;
+	read_one_net_stat(dir, "statistics/rx_bytes", &n->rx_bytes, &n->has_stat, PT_STAT_RX_BYTES);
+	read_one_net_stat(dir, "statistics/tx_bytes", &n->tx_bytes, &n->has_stat, PT_STAT_TX_BYTES);
+	read_one_net_stat(dir, "statistics/rx_packets", &n->rx_packets, &n->has_stat, PT_STAT_RX_PKT);
+	read_one_net_stat(dir, "statistics/tx_packets", &n->tx_packets, &n->has_stat, PT_STAT_TX_PKT);
+	read_one_net_stat(dir, "statistics/rx_errors", &n->rx_errors, &n->has_stat, PT_STAT_RX_ERR);
+	read_one_net_stat(dir, "statistics/tx_errors", &n->tx_errors, &n->has_stat, PT_STAT_TX_ERR);
+	read_one_net_stat(dir, "statistics/rx_dropped", &n->rx_dropped, &n->has_stat, PT_STAT_RX_DROP);
+	read_one_net_stat(dir, "statistics/tx_dropped", &n->tx_dropped, &n->has_stat, PT_STAT_TX_DROP);
+	if (n->has_stat != 0)
+		n->present = 1;
+}
+
+static void sync_legacy_net(struct pt_data *d)
+{
+	if (d->pon.state[0] != '\0')
+		copy_str(d->pon_state, sizeof(d->pon_state), d->pon.state);
+	d->pon_speed = d->pon.speed;
+	if (d->pon.duplex[0] != '\0')
+		copy_str(d->pon_duplex, sizeof(d->pon_duplex), d->pon.duplex);
+	d->pon_rx_pkt = d->pon.rx_packets;
+	d->pon_tx_pkt = d->pon.tx_packets;
+	d->pon_rx_drop = d->pon.rx_dropped;
+	d->pon_tx_drop = d->pon.tx_dropped;
+	d->lan_speed = d->lan.speed;
+	if (d->lan.duplex[0] != '\0')
+		copy_str(d->lan_duplex, sizeof(d->lan_duplex), d->lan.duplex);
+}
+
+static void read_ddm(const char *hwmon_dir, struct pt_data *d)
+{
+	if (!read_i32(hwmon_dir, "temp1_input", &d->temp_mc))
+		return;
+	d->has_ddm = 1;
+	if (read_i32(hwmon_dir, "in0_input", &d->vcc_mv))
+		d->ddm_flags |= PT_DDM_VCC;
+	if (read_i32(hwmon_dir, "curr1_input", &d->bias_ma))
+		d->ddm_flags |= PT_DDM_BIAS;
+	if (read_i32(hwmon_dir, "power1_input", &d->tx_uw))
+		d->ddm_flags |= PT_DDM_TX;
+	if (read_i32(hwmon_dir, "power2_input", &d->rx_uw))
+		d->ddm_flags |= PT_DDM_RX;
 }
 
 void pt_collect(const struct pt_paths *p, struct pt_data *d)
 {
-	FILE *fp;
+	char buf[32];
+	int matched = 0;
 
 	memset(d, 0, sizeof(*d));
 	copy_str(d->mode, sizeof(d->mode), "unknown");
 	copy_str(d->oamd_state, sizeof(d->oamd_state), "stopped");
 	copy_str(d->auth, sizeof(d->auth), "n/a");
 	copy_str(d->ctc_ver, sizeof(d->ctc_ver), "-");
-	copy_str(d->llid0, sizeof(d->llid0), "-");
 	copy_str(d->pon_state, sizeof(d->pon_state), "down");
 	copy_str(d->pon_duplex, sizeof(d->pon_duplex), "-");
 	copy_str(d->lan_duplex, sizeof(d->lan_duplex), "-");
 	d->eth_irq = -1;
 
-	read_file_lines(p->epon_status, parse_epon_line, d);
-	fp = fopen(p->oamd_status, "r");
-	if (fp) {
-		fclose(fp);
+	if (!p)
+		return;
+	(void)read_file_lines(p->epon_status, parse_epon_line, d, &matched);
+	d->epon_present = matched;
+	if (read_file_lines(p->oamd_status, parse_oamd_line, d, NULL))
 		d->oamd_present = 1;
-		read_file_lines(p->oamd_status, parse_oamd_line, d);
-	}
-	if (read_i32(p->hwmon_dir, "temp1_input", &d->temp_mc)) {
-		d->has_ddm = 1;
-		(void)read_i32(p->hwmon_dir, "in0_input", &d->vcc_mv);
-		(void)read_i32(p->hwmon_dir, "curr1_input", &d->bias_ma);
-		(void)read_i32(p->hwmon_dir, "power1_input", &d->tx_uw);
-		(void)read_i32(p->hwmon_dir, "power2_input", &d->rx_uw);
-	}
-	{
-		char buf[32];
-
-		if (read_str(p->thermal_temp, buf, sizeof(buf)))
-			d->soc_mc = (int32_t)strtol(buf, NULL, 10);
-	}
-	read_net_if(p, d);
+	read_ddm(p->hwmon_dir, d);
+	if (read_str(p->thermal_temp, buf, sizeof(buf)) && parse_i32(buf, &d->soc_mc))
+		d->has_soc = 1;
+	read_net_dir(p->pon_dir, &d->pon);
+	read_net_dir(p->lan_dir, &d->lan);
+	read_net_dir(p->eth_dir, &d->eth);
+	sync_legacy_net(d);
 	parse_irqs(p->interrupts, d);
 	parse_mem(p->meminfo, d);
+	parse_uptime(p->uptime, d);
+	parse_loadavg(p->loadavg, d);
+	parse_stat(p->stat, d);
 }
 
 static void fmt_dbm(int32_t uw, char *buf, size_t n)
@@ -322,7 +519,7 @@ void pt_render_full(const struct pt_data *d, FILE *out)
 
 	fmt_dbm(d->tx_uw, txdb, sizeof(txdb));
 	fmt_dbm(d->rx_uw, rxdb, sizeof(rxdb));
-	fprintf(out, "Link ID         : %s LLID0 (%s)\n", d->mode, d->llid0);
+	fprintf(out, "Link ID         : %s LLID0 (%s)\n", d->mode, d->llid0[0] ? d->llid0 : "-");
 	fprintf(out, "State           : %s (oamd %s, CTC %s, auth %s)\n",
 		st, d->oamd_state, d->ctc_ver, d->auth);
 	fprintf(out, "Optical TX      : %s (%s, %ld uW, %ld mA)\n",
@@ -370,36 +567,279 @@ void pt_render_compact(const struct pt_data *d, FILE *out)
 		d->mem_avail_kb / 1024U, ((d->mem_avail_kb % 1024U) * 10U) / 1024U);
 }
 
+static void json_write_char(FILE *out, unsigned char c)
+{
+	static const char specials[] = "\"\\\b\f\n\r\t";
+	static const char mapped[] = "\"\\bfnrt";
+	const char *hit = strchr(specials, (int)c);
+
+	if (hit != NULL) {
+		fputc('\\', out);
+		fputc(mapped[hit - specials], out);
+	} else if (c < 0x20) {
+		fprintf(out, "\\u%04x", (unsigned int)c);
+	} else {
+		fputc((int)c, out);
+	}
+}
+
+static void json_write_str(FILE *out, const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+
+	fputc('"', out);
+	while (*p != '\0')
+		json_write_char(out, *p++);
+	fputc('"', out);
+}
+
+static void json_opt_str(FILE *out, const char *key, const char *val, int ok)
+{
+	fprintf(out, "\"%s\":", key);
+	if (ok && val != NULL)
+		json_write_str(out, val);
+	else
+		fputs("null", out);
+}
+
+static void json_opt_i32(FILE *out, const char *key, int32_t val, int ok)
+{
+	if (ok)
+		fprintf(out, "\"%s\":%" PRId32, key, val);
+	else
+		fprintf(out, "\"%s\":null", key);
+}
+
+static void json_opt_u64(FILE *out, const char *key, uint64_t val, int ok)
+{
+	if (ok)
+		fprintf(out, "\"%s\":%" PRIu64, key, val);
+	else
+		fprintf(out, "\"%s\":null", key);
+}
+
+static void render_json_sys(const struct pt_data *d, FILE *out)
+{
+	int has_eth_irq = d->eth_irq >= 0;
+
+	fputs("\"sys\":{", out);
+	json_opt_u64(out, "uptime_s", d->uptime_s, d->has_uptime);
+	fputc(',', out);
+	json_opt_str(out, "load1", d->load1, d->has_load);
+	fputc(',', out);
+	json_opt_str(out, "load5", d->load5, d->has_load);
+	fputc(',', out);
+	json_opt_str(out, "load15", d->load15, d->has_load);
+	fputc(',', out);
+	json_opt_u64(out, "mem_total_kb", d->mem_total_kb, (d->mem_flags & PT_MEM_TOTAL) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "mem_free_kb", d->mem_free_kb, (d->mem_flags & PT_MEM_FREE) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "mem_avail_kb", d->mem_avail_kb, (d->mem_flags & PT_MEM_AVAIL) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "slab_kb", d->slab_kb, (d->mem_flags & PT_MEM_SLAB) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "cpu_user", d->cpu_user, d->has_cpu);
+	fputc(',', out);
+	json_opt_u64(out, "cpu_sys", d->cpu_sys, d->has_cpu);
+	fputc(',', out);
+	json_opt_u64(out, "cpu_idle", d->cpu_idle, d->has_cpu);
+	fputc(',', out);
+	json_opt_u64(out, "cpu_iowait", d->cpu_iowait, d->has_cpu);
+	fputc(',', out);
+	json_opt_u64(out, "cpu_irq", d->cpu_irq, d->has_cpu);
+	fputc(',', out);
+	json_opt_u64(out, "cpu_softirq", d->cpu_softirq, d->has_cpu);
+	fputc(',', out);
+	json_opt_i32(out, "eth_irq", (int32_t)d->eth_irq, has_eth_irq);
+	fputc(',', out);
+	json_opt_u64(out, "eth_c0", d->eth_c0, has_eth_irq);
+	fputc(',', out);
+	json_opt_u64(out, "eth_c1", d->eth_c1, has_eth_irq);
+	fputc(',', out);
+	json_opt_u64(out, "irq_err", d->irq_err, d->has_irq_err);
+	fputc('}', out);
+}
+
+static void render_json_optics(const struct pt_data *d, FILE *out)
+{
+	int has_tx = d->has_ddm && (d->ddm_flags & PT_DDM_TX) != 0;
+	int has_rx = d->has_ddm && (d->ddm_flags & PT_DDM_RX) != 0;
+	int tx_dbm_ok = has_tx && d->tx_uw > 0;
+	int rx_dbm_ok = has_rx && d->rx_uw > 0;
+
+	fputs("\"thermal\":{", out);
+	json_opt_i32(out, "soc_mc", d->soc_mc, d->has_soc);
+	fputc(',', out);
+	json_opt_i32(out, "bosa_mc", d->temp_mc, d->has_ddm);
+	fprintf(out, "},\"optics\":{\"has_ddm\":%s,", d->has_ddm ? "true" : "false");
+	json_opt_i32(out, "temp_mc", d->temp_mc, d->has_ddm);
+	fputc(',', out);
+	json_opt_i32(out, "vcc_mv", d->vcc_mv, d->has_ddm && (d->ddm_flags & PT_DDM_VCC) != 0);
+	fputc(',', out);
+	json_opt_i32(out, "bias_ma", d->bias_ma, d->has_ddm && (d->ddm_flags & PT_DDM_BIAS) != 0);
+	fputc(',', out);
+	json_opt_i32(out, "tx_uw", d->tx_uw, has_tx);
+	fputc(',', out);
+	json_opt_i32(out, "rx_uw", d->rx_uw, has_rx);
+	fputc(',', out);
+	json_opt_i32(out, "tx_dbm_x10", tx_dbm_ok ? pt_uw_to_dbm_x10(d->tx_uw) : 0, tx_dbm_ok);
+	fputc(',', out);
+	json_opt_i32(out, "rx_dbm_x10", rx_dbm_ok ? pt_uw_to_dbm_x10(d->rx_uw) : 0, rx_dbm_ok);
+	fputc('}', out);
+}
+
+static void render_json_pon(const struct pt_data *d, FILE *out)
+{
+	int ok = d->epon_present;
+
+	fputs("\"pon\":{", out);
+	json_opt_str(out, "mode", d->mode, ok && d->mode[0] != '\0');
+	fputc(',', out);
+	json_opt_str(out, "sds_cfg", d->sds_cfg, ok && d->sds_cfg[0] != '\0');
+	fputc(',', out);
+	json_opt_str(out, "llid0", d->llid0, ok && d->llid0[0] != '\0');
+	fputc(',', out);
+	json_opt_str(out, "sidvalid", d->sidvalid, ok && d->sidvalid[0] != '\0');
+	fputc(',', out);
+	json_opt_i32(out, "laser", (int32_t)d->laser, ok);
+	fputc(',', out);
+	json_opt_i32(out, "signal_detect", (int32_t)d->sig_det, ok);
+	fputc(',', out);
+	json_opt_i32(out, "rx_sync", (int32_t)d->rx_sync, ok);
+	fputc(',', out);
+	json_opt_str(out, "rx_state", d->rx_state, ok && d->rx_state[0] != '\0');
+	fputc(',', out);
+	json_opt_i32(out, "oam_up", (int32_t)d->oam_up, ok);
+	fputc(',', out);
+	json_opt_u64(out, "fec_corr", d->fec_corr, ok);
+	fputc(',', out);
+	json_opt_u64(out, "fec_uncorr", d->fec_uncorr, ok);
+	fputc(',', out);
+	json_opt_u64(out, "crc8", d->crc8, ok);
+	fputc(',', out);
+	json_opt_u64(out, "disc", d->disc, ok);
+	fputc(',', out);
+	json_opt_u64(out, "oam_rx", d->oam_rx, ok);
+	fputc(',', out);
+	json_opt_u64(out, "oam_rx_drop", d->oam_rx_drop, ok);
+	fputc(',', out);
+	json_opt_u64(out, "oam_tx", d->oam_tx, ok);
+	fputc(',', out);
+	json_opt_u64(out, "oam_tx_drop", d->oam_tx_drop, ok);
+	fputc('}', out);
+}
+
+static void render_json_oamd(const struct pt_data *d, FILE *out)
+{
+	int ok = d->oamd_present;
+
+	fprintf(out, "\"oamd\":{\"present\":%s,", ok ? "true" : "false");
+	json_opt_str(out, "state", d->oamd_state, ok && d->oamd_state[0] != '\0');
+	fputc(',', out);
+	json_opt_str(out, "ctc_version", d->ctc_ver, ok && d->ctc_ver[0] != '\0');
+	fputc(',', out);
+	json_opt_str(out, "auth", d->auth, ok && d->auth[0] != '\0');
+	fputc(',', out);
+	json_opt_u64(out, "reg", d->reg, ok);
+	fputc(',', out);
+	json_opt_u64(out, "dereg", d->dereg, ok);
+	fputc(',', out);
+	json_opt_u64(out, "los", d->los, ok);
+	fputc(',', out);
+	json_opt_u64(out, "oam_lost", d->oam_lost, ok);
+	fputc(',', out);
+	json_opt_u64(out, "drv_err", d->drv_err, ok);
+	fputc('}', out);
+}
+
+static void render_json_net_if(FILE *out, const char *name, const struct pt_net *n)
+{
+	fprintf(out, "\"%s\":{", name);
+	json_opt_str(out, "state", n->state, n->present && n->state[0] != '\0');
+	fputc(',', out);
+	json_opt_i32(out, "speed", n->speed, n->present && n->has_speed);
+	fputc(',', out);
+	json_opt_str(out, "duplex", n->duplex, n->present && n->duplex[0] != '\0');
+	fputc(',', out);
+	json_opt_u64(out, "rx_bytes", n->rx_bytes, (n->has_stat & PT_STAT_RX_BYTES) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "tx_bytes", n->tx_bytes, (n->has_stat & PT_STAT_TX_BYTES) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "rx_packets", n->rx_packets, (n->has_stat & PT_STAT_RX_PKT) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "tx_packets", n->tx_packets, (n->has_stat & PT_STAT_TX_PKT) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "rx_errors", n->rx_errors, (n->has_stat & PT_STAT_RX_ERR) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "tx_errors", n->tx_errors, (n->has_stat & PT_STAT_TX_ERR) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "rx_dropped", n->rx_dropped, (n->has_stat & PT_STAT_RX_DROP) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "tx_dropped", n->tx_dropped, (n->has_stat & PT_STAT_TX_DROP) != 0);
+	fputc('}', out);
+}
+
+void pt_render_jsonl(const struct pt_data *d, FILE *out)
+{
+	fprintf(out, "{\"schema\":%d,", PT_SCHEMA_VERSION);
+	render_json_sys(d, out);
+	fputc(',', out);
+	render_json_optics(d, out);
+	fputc(',', out);
+	render_json_pon(d, out);
+	fputc(',', out);
+	render_json_oamd(d, out);
+	fputs(",\"net\":{", out);
+	render_json_net_if(out, "pon0", &d->pon);
+	fputc(',', out);
+	render_json_net_if(out, "lan1", &d->lan);
+	if (d->eth.present) {
+		fputc(',', out);
+		render_json_net_if(out, "eth0", &d->eth);
+	}
+	fputs("}}\n", out);
+}
+
 #ifndef PON_TRACK_NO_MAIN
-static int parse_args(int argc, char **argv, int *watch_sec, int *compact)
+static int parse_watch_arg(int argc, char **argv, int *idx)
+{
+	int sec = 2;
+
+	if (*idx + 1 < argc && isdigit((unsigned char)argv[*idx + 1][0]))
+		sec = (int)strtol(argv[++(*idx)], NULL, 10);
+	return sec < 1 ? 1 : sec;
+}
+
+static int parse_args(int argc, char **argv, int *watch_sec, int *compact, int *jsonl)
 {
 	int i;
 
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "-w") == 0) {
-			*watch_sec = 2;
-			if (i + 1 < argc && isdigit((unsigned char)argv[i + 1][0]))
-				*watch_sec = (int)strtol(argv[++i], NULL, 10);
-			if (*watch_sec < 1)
-				*watch_sec = 1;
+			*watch_sec = parse_watch_arg(argc, argv, &i);
 		} else if (strcmp(argv[i], "-c") == 0) {
 			*compact = 1;
+		} else if (strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--jsonl") == 0) {
+			*jsonl = 1;
 		} else {
-			fprintf(stderr, "Usage: pon-track [-w [SEC]] [-c]\n");
+			fprintf(stderr, "Usage: pon-track [-w [SEC]] [-c] [-j|--jsonl]\n");
 			return strcmp(argv[i], "-h") == 0 ? 1 : -1;
 		}
 	}
 	return 0;
 }
 
-static void render_once(const struct pt_paths *paths, int clear, int compact)
+static void render_once(const struct pt_paths *paths, int clear, int compact, int jsonl)
 {
 	struct pt_data d;
 
 	pt_collect(paths, &d);
 	if (clear)
 		fputs("\033[H\033[2J", stdout);
-	if (compact)
+	if (jsonl)
+		pt_render_jsonl(&d, stdout);
+	else if (compact)
 		pt_render_compact(&d, stdout);
 	else
 		pt_render_full(&d, stdout);
@@ -408,7 +848,7 @@ static void render_once(const struct pt_paths *paths, int clear, int compact)
 
 int main(int argc, char **argv)
 {
-	static const struct pt_paths paths = {
+	static const struct pt_paths pt_default_paths = {
 		.epon_status = "/sys/kernel/debug/rtl9603d-pon/epon_status",
 		.oamd_status = "/var/run/oamd.status",
 		.hwmon_dir = "/sys/class/hwmon/hwmon0",
@@ -417,17 +857,23 @@ int main(int argc, char **argv)
 		.lan_dir = "/sys/class/net/lan1",
 		.interrupts = "/proc/interrupts",
 		.meminfo = "/proc/meminfo",
+		.uptime = "/proc/uptime",
+		.loadavg = "/proc/loadavg",
+		.stat = "/proc/stat",
+		.eth_dir = "/sys/class/net/eth0",
+		.overlay_path = NULL,
 	};
 	int watch_sec = 0;
 	int compact = 0;
-	int rc = parse_args(argc, argv, &watch_sec, &compact);
+	int jsonl = 0;
+	int rc = parse_args(argc, argv, &watch_sec, &compact, &jsonl);
 	int clear;
 
 	if (rc != 0)
 		return rc > 0 ? 0 : 2;
-	clear = watch_sec > 0 && isatty(STDOUT_FILENO) && !compact;
+	clear = watch_sec > 0 && isatty(STDOUT_FILENO) && !compact && !jsonl;
 	do {
-		render_once(&paths, clear, compact);
+		render_once(&pt_default_paths, clear, compact, jsonl);
 		if (watch_sec > 0)
 			sleep((unsigned int)watch_sec);
 	} while (watch_sec > 0);

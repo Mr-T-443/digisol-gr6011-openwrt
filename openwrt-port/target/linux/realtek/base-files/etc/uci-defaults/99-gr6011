@@ -307,10 +307,24 @@ fi
 edition="unknown"
 [ -r /etc/gr6011-edition ] && IFS= read -r edition < /etc/gr6011-edition
 case "$edition" in
-	*bridge*) default_topo="bridge" ;;
+	*bridge*|*media-converter*) default_topo="bridge" ;;
 	*rb-*) default_topo="route-bridge" ;;
 	*) default_topo="standalone" ;;
 esac
+if [ "$edition" = "media-converter" ]; then
+	# Pure L2 media converter: bind SSH strictly to mgmt (lan1) and disable L3 forwarding.
+	if [ -f /etc/config/dropbear ]; then
+		uci -q set dropbear.@dropbear[0].Interface='lan'
+		uci -q commit dropbear
+	fi
+	uci -q delete network.lan.ip6assign
+	uci -q commit network
+	cat > /etc/sysctl.d/99-gr6011-mc.conf <<-'EOF_MC'
+		net.ipv4.ip_forward = 0
+		net.ipv6.conf.all.forwarding = 0
+		net.ipv6.conf.default.forwarding = 0
+	EOF_MC
+fi
 if [ ! -f /etc/config/gr6011 ]; then
 	lan_mac=""
 	for idx in 0 1 2 3; do

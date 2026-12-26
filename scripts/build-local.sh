@@ -5,7 +5,7 @@ set -euo pipefail
 # Matches .github/workflows/build-openwrt.yml and .github/workflows/weekly-release.yml.
 #
 # Usage:
-#   ./scripts/build-local.sh [gr6011-gui-rb-voip-nofxs.config|gr6011-gui-rb-aio-fxs.config|gr6011-gui-rb-bare.config|gr6011-gui-bridge.config|gr6011-headless-bridge-bare.config|gr6011-initramfs.config] [workdir]
+#   ./scripts/build-local.sh [gr6011-gui-rb-voip-nofxs.config|gr6011-gui-rb-aio-fxs.config|gr6011-gui-rb-bare.config|gr6011-gui-bridge.config|gr6011-headless-bridge-bare.config|gr6011-media-converter.config|gr6011-initramfs.config] [workdir]
 
 CONFIG_FILE="${1:-gr6011-gui-rb-voip-nofxs.config}"
 WORKDIR="${2:-$PWD/build-openwrt}"
@@ -113,7 +113,7 @@ fi
 
 # For pon-only builds, cleanly disable kernel FXS drivers in config-6.18 after applying phase1.patch.
 case "${CONFIG_FILE}" in
-  *nofxs*|*rb-bare*|*bridge*)
+  *nofxs*|*rb-bare*|*bridge*|*media-converter*)
   sed -i \
     -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
     -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \

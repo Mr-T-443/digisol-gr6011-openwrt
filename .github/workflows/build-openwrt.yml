@@ -178,7 +178,7 @@ jobs:
             grep '^FEATURES' openwrt/target/linux/realtek/rtl960x/target.mk
           fi
           case "${CONFIG_FILE}" in
-            *nofxs*|*rb-bare*|*bridge*)
+            *nofxs*|*rb-bare*|*bridge*|*media-converter*)
             sed -i \
               -e 's/^CONFIG_REALTEK_RTL9603D_PCM=y$/# CONFIG_REALTEK_RTL9603D_PCM is not set/' \
               -e 's/^CONFIG_REALTEK_RTL9603D_DXS=y$/# CONFIG_REALTEK_RTL9603D_DXS is not set/' \
