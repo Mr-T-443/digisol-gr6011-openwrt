@@ -10,6 +10,17 @@
 
 Your main OpenWrt router handles all L3 routing, VLAN tagging, PPPoE, IPv4/IPv6, DHCP, DNS, and firewalling.
 
+### Live `hl-mc` Resource Baseline (`master@6a08e5a`, CI `52006370884`)
+
+| Metric | Live Measured Value |
+|---|---|
+| **Firmware Image Size** | **`4.4 MiB`** (`gr6011-media-converter.config`) |
+| **Installed Packages** | **`51` packages** |
+| **Available RAM (`MemAvailable`)** | **`34.5 MiB`** |
+| **Writable `/overlay` (JFFS2 `mtd7`)** | **`9.7 MiB` free** |
+| **Running Daemons** | **`7` daemons** |
+| **ASIC L2 Bypass Benchmark** | **`110.2 Mbps`** 4-stream HTTPS, **`0` softirq ticks**, **`~0.10%` CPU**, `5.065/5.507/6.057 ms` ping (`0%` loss), `oam_rx=oam_tx=301`, `oam_lost=0`, `dereg=0`, `fec_corr=fec_uncorr=crc8=0` ([`MEDIA-CONVERTER-L2-BYPASS.md`](MEDIA-CONVERTER-L2-BYPASS.md)) |
+
 ---
 
 ## 1. Quick Start
@@ -34,7 +45,7 @@ uci commit gr6011
 /etc/init.d/oamd restart
 ```
 
-For tagged vs untagged L2 bridge UCI setup on `pon0`/`lan1`, see [`BRIDGE-MODE.md`](BRIDGE-MODE.md).
+For the live-verified ASIC-offloaded VLAN-aware L2 bypass UCI config (`vlan_filtering=1`, recommended) see [`MEDIA-CONVERTER-L2-BYPASS.md`](MEDIA-CONVERTER-L2-BYPASS.md); for software bridge fallback topologies see [`BRIDGE-MODE.md`](BRIDGE-MODE.md).
 
 ---
 
@@ -100,6 +111,21 @@ python3 tools/gr6011_install.py install-telnet 192.168.3.1 \
 >   - `network.lan.ip6assign` removed
 >   - `/etc/sysctl.d/99-gr6011-mc.conf`: `net.ipv4.ip_forward = 0`, `net.ipv6.conf.all.forwarding = 0`, `net.ipv6.conf.default.forwarding = 0`
 > - **Isolate the management link:** Keep untagged `192.168.3.0/24` strictly on the point-to-point cable between `lan1` and your router's WAN port. Do **not** bridge `192.168.3.1` onto untrusted networks or allow WAN-side traffic to reach the management interface. Set a strong root password / SSH key on the ONU.
+
+---
+
+## 3A. Front-Panel LED Map (6/6 Verified `GPIO_ACTIVE_LOW`)
+
+All **6/6** front-panel LEDs are wired in `openwrt-port/target/linux/realtek/dts/rtl9607_digisol_dg-gr6011.dts` and verified **`GPIO_ACTIVE_LOW`** on live Unit #2 (`9346ec9`, `36baaaa`, `814b6c4`; hardware/design references in [`analysis/12-led-hardware-map.md`](analysis/12-led-hardware-map.md) and [`analysis/13-openwrt-led-design.md`](analysis/13-openwrt-led-design.md)).
+
+| # | Front-Panel LED | DTS Node / Sysfs Name | GPIO & Polarity | Color | `hl-mc` Trigger & Steady-State Behavior |
+|---|---|---|---|---|---|
+| 1 | **POWER** | `led_power` (`green:power`) | `gpio1-3`, `GPIO_ACTIVE_LOW` | Green | `default-state = "on"` — solid on whenever powered |
+| 2 | **PON** | `led_pon` (`green:status`, HW `pled4`) | `gpio0-10`, `GPIO_ACTIVE_LOW` | Green | Native kernel `pon-link` (`rtl9603d-pon`): off on LOS, blinking (`250 ms`) while registering / OAM pending, solid on once `oam_up` |
+| 3 | **LOS** | `led_los` (`red:fault`, HW `pled14`) | `gpio0-21`, `GPIO_ACTIVE_LOW` | Red | Native kernel `pon-los` (`rtl9603d-pon`): blinking (`250 ms`) on optical loss of signal, off when signal is present |
+| 4 | **WAN** | `led_internet` (`green:wan`) | `gpio1-7`, `GPIO_ACTIVE_LOW` | Green | `01_leds` `netdev` on `pon0` (`tx rx` activity only; avoids permanent fake solid-on on fixed-link DSA `pon0`) |
+| 5 | **LAN** | `led_lan` (`green:lan`, HW `pled5`) | `gpio0-12`, `GPIO_ACTIVE_LOW` | Green | `01_leds` `netdev` on `lan1` (`link tx rx`) |
+| 6 | **FXS/PHONE** | `led_phone` (`green:indicator`) | `gpio1-6`, `GPIO_ACTIVE_LOW` | Green | `default-state = "off"` — strictly off on `hl-mc` and `*nofxs*` editions (polarity fixed to `GPIO_ACTIVE_LOW` in `814b6c4`) |
 
 ---
 
@@ -187,20 +213,151 @@ Top-level JSONL keys (`schema: 1`):
 
 ---
 
-## 5. Stage 2 Migration Checklist — Mercusys MR90X (OpenWrt)
+## 5. Stage 2 Cutover — Mercusys MR90X (OpenWrt)
 
-Once Stage 1 passes on BPI-R3, move the tested WAN configuration to the Mercusys MR90X:
+Once Stage 1 passes on BPI-R3 (and `hl-mc` is configured with the live-verified ASIC-offloaded L2 bypass in [`MEDIA-CONVERTER-L2-BYPASS.md`](MEDIA-CONVERTER-L2-BYPASS.md#4-uci-configuration-snippets)), cut over your production **Mercusys MR90X** OpenWrt router.
 
-- [ ] Back up current MR90X OpenWrt config (`sysupgrade -b`).
-- [ ] Note the exact physical WAN device name on MR90X (it may differ from BPI-R3's `<WAN_DEV>`).
-- [ ] Disconnect/disable PPPoE on BPI-R3 so only one router dials the ISP session.
-- [ ] Move the Ethernet cable from DG-GR6011 `lan1` to MR90X's WAN port.
-- [ ] Apply the verified `wan` (`<MR90X_WAN_DEV>.<VLAN_ID>`, PPPoE, `mtu='1480'`, optional MAC clone) and `wan6` (`dhcpv6`) UCI config on MR90X.
-- [ ] Add `onu_mgmt` static alias `192.168.3.2/24` (`defaultroute='0'`) on untagged `<MR90X_WAN_DEV>` with LAN-only/restricted firewall policy.
-- [ ] Verify IPv4 + IPv6 connectivity, DNS, and PMTU from a LAN client behind MR90X.
-- [ ] Confirm `ssh root@192.168.3.1 pon-track --jsonl` succeeds from MR90X (copy SSH key if polling unattended).
-- [ ] Verify WAN-side isolation (confirm `192.168.3.1:22` is not reachable or routed from the public WAN interface).
-- [ ] Power-cycle both DG-GR6011 and MR90X simultaneously and verify unattended recovery.
+### 5.1 Placeholders to Fill Before Running
+
+| Placeholder | Meaning |
+|---|---|
+| `<MR90X_WAN_DEV>` | Physical OpenWrt WAN netdev on Mercusys MR90X (check `ip -br link` / `uci show network`, e.g., `wan` or `eth1`) |
+| `<ISP_VLAN>` | ISP Internet 802.1Q VLAN ID (e.g., `202`) |
+| `<VOIP_VLAN>` | Optional ISP VoIP 802.1Q VLAN ID (e.g., `1831`; omit Section 4 of the snippet if unused) |
+| `<BSNL_USER>` / `<BSNL_PASS>` | ISP PPPoE subscriber username and password |
+| `<WAN_MAC>` / `<VOIP_MAC>` | Optional subscriber MAC clones (only uncomment if your ISP binds PPPoE or VoIP DHCP to a specific MAC) |
+
+### 5.2 Copy-Paste MR90X OpenWrt UCI Snippet
+
+This configures:
+- **RFC 4638 baby-jumbo MTU** (`1508` B on `<MR90X_WAN_DEV>` and `<MR90X_WAN_DEV>.<ISP_VLAN>`, `1500` B L3 MTU on `pppoe-wan`; prerequisite: `lan1` and `pon0` set to `mtu='1508'` on `hl-mc`)
+- **Dual-stack PPPoE (`wan` + `wan6`)** on `<MR90X_WAN_DEV>.<ISP_VLAN>`
+- **Optional VoIP DHCP VLAN (`voip`)** on `<MR90X_WAN_DEV>.<VOIP_VLAN>` (`defaultroute='0'`, `peerdns='0'`)
+- **ONU Management alias (`onu_mgmt`)** on untagged `<MR90X_WAN_DEV>` at **`192.168.3.2/24` with NO default gateway** (`defaultroute='0'`, `peerdns='0'`) and a dedicated LAN-only firewall zone
+
+```sh
+# === Replace placeholders before pasting on Mercusys MR90X ===
+WAN_DEV='<MR90X_WAN_DEV>'
+ISP_VLAN='<ISP_VLAN>'
+VOIP_VLAN='<VOIP_VLAN>'
+BSNL_USER='<BSNL_USER>'
+BSNL_PASS='<BSNL_PASS>'
+
+# 1. RFC 4638 baby-jumbo L2 MTU (1508 B) on physical WAN & tagged ISP VLAN
+uci -q delete network.wan_phys
+uci set network.wan_phys=device
+uci set network.wan_phys.name="${WAN_DEV}"
+uci set network.wan_phys.mtu='1508'
+
+uci -q delete network.wan_isp_vlan
+uci set network.wan_isp_vlan=device
+uci set network.wan_isp_vlan.type='8021q'
+uci set network.wan_isp_vlan.ifname="${WAN_DEV}"
+uci set network.wan_isp_vlan.vid="${ISP_VLAN}"
+uci set network.wan_isp_vlan.name="${WAN_DEV}.${ISP_VLAN}"
+uci set network.wan_isp_vlan.mtu='1508'
+# Uncomment only if your ISP binds PPPoE to a registered MAC:
+# uci set network.wan_isp_vlan.macaddr='<WAN_MAC>'
+
+# 2. Internet PPPoE (RFC 4638 MTU 1500; fall back to '1492' or '1480' if BRAS rejects MRU 1500)
+uci set network.wan=interface
+uci set network.wan.device="${WAN_DEV}.${ISP_VLAN}"
+uci set network.wan.proto='pppoe'
+uci set network.wan.username="${BSNL_USER}"
+uci set network.wan.password="${BSNL_PASS}"
+uci set network.wan.ipv6='auto'
+uci set network.wan.mtu='1500'
+
+# 3. DHCPv6-PD client over PPPoE
+uci set network.wan6=interface
+uci set network.wan6.device='@wan'
+uci set network.wan6.proto='dhcpv6'
+uci set network.wan6.reqaddress='try'
+uci set network.wan6.reqprefix='auto'
+
+# 4. Optional VoIP VLAN (DHCP lease only; no default route or DNS override)
+uci -q delete network.wan_voip_vlan
+uci set network.wan_voip_vlan=device
+uci set network.wan_voip_vlan.type='8021q'
+uci set network.wan_voip_vlan.ifname="${WAN_DEV}"
+uci set network.wan_voip_vlan.vid="${VOIP_VLAN}"
+uci set network.wan_voip_vlan.name="${WAN_DEV}.${VOIP_VLAN}"
+# Uncomment only if your ISP binds VoIP DHCP to a registered MAC:
+# uci set network.wan_voip_vlan.macaddr='<VOIP_MAC>'
+
+uci -q delete network.voip
+uci set network.voip=interface
+uci set network.voip.device="${WAN_DEV}.${VOIP_VLAN}"
+uci set network.voip.proto='dhcp'
+uci set network.voip.defaultroute='0'
+uci set network.voip.peerdns='0'
+
+# 5. ONU Management subnet (192.168.3.2/24 on untagged WAN, NO default gateway)
+uci -q delete network.onu_mgmt
+uci set network.onu_mgmt=interface
+uci set network.onu_mgmt.device="${WAN_DEV}"
+uci set network.onu_mgmt.proto='static'
+uci set network.onu_mgmt.ipaddr='192.168.3.2'
+uci set network.onu_mgmt.netmask='255.255.255.0'
+uci set network.onu_mgmt.defaultroute='0'
+uci set network.onu_mgmt.peerdns='0'
+
+# 6. Firewall isolation: allow LAN -> onu_mgmt only, block WAN/ONU -> router
+uci -q delete firewall.onu_mgmt_zone
+uci set firewall.onu_mgmt_zone=zone
+uci set firewall.onu_mgmt_zone.name='onu_mgmt'
+uci add_list firewall.onu_mgmt_zone.network='onu_mgmt'
+uci set firewall.onu_mgmt_zone.input='REJECT'
+uci set firewall.onu_mgmt_zone.output='ACCEPT'
+uci set firewall.onu_mgmt_zone.forward='REJECT'
+uci set firewall.onu_mgmt_zone.masq='1'
+
+uci -q delete firewall.lan_to_onu_mgmt
+uci set firewall.lan_to_onu_mgmt=forwarding
+uci set firewall.lan_to_onu_mgmt.src='lan'
+uci set firewall.lan_to_onu_mgmt.dest='onu_mgmt'
+
+uci commit network
+uci commit firewall
+/etc/init.d/network reload
+/etc/init.d/firewall reload
+```
+
+> **RFC 4638 MTU fallback:** After PPPoE comes up, verify `ip link show pppoe-wan` reports `mtu 1500` and test DF packets with `ping -c 5 -M do -s 1472 192.0.2.1` (substitute a reachable IPv4 peer). If your ISP BRAS caps PPPoE MRU below `1500`, run `uci set network.wan.mtu='1492'` (or `'1480'` if you observe PMTU blackholes), `uci commit network`, and `/etc/init.d/network reload`.
+
+### 5.3 On-Demand `pon-track --jsonl` Polling from MR90X
+
+`hl-mc` stores **zero** telemetry history on flash or RAM. Poll schema-v1 JSONL on demand from MR90X over the `192.168.3.2/24` management alias:
+
+```sh
+# 1. One-shot JSONL health check from MR90X:
+ssh root@192.168.3.1 'pon-track --jsonl'
+
+# 2. Optional key-based unattended polling loop (stores logs in MR90X /tmp RAM only):
+# First authorize MR90X's Dropbear public key on DG-GR6011 (/etc/dropbear/authorized_keys):
+#   dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | grep '^ssh-' | \
+#     ssh root@192.168.3.1 'cat >> /etc/dropbear/authorized_keys && chmod 600 /etc/dropbear/authorized_keys'
+while true; do
+  ssh -i /etc/dropbear/dropbear_ed25519_host_key -o BatchMode=yes -o ConnectTimeout=5 \
+    root@192.168.3.1 'pon-track --jsonl' >> /tmp/pon-metrics.jsonl \
+    || logger -t pon-poll "hl-mc poll failed"
+  sleep 60
+done
+```
+
+### 5.4 MR90X Cutover Checklist
+
+- [ ] **Back up current MR90X config:** `sysupgrade -b /tmp/mr90x-backup.tar.gz` and copy it off the router.
+- [ ] **Confirm `<MR90X_WAN_DEV>`:** Run `ip -br link` and `uci show network` on MR90X to verify the exact physical WAN device name.
+- [ ] **Confirm `hl-mc` prerequisites:** Verify DG-GR6011 runs `hl-mc` (`master@6a08e5a` or newer) with ASIC L2 bypass (`vlan_filtering=1`), `mtu='1508'` on `lan1`/`pon0`, `<ISP_VLAN>` (and optional `<VOIP_VLAN>`) tagged on `lan1:t` + `pon0:t` (`local='0'`), and management VLAN `1` on `lan1:u*` only.
+- [ ] **Stop previous PPPoE dialer:** Disable `wan` on BPI-R3 (or previous router) so only one router dials `<BSNL_USER>`.
+- [ ] **Move Ethernet patch cable:** Connect DG-GR6011 `lan1` directly to the Mercusys MR90X physical WAN port.
+- [ ] **Apply Section 5.2 UCI snippet** on MR90X with real values substituted for `<MR90X_WAN_DEV>`, `<ISP_VLAN>`, `<VOIP_VLAN>`, `<BSNL_USER>`, and `<BSNL_PASS>`.
+- [ ] **Check all 6 front-panel LEDs on DG-GR6011:** `POWER` solid green, `PON` solid green, `LOS` off, `WAN` blinking green on traffic, `LAN` solid/blinking green, `FXS/PHONE` strictly off.
+- [ ] **Verify L3 WAN + RFC 4638 MTU:** Confirm `pppoe-wan` acquires IPv4, `wan6` acquires IPv6 PD, optional `voip` acquires a DHCP lease on `<VOIP_VLAN>`, and DF ping passes (`-s 1472` for MTU `1500`, or `-s 1464`/`-s 1452` if using fallback MTU).
+- [ ] **Verify on-demand telemetry:** Confirm `ssh root@192.168.3.1 'pon-track --jsonl'` succeeds from MR90X and shows `"oam_up":1`, `"dereg":0`, `"oam_lost":0`, `"fec_corr":0`, `"crc8":0`.
+- [ ] **Verify isolation:** Confirm `ip route` shows no default gateway via `192.168.3.0/24` and that `192.168.3.1:22` is unreachable from the WAN side.
+- [ ] **Cold power-cycle test:** Power-cycle DG-GR6011 and MR90X simultaneously and confirm unattended recovery of EPON OAM, PPPoE IPv4/IPv6, VoIP DHCP, and `192.168.3.1` SSH management.
 
 ---
 

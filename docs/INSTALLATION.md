@@ -19,11 +19,11 @@ OpenWrt merges the stock A/B layout (`k0` `2.5 MiB` + `r0` `6 MiB` + `r1` `6 MiB
 | `mtd0` `boot` | `0x000000` | `160 KiB` (`0x028000`) | Read-only | Preloader Bismarck3.5 + U-Boot `2011.12.NA` |
 | `mtd1` `env` | `0x028000` | `8 KiB` (`0x002000`) | Read-only | Redundant U-Boot env #1 |
 | `mtd2` `env2` | `0x02a000` | `8 KiB` (`0x002000`) | Read-only | Redundant U-Boot env #2 |
-| `mtd3` `config` | `0x02c000` | `848 KiB` (`0x0d4000`) | Read-only | Stock JFFS2 `/var/config` (`config_hs.xml` factory LAN MAC + `rtkbosa_k.bin` `GN25L95` cold-boot calibration) |
+| `mtd3` `config` | `0x02c000` | `848 KiB` (`0x0d4000`) | Read-only | Stock JFFS2 `/var/config` (`config_hs.xml` factory LAN MAC — plaintext XML on `V1.0.00-231212` or `tecomtec` XOR on `V1.0.00-240813`, both auto-detected by `02_network` — plus `rtkbosa_k.bin` `GN25L95` cold-boot calibration) |
 | **`mtd4` `firmware`** | **`0x100000`** | **`14.5 MiB` (`0xe80000`)** | **Writable** | Single-bank OpenWrt `denx,uimage` — splits into `mtd5 kernel`, `mtd6 rootfs` (SquashFS), and `mtd7 rootfs_data` (JFFS2 `/overlay`) |
 | `mtd8` `opt3` | `0xf80000` | `512 KiB` (`0x080000`) | Read-only | Stock `/custconf` SquashFS (`config_default.xml`) |
 
-The first `1.0 MiB` stays read-only because U-Boot, the factory LAN MAC, and the `GN25L95` optical calibration table live there. The last `512 KiB` (`opt3`) stays untouched to preserve the stock boundary for clean rollback. Editions typically leave **`~7.7–9.3 MiB` free** on `/overlay` (`8.5M` total / `8.1M` free measured on `headless-rb-fxs`).
+The first `1.0 MiB` stays read-only because U-Boot, the factory LAN MAC, and the `GN25L95` optical calibration table live there. The last `512 KiB` (`opt3`) stays untouched to preserve the stock boundary for clean rollback. Editions typically leave **`~7.7–9.7 MiB` free** on `/overlay` (`8.5M` total / `8.1M` free measured on `headless-rb-fxs`; **`9.7 MiB` free** measured on `hl-mc` `4.4 MiB`).
 
 ---
 
@@ -32,9 +32,9 @@ The first `1.0 MiB` stays read-only because U-Boot, the factory LAN MAC, and the
 | Method | Status | Open Case / UART? | Risk & Trade-offs |
 |---|---|---|---|
 | **UART + U-Boot TFTP** (Section 3) | **Live-verified** | Yes (3.3 V TTL on `XS3`) | Safest: lets you RAM-boot `initramfs` first with zero flash writes and recover immediately if anything goes wrong. |
-| **Zero-UART WebUI `.tar` Installer** (Section 4A) | **Live-verified on `V1.0.00-231212` (`fwu_starter.sh` chain, `INSTALL_RC=0`, cold boot OK)** | No | Best beginner path: single `.tar` (`tools/gr6011_make_webui_tar.py`) uploaded in stock WebUI — zero UART, zero Telnet, zero case opening. Checks `mtd4/5/6`, `img0_kernel`, RAM, stream MD5s, writes `mtd5` first + padded readback MD5, then `mtd4` + 3x retry. |
-| **Stock Telnet Slot-1 (`r1`) Pivot** (Section 4) | **Automated via `tools/gr6011_install.py`; chain verified live on `V1.0.00-231212`** | No | Convenient CLI path over LAN using stock `nv`, `nc`, `md5sum`, `flash_erase`, `cp`, `sync`. Higher risk only if power is lost mid-`mtd4` write. |
-| **Stock Web UI `.tar` / `<= 2.5 MiB` Bootstrap** (Section 6) | **Untested concept** | No | Not yet built or tested; do not attempt on an unbacked-up modem. |
+| **Zero-UART WebUI `.tar` Installer** ([Section 4A](#4a-method-b1-recommended-zero-uart-live-verified-on-unit-2-stock-webui-tar-installer)) | **Live-verified on Unit #2 stock `V1.0.00-231212` (`fwu_starter.sh` chain, `INSTALL_RC=0`, cold boot OK)** | No | Best beginner path: single `.tar` (`tools/gr6011_make_webui_tar.py`) uploaded in stock WebUI — zero UART, zero Telnet, zero case opening. Checks `mtd4/5/6`, `img0_kernel`, RAM, stream MD5s, writes `mtd5` first + padded readback MD5, then `mtd4` + 3x retry. |
+| **Stock Telnet Slot-1 (`r1`) Pivot** (Section 4) | **Automated via `tools/gr6011_install.py`; slot-1 chain verified live on Unit #2 (`V1.0.00-231212`)** | No | Convenient CLI path over LAN using stock `nv`, `nc`, `md5sum`, `flash_erase`, `cp`, `sync`. Higher risk only if power is lost mid-`mtd4` write. |
+| **Tiny `<= 2.5 MiB` Bootstrap Kernel** (Section 6) | **Untested concept (superseded by Section 4A)** | No | Not needed now that the `fwu_starter.sh` / slot-1 installer handles the full `<= 8.5 MiB` image safely. |
 
 ---
 
@@ -115,9 +115,33 @@ Wait **`~45–60 s`** on first boot while JFFS2 formats `/overlay` on `mtd7`, th
 
 ---
 
-## 4. Method B (No UART — Statically Verified, Awaiting Live Test): Stock Telnet Slot-1 (`r1`) Pivot
+## 4A. Method B1 (Recommended Zero-UART, Live-Verified on Unit #2): Stock WebUI `.tar` Installer
 
-> **Status & warning:** Every command, partition offset, U-Boot variable, and stock utility below was verified statically against stock `V1.0.00-240813` (`dumps/stock-240813/` and `firmware/240813/`), **but this sequence has not yet been run end-to-end on a live stock unit**. It overwrites the single shared stock kernel (`mtd4` `k0`); if power is lost during Step 4.6, recovery requires UART or a SOIC-8 clip on `IC1`. Keep a reliable UPS/power cable plugged in and unplug the optical fiber before starting.
+> **Unit #2 Stock `V1.0.00-231212` Zero-UART Proof Note:**
+> - **Verified end-to-end without UART or case opening:** Built with `tools/gr6011_make_webui_tar.py` (covered by 7/7 host mock tests in `tools/test_gr6011_installer.py`) and executed live on **Unit #2 running stock `V1.0.00-231212`** via stock `/etc/scripts/fwu_starter.sh 0 /var/tmp/owrt.tar`.
+> - **Flash & boot verification:** Pre-flight checks passed (`mtd4/5/6`, `img0_kernel=b4100000`, `sw_valid1=1`, free RAM `>= 10240 KiB`, stream MD5s), `mtd5` (`r0`) passed full `6 MiB` `0xff`-padded `READBACK MD5 OK` before touching `mtd4`, `mtd4` (`k0`) passed `READBACK MD5 OK` with `INSTALL_RC=0`, and the unit cold-booted cleanly into OpenWrt `Linux 6.18.68` with writable JFFS2 `/overlay` on `mtd7` while `mtd0` (`boot`), `mtd1`/`mtd2` (`env`/`env2`), `mtd3` (`config`), and `mtd8` (`opt3`) stayed completely untouched.
+> - **Plaintext `config_hs.xml` support (`36e4643`):** Stock `V1.0.00-231212` (Unit #2) stores `mtd3/config_hs.xml` as **plaintext XML** (`Config_Information_File_HS`), whereas newer `V1.0.00-240813` XOR-encodes it with `tecomtec`. `02_network` (`openwrt-port/phase1.patch`) detects plaintext XML first and falls back to `tecomtec` XOR decoding automatically, so the factory `ELAN_MAC_ADDR` is preserved across both stock firmware generations.
+
+### Quick Build & Upload Steps
+
+1. Back up the stock `16 MiB` flash first (Section 3 Step 2) and unplug the optical fiber.
+2. Build the installer `.tar` from your verified OpenWrt `squashfs-sysupgrade.bin` (`<= 8.5 MiB`):
+   ```sh
+   # Optional read-only probe archive (zero flash writes, zero nv writes, zero reboot):
+   python3 tools/gr6011_make_webui_tar.py --probe-only -o gr6011-probe.tar
+
+   # Real zero-UART installer archive:
+   python3 tools/gr6011_make_webui_tar.py <openwrt-squashfs-sysupgrade.bin> -o gr6011-openwrt.tar
+   ```
+3. Upload `gr6011-openwrt.tar` via the stock WebUI firmware upgrade page:
+   - **Pass 1 (if booted on slot 0 / `r0`, `root=31:5`):** `fwu.sh` refuses to overwrite mounted `r0`, sets `sw_commit=1`, `sw_active=1`, `sw_tryactive=2`, and reboots into stock slot 1 (`r1`). Wait `~45 s` and upload the **same `.tar`** again.
+   - **Pass 2 (on slot 1 / `r1`, `root=31:6`):** `fwu.sh` validates hardware/env/RAM/MD5, flashes `mtd5` first (3x readback retry), flashes `mtd4` (3x readback retry), resets `sw_commit=0`, `sw_active=0`, `sw_tryactive=2`, and reboots into OpenWrt. Wait `~45–60 s` for first-boot JFFS2 `/overlay` formatting, SSH to `root@192.168.3.1`, and finish with Section 3 Step 7 (or [`MEDIA-CONVERTER-GUIDE.md`](MEDIA-CONVERTER-GUIDE.md) for `hl-mc`).
+
+---
+
+## 4. Method B2 (No UART — Slot-1 Chain Live-Verified on Unit #2): Stock Telnet Slot-1 (`r1`) Pivot
+
+> **Status & warning:** The underlying slot-1 (`r1`) `mtd5`-first / `mtd4`-second flash chain was verified live on Unit #2 (`V1.0.00-231212`) via Section 4A (`fwu_starter.sh`), and every command/partition offset was verified against stock `V1.0.00-240813`. `tools/gr6011_install.py install-telnet` automates this Telnet sequence over LAN (see [`MEDIA-CONVERTER-GUIDE.md`](MEDIA-CONVERTER-GUIDE.md) Section 2). Because Step 4.6 overwrites the single shared stock kernel (`mtd4` `k0`), losing power mid-write requires UART or a SOIC-8 clip on `IC1` to recover — keep a reliable UPS/power cable plugged in and unplug the optical fiber before starting.
 
 ### Why It Works
 - Stock U-Boot runs `bootm ${img0_kernel}` with `img0_kernel=b4100000` (XIP SPI NOR). It reads the OpenWrt kernel's own `uImage` length header instead of capping at `2,560 KiB`, so OpenWrt's `2.70–2.74 MiB` kernel boots cleanly past `0x380000`.
@@ -255,7 +279,7 @@ Wait **`~45–60 s`** on first boot for OpenWrt to format JFFS2 `/overlay` on `m
 
 ---
 
-## 6. Other No-UART Ideas (Untested)
+## 6. Other No-UART Notes & Superseded Concepts
 
-- **Stock Web UI `.tar` installer (Section 4A, live-verified script chain):** Built by `tools/gr6011_make_webui_tar.py` and tested via `tools/test_gr6011_installer.py` (7/7 host mock tests) plus live execution on stock `V1.0.00-231212` (`fwu_starter.sh 0 /var/tmp/owrt.tar` -> `READBACK MD5 OK` on `mtd5` and `mtd4` -> clean cold boot into OpenWrt `6.18.68` with `mtd7` JFFS2 `/overlay` and `mtd0`/`mtd3`/`opt3` untouched). Note: older `V1.0.00-231212` stores `config_hs.xml` as plaintext XML (whereas `V1.0.00-240813` XOR-encodes it with `tecomtec`); `02_network` detects and supports both formats.
-- **Tiny `<= 2,560 KiB` bootstrap kernel:** Optional alternative concept not needed now that the `fwu.sh` slot-1 installer handles the full `<= 8.5 MiB` image safely.
+- **Stock Web UI `.tar` installer (promoted to [Section 4A](#4a-method-b1-recommended-zero-uart-live-verified-on-unit-2-stock-webui-tar-installer)):** Live-verified on Unit #2 stock `V1.0.00-231212` via `fwu_starter.sh 0 /var/tmp/owrt.tar` (`INSTALL_RC=0`, `READBACK MD5 OK` on `mtd5` and `mtd4`, clean cold boot into OpenWrt `6.18.68` with `mtd7` JFFS2 `/overlay`, `mtd0`/`mtd3`/`opt3` untouched, and plaintext `config_hs.xml` factory MAC preserved by `02_network` since `36e4643`).
+- **Tiny `<= 2,560 KiB` bootstrap kernel (untested / superseded):** Optional alternative concept no longer needed now that the Section 4A `fwu.sh` slot-1 installer flashes full `<= 8.5 MiB` images safely.
