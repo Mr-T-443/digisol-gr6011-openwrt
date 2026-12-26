@@ -38,14 +38,20 @@ case $limit in [1-9]|1[0-9]|20) ;; *) invalid ;; esac
 if command -v dbclient >/dev/null; then
     set -- dbclient -T
 elif command -v ssh >/dev/null; then
-    set -- ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes
+    set -- ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "ConnectTimeout=$limit"
 else
     fail '503 Service Unavailable' 'No SSH client'
 fi
-command -v timeout >/dev/null || fail '503 Service Unavailable' 'Missing timeout'
-# Preserve even trailing blank lines across command substitution.
-raw=$(timeout -s KILL "$limit" "$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
-    fail '502 Bad Gateway' 'ONU command failed or timed out'
+# Use timeout when installed; fall back to ssh ConnectTimeout on stock BusyBox.
+if command -v timeout >/dev/null; then
+    raw=$(timeout -s KILL "$limit" "$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
+        fail '502 Bad Gateway' 'ONU command failed or timed out'
+elif [ "$1" = "ssh" ]; then
+    raw=$("$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
+        fail '502 Bad Gateway' 'ONU command failed or timed out'
+else
+    fail '503 Service Unavailable' 'Missing timeout'
+fi
 data=${raw%.}
 data=${data%'
 '}
