@@ -10,7 +10,7 @@ index ceb0599..2a314f3 100644
  	eltex,rg-5520)
  		ucidef_set_interface_lan "$lan_list"
  		;;
-@@ -199,6 +200,44 @@ realtek_setup_macs()
+@@ -199,6 +200,48 @@ realtek_setup_macs()
  			[ -n "$lan_mac" ] && ucidef_set_network_device_mac $port $lan_mac
  		done
  		;;
@@ -22,18 +22,22 @@ index ceb0599..2a314f3 100644
 +			mkdir -p "$mnt_dir"
 +			if mount -t jffs2 -o ro "/dev/mtdblock${mtd_idx}" "$mnt_dir" 2>/dev/null; then
 +				if [ -f "$mnt_dir/config_hs.xml" ]; then
-+					lan_mac=$(hexdump -v -e '1/1 "%u\n"' "$mnt_dir/config_hs.xml" | awk '
-+					BEGIN { k[0]=116; k[1]=101; k[2]=99; k[3]=111; k[4]=109; k[5]=116; k[6]=101; k[7]=99; i=0 }
-+					function bxor(a, b, r, p) {
-+						r=0; p=1
-+						while (a>0 || b>0) {
-+							if ((a%2)!=(b%2)) r+=p
-+							a=int(a/2); b=int(b/2); p*=2
++					if grep -q 'Config_Information_File_HS' "$mnt_dir/config_hs.xml" 2>/dev/null; then
++						lan_mac=$(sed -n 's/.*Name="ELAN_MAC_ADDR" Value="\([0-9A-Fa-f]*\)".*/\1/p' "$mnt_dir/config_hs.xml" | head -n1)
++					else
++						lan_mac=$(hexdump -v -e '1/1 "%u\n"' "$mnt_dir/config_hs.xml" | awk '
++						BEGIN { k[0]=116; k[1]=101; k[2]=99; k[3]=111; k[4]=109; k[5]=116; k[6]=101; k[7]=99; i=0 }
++						function bxor(a, b, r, p) {
++							r=0; p=1
++							while (a>0 || b>0) {
++								if ((a%2)!=(b%2)) r+=p
++								a=int(a/2); b=int(b/2); p*=2
++							}
++							return r
 +						}
-+						return r
-+					}
-+					{ printf "%c", bxor($1, k[i%8]); i++ }
-+					' | sed -n 's/.*Name="ELAN_MAC_ADDR" Value="\([0-9A-Fa-f]*\)".*/\1/p' | head -n1)
++						{ printf "%c", bxor($1, k[i%8]); i++ }
++						' | sed -n 's/.*Name="ELAN_MAC_ADDR" Value="\([0-9A-Fa-f]*\)".*/\1/p' | head -n1)
++					fi
 +					lan_mac=$(macaddr_canonicalize "$lan_mac")
 +				fi
 +				umount "$mnt_dir" 2>/dev/null

@@ -32,7 +32,8 @@ The first `1.0 MiB` stays read-only because U-Boot, the factory LAN MAC, and the
 | Method | Status | Open Case / UART? | Risk & Trade-offs |
 |---|---|---|---|
 | **UART + U-Boot TFTP** (Section 3) | **Live-verified** | Yes (3.3 V TTL on `XS3`) | Safest: lets you RAM-boot `initramfs` first with zero flash writes and recover immediately if anything goes wrong. |
-| **Stock Telnet Slot-1 (`r1`) Pivot** (Section 4) | **Statically verified against stock `V1.0.00-240813`; awaiting first live test on a stock unit** | No | Convenient no-solder path using stock `nv`, `nc`, `md5sum`, `flash_erase`, and `cp`. Higher risk: overwrites the single shared stock kernel (`mtd4` `k0`), so power loss or a wrong board revision requires UART or a SOIC-8 clip on `IC1` to recover. |
+| **Zero-UART WebUI `.tar` Installer** (Section 4A) | **Live-verified on `V1.0.00-231212` (`fwu_starter.sh` chain, `INSTALL_RC=0`, cold boot OK)** | No | Best beginner path: single `.tar` (`tools/gr6011_make_webui_tar.py`) uploaded in stock WebUI — zero UART, zero Telnet, zero case opening. Checks `mtd4/5/6`, `img0_kernel`, RAM, stream MD5s, writes `mtd5` first + padded readback MD5, then `mtd4` + 3x retry. |
+| **Stock Telnet Slot-1 (`r1`) Pivot** (Section 4) | **Automated via `tools/gr6011_install.py`; chain verified live on `V1.0.00-231212`** | No | Convenient CLI path over LAN using stock `nv`, `nc`, `md5sum`, `flash_erase`, `cp`, `sync`. Higher risk only if power is lost mid-`mtd4` write. |
 | **Stock Web UI `.tar` / `<= 2.5 MiB` Bootstrap** (Section 6) | **Untested concept** | No | Not yet built or tested; do not attempt on an unbacked-up modem. |
 
 ---
@@ -256,5 +257,5 @@ Wait **`~45–60 s`** on first boot for OpenWrt to format JFFS2 `/overlay` on `m
 
 ## 6. Other No-UART Ideas (Untested)
 
-- **Tiny `<= 2,560 KiB` bootstrap kernel:** Current Phase 6 OpenWrt kernel `uImage` payloads are `2,702,008–2,737,228 B` (`~79–113 KiB` over stock `k0`). Trimming optional features in a dedicated RAM-boot flasher kernel would let it fit completely inside `mtd4` (`k0`) without touching `mtd5`/`mtd6` or `env`/`env2`.
-- **Stock Web UI (`.tar` wrapper):** Stock `/etc/scripts/fwu_starter.sh` extracts `fwu.sh`, `md5.txt`, and `fwu_ver` from an uploaded `.tar`, checks `md5sum fwu.sh` against the archive's own `md5.txt` plus basic version/lock strings (`HW_PRIVATE_HWVER=HG-R14010G`), and executes `sh fwu.sh`. No RSA/public-key verification appears in `fwu_starter.sh` (the `Invalid signature!` string in `/bin/boa` sits next to TR-069 certificate strings), though `boa`'s `formUpload` handler has not been disassembled or tested live.
+- **Stock Web UI `.tar` installer (Section 4A, live-verified script chain):** Built by `tools/gr6011_make_webui_tar.py` and tested via `tools/test_gr6011_installer.py` (7/7 host mock tests) plus live execution on stock `V1.0.00-231212` (`fwu_starter.sh 0 /var/tmp/owrt.tar` -> `READBACK MD5 OK` on `mtd5` and `mtd4` -> clean cold boot into OpenWrt `6.18.68` with `mtd7` JFFS2 `/overlay` and `mtd0`/`mtd3`/`opt3` untouched). Note: older `V1.0.00-231212` stores `config_hs.xml` as plaintext XML (whereas `V1.0.00-240813` XOR-encodes it with `tecomtec`); `02_network` detects and supports both formats.
+- **Tiny `<= 2,560 KiB` bootstrap kernel:** Optional alternative concept not needed now that the `fwu.sh` slot-1 installer handles the full `<= 8.5 MiB` image safely.

@@ -319,6 +319,11 @@ if [ "$edition" = "media-converter" ]; then
 	fi
 	uci -q delete network.lan.ip6assign
 	uci -q commit network
+	uci -q set system.ntp.enabled='0'
+	uci -q set system.ntp.enable_server='0'
+	uci -q set system.@system[0].log_size='32'
+	uci -q commit system
+	[ -x /etc/init.d/sysntpd ] && /etc/init.d/sysntpd disable 2>/dev/null || true
 	cat > /etc/sysctl.d/99-gr6011-mc.conf <<-'EOF_MC'
 		net.ipv4.ip_forward = 0
 		net.ipv6.conf.all.forwarding = 0
