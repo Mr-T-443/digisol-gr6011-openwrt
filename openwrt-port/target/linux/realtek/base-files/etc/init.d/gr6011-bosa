@@ -2,29 +2,56 @@
 # Load Semtech GN25L95 cold-boot calibration from read-only mtd3:config.
 # No private calibration blob is stored in the OpenWrt image or git.
 
+# shellcheck disable=SC2034
 START=98
 
 start() {
-	local target mtd_idx mnt_dir bin
-	target="/sys/kernel/debug/i2c/i2c-0/0-0050/init_from_bin"
-	[ -w "$target" ] || target=$(find /sys/kernel/debug -name init_from_bin 2>/dev/null | head -n1)
-	[ -n "$target" ] || return 0
-
-	mtd_idx=$(grep '"config"' /proc/mtd | cut -d: -f1 | tr -d 'mtd')
-	[ -n "$mtd_idx" ] || return 0
-
-	mnt_dir=$(mktemp -d 2>/dev/null || echo "/tmp/gr6011_bosa_$$")
-	mkdir -p "$mnt_dir"
-	if mount -t jffs2 -o ro "/dev/mtdblock${mtd_idx}" "$mnt_dir" 2>/dev/null; then
-		bin="$mnt_dir/rtkbosa_k.bin"
-		if [ -f "$bin" ] && [ "$(wc -c < "$bin")" -eq 1024 ]; then
-			cat "$bin" > "$target" 2>/dev/null && \
-				logger -t gr6011-bosa "GN25L95 initialized from mtd${mtd_idx}:rtkbosa_k.bin (laser OFF)" || \
-				logger -t gr6011-bosa "GN25L95 init_from_bin failed"
-		else
-			logger -t gr6011-bosa "rtkbosa_k.bin missing or wrong size on mtd${mtd_idx}"
+	bosa_target=""
+	for bosa_cand in \
+		/sys/bus/i2c/devices/0-0050/init_from_bin \
+		/sys/kernel/debug/i2c/i2c-0/0-0050/init_from_bin
+	do
+		if [ -w "$bosa_cand" ]; then
+			bosa_target="$bosa_cand"
+			break
 		fi
-		umount "$mnt_dir" 2>/dev/null
+	done
+	if [ -z "$bosa_target" ] && [ -d /sys/kernel/debug ]; then
+		bosa_target=$(find /sys/kernel/debug -name init_from_bin 2>/dev/null | head -n1)
 	fi
-	rmdir "$mnt_dir" 2>/dev/null
+	if [ -z "$bosa_target" ] || [ ! -w "$bosa_target" ]; then
+		logger -t gr6011-bosa "GN25L95 init_from_bin unavailable (CONFIG_DEBUG_FS=n or driver unbound)"
+		return 0
+	fi
+
+	bosa_mtd=$(sed -n 's/^mtd\([0-9][0-9]*\):.*"config"$/\1/p' /proc/mtd 2>/dev/null | head -n1)
+	if [ -z "$bosa_mtd" ] || [ ! -b "/dev/mtdblock${bosa_mtd}" ]; then
+		logger -t gr6011-bosa "mtd config partition unavailable; skipping GN25L95 init"
+		return 0
+	fi
+
+	bosa_mnt=$(mktemp -d 2>/dev/null || echo "/tmp/gr6011_bosa_$$")
+	if ! mkdir -p "$bosa_mnt" 2>/dev/null; then
+		logger -t gr6011-bosa "failed to create mount dir for mtd${bosa_mtd}"
+		return 0
+	fi
+
+	if mount -t jffs2 -o ro "/dev/mtdblock${bosa_mtd}" "$bosa_mnt" 2>/dev/null; then
+		bosa_bin="$bosa_mnt/rtkbosa_k.bin"
+		bosa_sz=""
+		[ -f "$bosa_bin" ] && bosa_sz=$(wc -c < "$bosa_bin" 2>/dev/null | tr -d '[:space:]')
+		if [ "$bosa_sz" = "1024" ]; then
+			if cat "$bosa_bin" > "$bosa_target" 2>/dev/null; then
+				logger -t gr6011-bosa "GN25L95 initialized from mtd${bosa_mtd}:rtkbosa_k.bin (laser OFF)"
+			else
+				logger -t gr6011-bosa "GN25L95 init_from_bin failed (I2C or calibration rejected)"
+			fi
+		else
+			logger -t gr6011-bosa "rtkbosa_k.bin missing or wrong size on mtd${bosa_mtd}"
+		fi
+		umount "$bosa_mnt" 2>/dev/null || true
+	else
+		logger -t gr6011-bosa "failed to mount read-only mtd${bosa_mtd} (config)"
+	fi
+	rmdir "$bosa_mnt" 2>/dev/null || true
 }
