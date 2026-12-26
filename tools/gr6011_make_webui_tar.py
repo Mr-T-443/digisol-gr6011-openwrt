@@ -8,19 +8,22 @@ against the uploaded archive's own `md5.txt` and matching `fwu_ver` hardware
 tags. No cryptographic signature verification exists in `fwu_starter.sh`.
 
 Safety model:
-  1. Verifies hardware (`RTL9603CVD` / `0x96032000`), exact `mtd4/5/6` sizes,
-     `img0_kernel=b4100000`, `sw_valid1=1`, and available RAM before erasing.
+  1. Verifies chip ID (`0x96032000` in `dmesg`), required tools and `/dev/mtd4` /
+     `/dev/mtd5` char devices, exact `mtd4/5/6` layout (`00280000` / `00600000` /
+     `00600000`, erasesize `00001000`), `img0_kernel=b4100000`, `sw_valid1=1`, and
+     free RAM (`>= 10240 KiB`, `MemAvailable` with `MemFree` fallback) before erasing.
   2. If currently booted from slot 0 (`r0`, `root=31:5`), refuses to overwrite
      mounted `r0` — instead cleanly switches `sw_commit=1`, `sw_active=1`,
-     `sw_tryactive=2` and reboots into stock slot 1 (`r1`). Re-upload the exact
-     same `.tar` once booted on `r1`.
+     `sw_tryactive=2` and exits `0` so stock `fwu_starter.sh` reboots into slot 1
+     (`r1`). Re-upload the exact same `.tar` once booted on `r1`.
   3. On slot 1 (`r1`, `root=31:6`), stream-verifies MD5 of BOTH embedded images
      BEFORE erasing a single byte.
-  4. Flashes `mtd5` (`r0`) FIRST while stock `r1` stays intact, verifies full
-     0xff-padded 6 MiB readback MD5.
+  4. Flashes `mtd5` (`r0`) FIRST while stock `r1` stays intact, retrying up to 3x
+     until full 0xff-padded 6 MiB readback MD5 matches.
   5. Only after `mtd5` matches, flashes `mtd4` (`k0`) and verifies full 2.5 MiB
-     readback MD5 (retrying up to 3x on mismatch; NEVER reboots while mismatched).
-  6. Sets `sw_commit=0`, `sw_active=0`, `sw_tryactive=2` and reboots cleanly.
+     readback MD5 (retrying up to 3x on mismatch; NEVER exits `0` while mismatched).
+  6. Sets `sw_commit=0`, `sw_active=0`, `sw_tryactive=2` (aborting with status `1`
+     if any `nv setenv` fails) so stock `fwu_starter.sh` reboots cleanly.
 
 Usage:
   ./tools/gr6011_make_webui_tar.py <openwrt-squashfs-sysupgrade.bin> -o <out.tar>
@@ -123,6 +126,12 @@ check_tools() {
 	done
 }
 
+check_chip_id() {
+	dmesg 2>/dev/null | awk 'tolower($0) ~ /(^|[^0-9a-f])0x96032000([^0-9a-f]|$)/ {found=1; exit} END {exit !found}' || \
+		fail "RTL9603CVD chip ID 0x96032000 not found in dmesg"
+	log "chip ID ok: 0x96032000"
+}
+
 check_ram() {
 	avail="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)"
 	if [ -z "$avail" ]; then
@@ -169,7 +178,8 @@ log "starting zero-UART OpenWrt install from $IMG"
 [ -f "$IMG" ] || fail "archive not found: $IMG"
 check_tools
 
-# Confirm RTL9603CVD MTD layout and boot env BEFORE touching anything.
+# Confirm RTL9603CVD chip ID, MTD layout, and boot env BEFORE touching anything.
+check_chip_id
 check_mtd mtd4 "$MTD4_HEX" "k0"
 check_mtd mtd5 "$MTD5_HEX" "r0"
 check_mtd mtd6 "$MTD6_HEX" "r1"
@@ -235,9 +245,9 @@ fi
 rm -rf "$WORKDIR"
 
 # Clear sw_tryactive (must be 2 so U-Boot does not arm en_wdt).
-nv setenv sw_commit 0 || log "warning: nv setenv sw_commit 0 failed"
-nv setenv sw_active 0 || log "warning: nv setenv sw_active 0 failed"
-nv setenv sw_tryactive 2 || log "warning: nv setenv sw_tryactive 2 failed"
+nv setenv sw_commit 0 || fail "nv setenv sw_commit 0 failed after flashing mtd4/mtd5; DO NOT POWER OFF"
+nv setenv sw_active 0 || fail "nv setenv sw_active 0 failed after flashing mtd4/mtd5; DO NOT POWER OFF"
+nv setenv sw_tryactive 2 || fail "nv setenv sw_tryactive 2 failed after flashing mtd4/mtd5; DO NOT POWER OFF"
 sync
 log "SUCCESS: OpenWrt flashed and verified. Rebooting into OpenWrt (wait 60 s on first boot)."
 echo "0" > /var/firmware_upgrade_status

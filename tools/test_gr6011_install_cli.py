@@ -2,15 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Host mock unit tests for gr6011_install.py (cmd_install_telnet CLI).
 
-Audited edge cases not asserted as passing contracts (documented in
-docs/MEDIA-CONVERTER-GUIDE.md so future fixes do not break these tests):
-  - _preflight() omits a free-RAM / /dev/mtd char-device / chip-ID check.
-  - _preflight() checks `"=1" not in valid1` and `"b4100000" not in img0`
-    by substring rather than exact value equality.
-  - _preflight() runs `ls /bin/...` without filtering the echoed command
-    line, so over a real echoing Telnet PTY missing tools can false-pass.
-  - _flash_part_telnet() does not delete /tmp/part_*.bin when the TCP worker
-    reports an error in `err`.
+Covers hardened pre-flight (chip ID 0x96032000, MTD layout, exact nv key/value
+equality, PTY-echo-stripped ls tool check, /dev/mtd4 & /dev/mtd5 char-device
+checks, RAM check with MemFree fallback), transfer cleanup on TCP errors and
+hung threads, checked nv setenv before reboot, and --dry-run safety.
 """
 import argparse
 import contextlib
@@ -43,6 +38,8 @@ STD_MTD = (
 )
 
 STD_TOOLS = "/bin/flash_erase\n/bin/md5sum\n/bin/nc\n/bin/nv"
+STD_CHIP_ID = "chip Id 0x00009603, 0x96032000"
+STD_MEMINFO = "MemTotal: 52820 kB\nMemAvailable: 24000 kB\n"
 FAKE_HOST = "192.0.2.1"
 FAKE_LOCAL = "192.0.2.2"
 FAKE_PW = "synthetic-test-password"
@@ -51,14 +48,14 @@ FAKE_PW = "synthetic-test-password"
 class FakeTelnet:
     """Minimal mock of gr6011_stock_collect.Telnet."""
 
-    def __init__(self, host, port, timeout=10, login_resp=b"admin> "):
+    def __init__(self, host, port, timeout=10, login_resp=b"admin> ", shell_resp=b"# "):
         self.host = host
         self.port = port
         self.timeout = timeout
         self.login_resp = login_resp
         self.sent = []
         self.closed = False
-        self._reads = [b"login: ", b"Password: ", login_resp, b"# "]
+        self._reads = [b"login: ", b"Password: ", login_resp, shell_resp]
         self._read_idx = 0
 
     def read_until(self, patterns, timeout=20.0, quiet=False):
@@ -76,11 +73,15 @@ class FakeTelnet:
 
 
 class FakeThread:
-    def __init__(self):
+    def __init__(self, alive=False):
         self.joined = False
+        self._alive = alive
 
     def join(self, timeout=None):
         self.joined = True
+
+    def is_alive(self):
+        return self._alive
 
 
 def make_image_data(size: int) -> bytes:
@@ -128,7 +129,10 @@ class InstallTelnetCliTests(unittest.TestCase):
     def _run_install(self, *, cmdline="console=ttyS0,115200 root=31:6",
                      mtd=STD_MTD, img0="img0_kernel=b4100000",
                      valid1="sw_valid1=1", tools=STD_TOOLS,
-                     md5_responses=None, tcp_errors=None,
+                     chip_id=STD_CHIP_ID, meminfo=STD_MEMINFO,
+                     mtd_chardevs=("/dev/mtd4", "/dev/mtd5"),
+                     echo_pty=False, nv_setenv_ok=True,
+                     md5_responses=None, tcp_errors=None, tcp_alive=False,
                      dry_run=False, image=None, tcp_port=45720,
                      capture_stdout=True):
         """Run cmd_install_telnet with mocked Telnet, shell_run, and TCP server."""
@@ -137,43 +141,52 @@ class InstallTelnetCliTests(unittest.TestCase):
         served = []
         md5_map = dict(md5_responses or {})
         tcp_err_map = dict(tcp_errors or {})
+        chardev_set = set(mtd_chardevs)
+
+        static_map = {
+            "dmesg | grep -i 0x96032000": chip_id,
+            "cat /proc/mtd": mtd,
+            "nv getenv img0_kernel": img0,
+            "nv getenv sw_valid1": valid1,
+            "ls /bin/flash_erase /bin/nc /bin/md5sum /bin/nv": tools,
+            "cat /proc/meminfo": meminfo,
+            "cat /proc/cmdline": cmdline,
+        }
+        default_md5 = {
+            "/tmp/part_r0.bin": self.r0_md5,
+            "/dev/mtd5": self.pad_md5,
+            "/tmp/part_k0.bin": self.k0_md5,
+            "/dev/mtd4": self.k0_md5,
+        }
+
+        def maybe_echo(cmd, body):
+            return f"{cmd} ; echo ; echo __GR6011_DONE_123456__\n{body}" if echo_pty else body
+
+        def next_md5(target):
+            val = md5_map.get(target)
+            if isinstance(val, list):
+                return val.pop(0) if val else ""
+            if val is not None:
+                return val
+            return default_md5.get(target, "")
 
         def fake_shell(sock, cmd, timeout=25.0):
             cmds.append(cmd)
-            if cmd == "cat /proc/mtd":
-                return mtd
-            if cmd == "nv getenv img0_kernel":
-                return img0
-            if cmd == "nv getenv sw_valid1":
-                return valid1
-            if cmd == "ls /bin/flash_erase /bin/nc /bin/md5sum /bin/nv":
-                return tools
-            if cmd == "cat /proc/cmdline":
-                return cmdline
+            if cmd in static_map:
+                return maybe_echo(cmd, static_map[cmd])
+            if cmd.startswith("test -c ") and cmd.endswith(" && echo MTD_CHAR_OK"):
+                return maybe_echo(cmd, "MTD_CHAR_OK" if cmd.split()[2] in chardev_set else "")
+            if cmd.startswith("nv setenv ") and cmd.endswith("&& echo NV_SET_OK"):
+                return maybe_echo(cmd, "NV_SET_OK" if nv_setenv_ok else "")
             if cmd.startswith("md5sum "):
                 target = cmd.split()[1]
-                val = md5_map.get(target)
-                if isinstance(val, list):
-                    md5 = val.pop(0) if val else ""
-                elif val is not None:
-                    md5 = val
-                elif target == "/tmp/part_r0.bin":
-                    md5 = self.r0_md5
-                elif target == "/dev/mtd5":
-                    md5 = self.pad_md5
-                elif target == "/tmp/part_k0.bin":
-                    md5 = self.k0_md5
-                elif target == "/dev/mtd4":
-                    md5 = self.k0_md5
-                else:
-                    md5 = ""
-                return f"{md5}  {target}"
+                return f"{next_md5(target)}  {target}"
             return ""
 
         def fake_serve(local_ip, port, payload, timeout=60.0):
             served.append((local_ip, port, len(payload), hashlib.md5(payload).hexdigest()))
             err = list(tcp_err_map.get(port, []))
-            return FakeThread(), err
+            return FakeThread(alive=tcp_alive), err
 
         out_buf = io.StringIO()
         cm = contextlib.redirect_stdout(out_buf) if capture_stdout else contextlib.nullcontext()
@@ -217,8 +230,9 @@ class InstallTelnetCliTests(unittest.TestCase):
         idx_md5_mtd4 = cmds.index("md5sum /dev/mtd4")
         idx_rm_k0 = cmds.index("rm -f /tmp/part_k0.bin")
         idx_nv = cmds.index(
-            "nv setenv sw_commit 0; nv setenv sw_active 0; nv setenv sw_tryactive 2; sync; reboot"
+            "nv setenv sw_commit 0 && nv setenv sw_active 0 && nv setenv sw_tryactive 2 && echo NV_SET_OK"
         )
+        idx_reboot = cmds.index("sync; reboot")
 
         self.assertLess(idx_nc_r0, idx_md5_r0_tmp)
         self.assertLess(idx_md5_r0_tmp, idx_flash_mtd5)
@@ -230,6 +244,7 @@ class InstallTelnetCliTests(unittest.TestCase):
         self.assertLess(idx_flash_mtd4, idx_md5_mtd4)
         self.assertLess(idx_md5_mtd4, idx_rm_k0)
         self.assertLess(idx_rm_k0, idx_nv)
+        self.assertLess(idx_nv, idx_reboot)
 
         # Ensure r0 readback hash differs from unpadded r0 hash (verifying 0xff padding).
         self.assertNotEqual(self.r0_md5, self.pad_md5)
@@ -243,9 +258,10 @@ class InstallTelnetCliTests(unittest.TestCase):
         self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
         self.assertFalse(any(c.startswith("nc ") for c in cmds))
         self.assertIn(
-            "nv setenv sw_commit 1; nv setenv sw_active 1; nv setenv sw_tryactive 2; sync; reboot",
+            "nv setenv sw_commit 1 && nv setenv sw_active 1 && nv setenv sw_tryactive 2 && echo NV_SET_OK",
             cmds,
         )
+        self.assertIn("sync; reboot", cmds)
 
     def test_preflight_bad_mtd_layouts_abort(self):
         cases = {
@@ -346,7 +362,9 @@ class InstallTelnetCliTests(unittest.TestCase):
         self.assertEqual(len(served), 1)
         mtd5_erases = [c for c in cmds if "flash_erase /dev/mtd5" in c]
         self.assertEqual(len(mtd5_erases), 3)
-        self.assertFalse(any("mtd4" in c for c in cmds))
+        self.assertFalse(any(
+            c.startswith(("flash_erase ", "md5sum ", "cp ")) and "mtd4" in c for c in cmds
+        ))
         self.assertFalse(any("part_k0.bin" in c for c in cmds))
         # Temp file retained on readback failure for manual retry.
         self.assertNotIn("rm -f /tmp/part_r0.bin", cmds)
@@ -400,11 +418,13 @@ class InstallTelnetCliTests(unittest.TestCase):
         self.assertFalse(any("reboot" in c for c in cmds))
 
     def test_dry_run_r0_zero_writes_no_reboot(self):
-        rc, exc, tn, cmds, served, _, _ = self._run_install(cmdline="root=31:5", dry_run=True)
+        rc, exc, tn, cmds, served, _, out = self._run_install(cmdline="root=31:5", dry_run=True)
         self.assertIsNone(exc)
         self.assertEqual(rc, 0)
         self.assertTrue(tn.closed)
         self.assertEqual(served, [])
+        self.assertIn("[dry-run]", out)
+        self.assertNotIn("Pivoting cleanly", out)
         self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
         self.assertFalse(any(c.startswith("nv setenv ") for c in cmds))
         self.assertFalse(any("reboot" in c for c in cmds))
@@ -416,10 +436,102 @@ class InstallTelnetCliTests(unittest.TestCase):
         )
         self.assertIsInstance(exc, RuntimeError)
         self.assertIn("TCP transfer failed", str(exc))
+        self.assertIn("rm -f /tmp/part_r0.bin", cmds)
         self.assertFalse(any(c.startswith("md5sum ") for c in cmds))
         self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
         self.assertFalse(any(c.startswith("nv setenv ") for c in cmds))
         self.assertTrue(tn.closed)
+
+    def test_tcp_worker_still_alive_unlinks_tmp_and_aborts(self):
+        _, exc, tn, cmds, _, _, _ = self._run_install(tcp_port=45910, tcp_alive=True)
+        self.assertIsInstance(exc, RuntimeError)
+        self.assertIn("timed out", str(exc))
+        self.assertIn("rm -f /tmp/part_r0.bin", cmds)
+        self.assertFalse(any(c.startswith("md5sum ") for c in cmds))
+        self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
+        self.assertTrue(tn.closed)
+
+    def test_preflight_bad_chip_id_aborts(self):
+        for bad in ("", "chip Id 0x00009607, 0x96070000", "chip Id 0x960320001"):
+            with self.subTest(chip_id=bad):
+                _, exc, tn, cmds, served, _, _ = self._run_install(chip_id=bad, echo_pty=True)
+                self.assertIsInstance(exc, RuntimeError)
+                self.assertIn("0x96032000", str(exc))
+                self.assertEqual(served, [])
+                self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
+                self.assertTrue(tn.closed)
+
+    def test_preflight_env_superstrings_abort(self):
+        for img0, valid1, expect in (
+            ("img0_kernel=b41000001", "sw_valid1=1", "img0_kernel"),
+            ("img0_kernel=b4100000", "sw_valid1=10", "sw_valid1"),
+        ):
+            with self.subTest(img0=img0, valid1=valid1):
+                _, exc, tn, cmds, served, _, _ = self._run_install(
+                    img0=img0, valid1=valid1, echo_pty=True
+                )
+                self.assertIsInstance(exc, RuntimeError)
+                self.assertIn(expect, str(exc))
+                self.assertEqual(served, [])
+                self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
+                self.assertTrue(tn.closed)
+
+    def test_preflight_ls_echo_does_not_false_pass(self):
+        tools_missing_nc = "/bin/flash_erase\nls: /bin/nc: No such file or directory\n/bin/md5sum\n/bin/nv"
+        _, exc, tn, cmds, served, _, _ = self._run_install(tools=tools_missing_nc, echo_pty=True)
+        self.assertIsInstance(exc, RuntimeError)
+        self.assertIn("missing stock tool /bin/nc", str(exc))
+        self.assertEqual(served, [])
+        self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
+        self.assertTrue(tn.closed)
+
+        # Single-line space-separated output still passes.
+        rc, exc, tn, _, _, _, _ = self._run_install(
+            tools="/bin/flash_erase /bin/nc /bin/md5sum /bin/nv", echo_pty=True
+        )
+        self.assertIsNone(exc)
+        self.assertEqual(rc, 0)
+        self.assertTrue(tn.closed)
+
+    def test_preflight_missing_mtd_chardev_aborts(self):
+        for devs, missing in ((("/dev/mtd5",), "/dev/mtd4"), (("/dev/mtd4",), "/dev/mtd5")):
+            with self.subTest(missing=missing):
+                _, exc, tn, cmds, served, _, _ = self._run_install(
+                    mtd_chardevs=devs, echo_pty=True
+                )
+                self.assertIsInstance(exc, RuntimeError)
+                self.assertIn(missing, str(exc))
+                self.assertEqual(served, [])
+                self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
+                self.assertTrue(tn.closed)
+
+    def test_preflight_ram_checks_and_memfree_fallback(self):
+        for bad_mem in ("", "MemTotal: 52820 kB\nMemAvailable: 4096 kB\n", "MemTotal: 52820 kB\nMemFree: 4096 kB\n"):
+            with self.subTest(meminfo=bad_mem.strip()):
+                _, exc, tn, cmds, served, _, _ = self._run_install(meminfo=bad_mem, echo_pty=True)
+                self.assertIsInstance(exc, RuntimeError)
+                self.assertIn("RAM", str(exc))
+                self.assertEqual(served, [])
+                self.assertFalse(any(c.startswith("flash_erase ") for c in cmds))
+                self.assertTrue(tn.closed)
+
+        rc, exc, tn, _, _, _, _ = self._run_install(
+            meminfo="MemTotal: 52820 kB\nMemFree: 12000 kB\n", echo_pty=True
+        )
+        self.assertIsNone(exc)
+        self.assertEqual(rc, 0)
+        self.assertTrue(tn.closed)
+
+    def test_nv_setenv_failure_aborts_without_reboot(self):
+        for cmdline in ("root=31:5", "root=31:6"):
+            with self.subTest(cmdline=cmdline):
+                _, exc, tn, cmds, _, _, _ = self._run_install(
+                    cmdline=cmdline, nv_setenv_ok=False, echo_pty=True
+                )
+                self.assertIsInstance(exc, RuntimeError)
+                self.assertIn("nv setenv failed", str(exc))
+                self.assertFalse(any("reboot" in c for c in cmds))
+                self.assertTrue(tn.closed)
 
     def test_invalid_image_sizes_rejected_before_connect(self):
         for size in (0, inst.K0_SIZE, webui_tar.MAX_BIN_SIZE + 1):
@@ -456,6 +568,8 @@ class InstallTelnetCliTests(unittest.TestCase):
         tn = FakeTelnet(FAKE_HOST, 23, timeout=5.0)
 
         def fake_shell(sock, cmd, timeout=25.0):
+            if cmd == "dmesg | grep -i 0x96032000":
+                return STD_CHIP_ID
             if cmd == "cat /proc/mtd":
                 return STD_MTD
             if cmd == "nv getenv img0_kernel":
@@ -464,6 +578,10 @@ class InstallTelnetCliTests(unittest.TestCase):
                 return "sw_valid1=1"
             if cmd == "ls /bin/flash_erase /bin/nc /bin/md5sum /bin/nv":
                 return STD_TOOLS
+            if cmd.startswith("test -c ") and cmd.endswith(" && echo MTD_CHAR_OK"):
+                return "MTD_CHAR_OK"
+            if cmd == "cat /proc/meminfo":
+                return STD_MEMINFO
             if cmd == "cat /proc/cmdline":
                 return "root=31:6"
             return ""
@@ -497,6 +615,21 @@ class InstallTelnetCliTests(unittest.TestCase):
                 inst._connect_shell(FAKE_HOST, 23, "admin", FAKE_PW, 5.0)
         self.assertIn("Telnet login failed", str(ctx.exception))
         self.assertTrue(tn.closed)
+
+    def test_connect_shell_enterlinuxshell_prompt_failure_closes_telnet(self):
+        tn = FakeTelnet(FAKE_HOST, 23, timeout=5.0, shell_resp=b"denied")
+        with mock.patch.object(inst.collect, "Telnet", return_value=tn):
+            with self.assertRaises(RuntimeError) as ctx:
+                inst._connect_shell(FAKE_HOST, 23, "admin", FAKE_PW, 5.0)
+        self.assertIn("enterlinuxshell", str(ctx.exception))
+        self.assertTrue(tn.closed)
+
+    def test_connect_shell_accepts_str_responses(self):
+        tn = FakeTelnet(FAKE_HOST, 23, timeout=5.0, login_resp="admin> ", shell_resp="# ")
+        with mock.patch.object(inst.collect, "Telnet", return_value=tn):
+            got = inst._connect_shell(FAKE_HOST, 23, "admin", FAKE_PW, 5.0)
+        self.assertIs(got, tn)
+        self.assertFalse(tn.closed)
 
     def test_extract_md5_helper(self):
         digest = "ABCDEF0123456789abcdef0123456789"
