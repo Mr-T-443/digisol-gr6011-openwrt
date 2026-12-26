@@ -16,6 +16,8 @@
 #include <unistd.h>
 
 #define PT_SCHEMA_VERSION 1
+#define PT_EPON_SYSFS_PATH "/sys/devices/platform/1b700000.pon/epon_status"
+#define PT_EPON_DEBUGFS_PATH "/sys/kernel/debug/rtl9603d-pon/epon_status"
 
 /* 100 * log10(1 + i/16) rounded, i=0..16 for integer-only dBm*10 conversion. */
 static const int16_t log16_x100[17] = {
@@ -176,45 +178,48 @@ static int kv_u32(const char *line, const char *key, uint32_t *out)
 
 static int parse_epon_counters(const char *line, struct pt_data *d)
 {
+	int ok = 0;
+
 	if (strncmp(line, "cnt_032e80 ", 11) == 0) {
-		(void)kv_u32(line, "disc=", &d->disc);
-		(void)kv_u32(line, "fec_corr=", &d->fec_corr);
-		(void)kv_u32(line, "fec_uncorr=", &d->fec_uncorr);
-		(void)kv_u32(line, "crc8=", &d->crc8);
-		return 1;
+		ok |= kv_u32(line, "disc=", &d->disc);
+		ok |= kv_u32(line, "fec_corr=", &d->fec_corr);
+		ok |= kv_u32(line, "fec_uncorr=", &d->fec_uncorr);
+		ok |= kv_u32(line, "crc8=", &d->crc8);
+		return ok;
 	}
 	if (strncmp(line, "oam_rx=", 7) == 0) {
-		(void)kv_u32(line, "oam_rx=", &d->oam_rx);
-		(void)kv_u32(line, "oam_rx_drop=", &d->oam_rx_drop);
-		(void)kv_u32(line, "oam_tx=", &d->oam_tx);
-		(void)kv_u32(line, "oam_tx_drop=", &d->oam_tx_drop);
-		return 1;
+		ok |= kv_u32(line, "oam_rx=", &d->oam_rx);
+		ok |= kv_u32(line, "oam_rx_drop=", &d->oam_rx_drop);
+		ok |= kv_u32(line, "oam_tx=", &d->oam_tx);
+		ok |= kv_u32(line, "oam_tx_drop=", &d->oam_tx_drop);
+		return ok;
 	}
-	if (strncmp(line, "pbo_sidvalid0 ", 14) == 0) {
-		(void)sscanf(line + 14, "%15s", d->sidvalid);
-		return 1;
-	}
+	if (strncmp(line, "pbo_sidvalid0 ", 14) == 0)
+		return sscanf(line + 14, "%15s", d->sidvalid) == 1;
 	return 0;
+}
+
+static int parse_epon_flag_key(const char *line, const char *key, int *out)
+{
+	size_t klen = strlen(key);
+	int32_t v;
+
+	if (strncmp(line, key, klen) != 0 || !parse_i32(line + klen, &v))
+		return 0;
+	*out = (int)v;
+	return 1;
 }
 
 static int parse_epon_flags(const char *line, struct pt_data *d)
 {
-	if (strncmp(line, "laser ", 6) == 0) {
-		d->laser = (int)strtol(line + 6, NULL, 10);
+	if (parse_epon_flag_key(line, "laser ", &d->laser))
 		return 1;
-	}
-	if (strncmp(line, "signal_detect ", 14) == 0) {
-		d->sig_det = (int)strtol(line + 14, NULL, 10);
+	if (parse_epon_flag_key(line, "signal_detect ", &d->sig_det))
 		return 1;
-	}
-	if (strncmp(line, "rx_sync ", 8) == 0) {
-		d->rx_sync = (int)strtol(line + 8, NULL, 10);
+	if (parse_epon_flag_key(line, "rx_sync ", &d->rx_sync))
 		return 1;
-	}
-	if (strncmp(line, "oam_up ", 7) == 0) {
-		d->oam_up = (int)strtol(line + 7, NULL, 10);
+	if (parse_epon_flag_key(line, "oam_up ", &d->oam_up))
 		return 1;
-	}
 	return 0;
 }
 
@@ -224,7 +229,7 @@ static int parse_epon_line(const char *line, struct pt_data *d)
 		return 1;
 	if (strncmp(line, "mode ", 5) == 0) {
 		copy_str(d->mode, sizeof(d->mode), line + 5);
-		return 1;
+		return d->mode[0] != '\0';
 	}
 	if (strncmp(line, "sds_cfg ", 8) == 0)
 		return sscanf(line + 8, "%15s", d->sds_cfg) == 1;
@@ -465,13 +470,53 @@ static void read_ddm(const char *hwmon_dir, struct pt_data *d)
 		d->ddm_flags |= PT_DDM_RX;
 }
 
-void pt_collect(const struct pt_paths *p, struct pt_data *d)
+static void reset_epon_fields(struct pt_data *d)
 {
-	char buf[32];
+	d->epon_present = 0;
+	copy_str(d->mode, sizeof(d->mode), "unknown");
+	d->sds_cfg[0] = '\0';
+	d->rx_state[0] = '\0';
+	d->llid0[0] = '\0';
+	d->sidvalid[0] = '\0';
+	d->laser = 0;
+	d->sig_det = 0;
+	d->rx_sync = 0;
+	d->oam_up = 0;
+	d->fec_corr = 0;
+	d->fec_uncorr = 0;
+	d->crc8 = 0;
+	d->disc = 0;
+	d->oam_rx = 0;
+	d->oam_rx_drop = 0;
+	d->oam_tx = 0;
+	d->oam_tx_drop = 0;
+}
+
+static int read_epon_status(const char *primary, const char *fallback,
+			    struct pt_data *d)
+{
 	int matched = 0;
 
+	(void)read_file_lines(primary, parse_epon_line, d, &matched);
+	if (matched)
+		return 1;
+	reset_epon_fields(d);
+	if (!fallback)
+		return 0;
+	(void)read_file_lines(fallback, parse_epon_line, d, &matched);
+	if (matched)
+		return 1;
+	reset_epon_fields(d);
+	return 0;
+}
+
+void pt_collect_ex(const struct pt_paths *p, const char *epon_fallback,
+		   struct pt_data *d)
+{
+	char buf[32];
+
 	memset(d, 0, sizeof(*d));
-	copy_str(d->mode, sizeof(d->mode), "unknown");
+	reset_epon_fields(d);
 	copy_str(d->oamd_state, sizeof(d->oamd_state), "stopped");
 	copy_str(d->auth, sizeof(d->auth), "n/a");
 	copy_str(d->ctc_ver, sizeof(d->ctc_ver), "-");
@@ -482,8 +527,7 @@ void pt_collect(const struct pt_paths *p, struct pt_data *d)
 
 	if (!p)
 		return;
-	(void)read_file_lines(p->epon_status, parse_epon_line, d, &matched);
-	d->epon_present = matched;
+	d->epon_present = read_epon_status(p->epon_status, epon_fallback, d);
 	if (read_file_lines(p->oamd_status, parse_oamd_line, d, NULL))
 		d->oamd_present = 1;
 	read_ddm(p->hwmon_dir, d);
@@ -498,6 +542,16 @@ void pt_collect(const struct pt_paths *p, struct pt_data *d)
 	parse_uptime(p->uptime, d);
 	parse_loadavg(p->loadavg, d);
 	parse_stat(p->stat, d);
+}
+
+void pt_collect(const struct pt_paths *p, struct pt_data *d)
+{
+	const char *fb = NULL;
+
+	if (p && p->epon_status &&
+	    strcmp(p->epon_status, PT_EPON_SYSFS_PATH) == 0)
+		fb = PT_EPON_DEBUGFS_PATH;
+	pt_collect_ex(p, fb, d);
 }
 
 static void fmt_dbm(int32_t uw, char *buf, size_t n)
@@ -849,7 +903,7 @@ static void render_once(const struct pt_paths *paths, int clear, int compact, in
 int main(int argc, char **argv)
 {
 	static const struct pt_paths pt_default_paths = {
-		.epon_status = "/sys/kernel/debug/rtl9603d-pon/epon_status",
+		.epon_status = PT_EPON_SYSFS_PATH,
 		.oamd_status = "/var/run/oamd.status",
 		.hwmon_dir = "/sys/class/hwmon/hwmon0",
 		.thermal_temp = "/sys/class/thermal/thermal_zone0/temp",

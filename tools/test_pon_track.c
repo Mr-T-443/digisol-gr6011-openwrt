@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define PON_TRACK_NO_MAIN 1
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,9 @@
 #include <unistd.h>
 
 #include "pon_track.h"
+
+extern void pt_collect_ex(const struct pt_paths *p, const char *epon_fallback,
+			  struct pt_data *d);
 
 static void write_file(const char *path, const char *txt)
 {
@@ -281,6 +285,188 @@ static void test_json_escaping_and_u64(void)
 	assert(strstr(buf, "\"tx_bytes\":9223372036854775808") != NULL);
 }
 
+static void mk_fixture_path(char *out, size_t n, const char *dir, const char *name)
+{
+	int wr = snprintf(out, n, "%s/%s", dir, name);
+
+	assert(wr > 0 && (size_t)wr < n);
+}
+
+static void rm_fixture_dir(const char *dir)
+{
+	char cmd[256];
+
+	assert(snprintf(cmd, sizeof(cmd), "rm -rf %s", dir) < (int)sizeof(cmd));
+	assert(system(cmd) == 0);
+}
+
+static void test_epon_sysfs_only_and_priority(void)
+{
+	char dir[] = "/tmp/pt_sysfs_XXXXXX";
+	char p_sys[128], p_dbg[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_sys, sizeof(p_sys), dir, "sysfs_epon_status");
+	mk_fixture_path(p_dbg, sizeof(p_dbg), dir, "debugfs_epon_status");
+	write_file(p_sys,
+		   "mode epon\nsds_cfg 0x0000000c (mode=0x0c)\nlaser 1 (auth=1)\n"
+		   "signal_detect 1\nrx_sync 1\nrx_state 0x00000111\noam_up 1 loopback 0\n"
+		   "llid 0 valid 1 llid 0x00aa mac 00:00:00:00:00:00 flows 1\n"
+		   "cnt_032e80 disc=10 fec_corr=3 fec_uncorr=0 crc8=0\n"
+		   "oam_rx=11 oam_rx_drop=0 oam_tx=12 oam_tx_drop=0\n"
+		   "pbo_sidvalid0 0x000000ff\n");
+
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_sys;
+	pt_collect_ex(&p, p_dbg, &d);
+	assert(d.epon_present == 1);
+	assert(strcmp(d.llid0, "0x00aa") == 0);
+	assert(d.fec_corr == 3 && d.oam_rx == 11);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"llid0\":\"0x00aa\"") != NULL);
+
+	/* When both sysfs and debugfs exist, sysfs takes precedence. */
+	write_file(p_dbg,
+		   "mode gpon\nllid 0 valid 1 llid 0x00bb mac 00:00:00:00:00:00 flows 1\n"
+		   "cnt_032e80 disc=99 fec_corr=99 fec_uncorr=9 crc8=9\n");
+	pt_collect_ex(&p, p_dbg, &d);
+	assert(d.epon_present == 1);
+	assert(strcmp(d.mode, "epon") == 0);
+	assert(strcmp(d.llid0, "0x00aa") == 0);
+	assert(d.fec_corr == 3);
+
+	rm_fixture_dir(dir);
+}
+
+static void test_epon_debugfs_fallback(void)
+{
+	char dir[] = "/tmp/pt_dbgfb_XXXXXX";
+	char p_sys[128], p_dbg[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_sys, sizeof(p_sys), dir, "missing_sysfs_epon");
+	mk_fixture_path(p_dbg, sizeof(p_dbg), dir, "debugfs_epon_status");
+	write_file(p_dbg,
+		   "mode epon\nlaser 0 (auth=0)\nsignal_detect 1\nrx_sync 1\n"
+		   "oam_up 0 loopback 0\n"
+		   "llid 0 valid 1 llid 0x00cd mac 00:00:00:00:00:00 flows 0\n"
+		   "cnt_032e80 disc=7 fec_corr=1 fec_uncorr=0 crc8=0\n");
+
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_sys;
+	pt_collect_ex(&p, p_dbg, &d);
+	assert(d.epon_present == 1);
+	assert(strcmp(d.mode, "epon") == 0);
+	assert(strcmp(d.llid0, "0x00cd") == 0);
+	assert(d.laser == 0 && d.disc == 7 && d.fec_corr == 1);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"mode\":\"epon\",") != NULL);
+	assert(strstr(buf, "\"llid0\":\"0x00cd\"") != NULL);
+
+	rm_fixture_dir(dir);
+}
+
+static void test_epon_malformed_sysfs(void)
+{
+	char dir[] = "/tmp/pt_badsys_XXXXXX";
+	char p_sys[128], p_dbg[128], p_missing[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_sys, sizeof(p_sys), dir, "sysfs_bad");
+	mk_fixture_path(p_dbg, sizeof(p_dbg), dir, "debugfs_ok");
+	mk_fixture_path(p_missing, sizeof(p_missing), dir, "no_debugfs");
+	write_file(p_sys,
+		   "garbage line\nmode \nlaser notanint\nsignal_detect xyz\n"
+		   "cnt_032e80 disc=nope fec_corr=bad\noam_rx=oops\n");
+	write_file(p_dbg, "mode epon\nlaser 1 (auth=1)\n");
+
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_sys;
+	/* Malformed sysfs with no debugfs stays absent with null JSON fields. */
+	pt_collect_ex(&p, p_missing, &d);
+	assert(d.epon_present == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"mode\":null") != NULL);
+	assert(strstr(buf, "\"laser\":null") != NULL);
+
+	/* Malformed sysfs with valid debugfs falls back cleanly. */
+	pt_collect_ex(&p, p_dbg, &d);
+	assert(d.epon_present == 1);
+	assert(strcmp(d.mode, "epon") == 0 && d.laser == 1);
+
+	/* Partially valid sysfs keeps valid fields and ignores malformed ones. */
+	write_file(p_sys, "mode epon\nlaser bogus\ncnt_032e80 disc=42 crc8=bad\n");
+	pt_collect_ex(&p, p_dbg, &d);
+	assert(d.epon_present == 1);
+	assert(strcmp(d.mode, "epon") == 0 && d.laser == 0);
+	assert(d.disc == 42 && d.crc8 == 0);
+
+	rm_fixture_dir(dir);
+}
+
+static void test_counter_wraparound_and_bounds(void)
+{
+	char dir[] = "/tmp/pt_wrap_XXXXXX";
+	char p_epon[128], p_pon[128], p_pstat[128], tmp[256], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_epon, sizeof(p_epon), dir, "epon_status");
+	mk_fixture_path(p_pon, sizeof(p_pon), dir, "pon0");
+	mk_fixture_path(p_pstat, sizeof(p_pstat), dir, "pon0/statistics");
+	assert(snprintf(tmp, sizeof(tmp), "mkdir -p %s", p_pstat) < (int)sizeof(tmp));
+	assert(system(tmp) == 0);
+
+	write_file(p_epon,
+		   "mode epon\n"
+		   "cnt_032e80 disc=-1 fec_corr=4294967295 fec_uncorr=0 crc8=4294967296\n"
+		   "oam_rx=4294967295 oam_rx_drop=4294967296 oam_tx=0 oam_tx_drop=0\n");
+	populate_net_fixture(p_pon, p_pstat, "18446744073709551615\n");
+	mk_fixture_path(tmp, sizeof(tmp), p_pstat, "tx_bytes");
+	write_file(tmp, "18446744073709551616\n");
+
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_epon;
+	p.pon_dir = p_pon;
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.epon_present == 1);
+	assert(d.fec_corr == UINT32_MAX && d.crc8 == 0 && d.disc == 0);
+	assert(d.oam_rx == UINT32_MAX && d.oam_rx_drop == 0);
+	assert(d.pon.rx_bytes == UINT64_MAX);
+	assert((d.pon.has_stat & PT_STAT_TX_BYTES) == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"fec_corr\":4294967295") != NULL);
+	assert(strstr(buf, "\"rx_bytes\":18446744073709551615") != NULL);
+	assert(strstr(buf, "\"tx_bytes\":null") != NULL);
+	assert(pt_uw_to_dbm_x10(INT32_MIN) == -999);
+
+	rm_fixture_dir(dir);
+}
+
+static void test_json_escaping_extended(void)
+{
+	struct pt_data d;
+	char buf[4096];
+
+	memset(&d, 0, sizeof(d));
+	d.epon_present = 1;
+	d.oamd_present = 1;
+	strcpy(d.mode, "x\b\f\r\t\x01\x1f");
+	strcpy(d.llid0, "0x\"1\\2");
+	strcpy(d.oamd_state, "up\nok");
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"mode\":\"x\\b\\f\\r\\t\\u0001\\u001f\"") != NULL);
+	assert(strstr(buf, "\"llid0\":\"0x\\\"1\\\\2\"") != NULL);
+	assert(strstr(buf, "\"state\":\"up\\nok\"") != NULL);
+}
+
 int main(void)
 {
 	test_dbm_accuracy();
@@ -288,6 +474,11 @@ int main(void)
 	test_missing_and_null_paths();
 	test_negative_temps_and_corrupt_files();
 	test_json_escaping_and_u64();
+	test_epon_sysfs_only_and_priority();
+	test_epon_debugfs_fallback();
+	test_epon_malformed_sysfs();
+	test_counter_wraparound_and_bounds();
+	test_json_escaping_extended();
 	puts("pon-track unit tests passed");
 	return 0;
 }

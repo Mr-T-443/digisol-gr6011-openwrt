@@ -43,6 +43,8 @@
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/stdarg.h>
+#include <linux/sysfs.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -147,6 +149,7 @@ struct rtl9603d_pon {
 	/* Misc char device /dev/pon0epon & RX ring */
 	struct miscdevice miscdev;
 	bool misc_registered;
+	bool sysfs_created;
 	atomic_t dev_open;
 	spinlock_t rx_lock;
 	wait_queue_head_t rx_wq;
@@ -1874,7 +1877,20 @@ static int rtl9603d_pon_epon_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pon_epon);
 
-static void rtl9603d_seq_gpio_regs(struct seq_file *s, struct rtl9603d_pon *p)
+static __printf(4, 5) void rtl9603d_buf_printf(char *buf, size_t size, int *len,
+					       const char *fmt, ...)
+{
+	va_list args;
+
+	if (*len < 0 || (size_t)*len >= size)
+		return;
+	va_start(args, fmt);
+	*len += vscnprintf(buf + *len, size - (size_t)*len, fmt, args);
+	va_end(args);
+}
+
+static void rtl9603d_fmt_gpio_regs(struct rtl9603d_pon *p, char *buf,
+				   size_t size, int *len)
 {
 	u32 cnr = 0, r04 = 0, dir = 0, dat = 0;
 	u32 r38 = 0, gpio_en0 = 0, io_mode = 0;
@@ -1889,23 +1905,77 @@ static void rtl9603d_seq_gpio_regs(struct seq_file *s, struct rtl9603d_pon *p)
 	regmap_read(p->switch_regmap, RTL9603D_IO_REG_0x38, &r38);
 	regmap_read(p->switch_regmap, RTL9603D_IO_GPIO_EN, &gpio_en0);
 	regmap_read(p->switch_regmap, RTL9603D_IO_MODE_EN, &io_mode);
-	seq_printf(s,
-		   "gpio_regs cnr=0x%08x r04=0x%08x dir=0x%08x dat=0x%08x io_gpio_en0=0x%08x r38=0x%08x io_mode_en=0x%08x tx_dis_gpio=%d\n",
-		   cnr, r04, dir, dat, gpio_en0, r38, io_mode, gval);
+	rtl9603d_buf_printf(buf, size, len,
+			    "gpio_regs cnr=0x%08x r04=0x%08x dir=0x%08x dat=0x%08x io_gpio_en0=0x%08x r38=0x%08x io_mode_en=0x%08x tx_dis_gpio=%d\n",
+			    cnr, r04, dir, dat, gpio_en0, r38, io_mode, gval);
 }
 
-static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
+static void rtl9603d_seq_gpio_regs(struct seq_file *s, struct rtl9603d_pon *p)
 {
-	struct rtl9603d_pon *p = s->private;
-	u32 pon_ctrl = 0, fec = 0, rg1 = 0, rg2 = 0, intr = 0;
+	char buf[192];
+	int len = 0;
+
+	rtl9603d_fmt_gpio_regs(p, buf, sizeof(buf), &len);
+	seq_write(s, buf, len);
+}
+
+/* All rtl9603d_epon_fmt_* helpers are read-only and called under p->lock. */
+static void rtl9603d_epon_fmt_link(struct rtl9603d_pon *p, char *buf,
+				   size_t size, int *len)
+{
+	u32 pon_ctrl = 0, ana00, dig18, fben, rx;
+
+	regmap_read(p->switch_regmap, RTL9603D_SERDES_PON_CTRL, &pon_ctrl);
+	ana00 = readl(p->serdes + RTL9603D_WSDS_ANA_00);
+	dig18 = readl(p->serdes + RTL9603D_WSDS_DIG_18);
+	fben = readl(p->serdes + RTL9603D_WSDS_FORCE_BEN);
+	rx = readl(p->serdes + RTL9603D_SDS_EXT_REG29);
+
+	rtl9603d_buf_printf(buf, size, len, "mode %s\n", p->epon_mode ? "epon" : "gpon");
+	rtl9603d_buf_printf(buf, size, len, "sds_cfg 0x%08x (mode=0x%02lx)\n", pon_ctrl,
+			    (unsigned long)(pon_ctrl & RTL9603D_SERDES_PON_CTRL_MODE));
+	rtl9603d_buf_printf(buf, size, len,
+			    "laser %u (auth=%u tx_dis_optic=%u burst_oe=%u dig18=0x%08x force_ben=0x%08x)\n",
+			    p->laser_on, p->laser_auth,
+			    !!(ana00 & RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC),
+			    !!(dig18 & RTL9603D_WSDS_DIG_18_BURST_OE), dig18, fben);
+	rtl9603d_buf_printf(buf, size, len, "signal_detect %u\n",
+			    !!(rx & RTL9603D_SDS_EXT_REG29_SIGNAL));
+	rtl9603d_buf_printf(buf, size, len, "rx_sync %u\n",
+			    !!(rx & RTL9603D_SDS_EXT_REG29_SYNC_BIT));
+	rtl9603d_buf_printf(buf, size, len, "rx_sync_bit9 %u\n",
+			    !!(rx & RTL9603D_SDS_EXT_REG29_SYNC));
+	rtl9603d_buf_printf(buf, size, len, "rx_state 0x%08x\n", rx);
+	rtl9603d_buf_printf(buf, size, len,
+			    "oam_up %u loopback %u data_hold %u cdr_resets %u\n",
+			    p->oam_up, p->loopback, p->data_hold, p->cdr_resets);
+}
+
+static void rtl9603d_epon_fmt_llids(struct rtl9603d_pon *p, char *buf,
+				    size_t size, int *len)
+{
+	unsigned int i;
+
+	for (i = 0; i < RTL9603D_EPON_LLIDS; i++) {
+		u8 mac[ETH_ALEN];
+		u16 llid;
+		bool valid;
+
+		rtl9603d_epon_llid_get(p, i, mac, &llid, &valid);
+		rtl9603d_buf_printf(buf, size, len,
+				    "llid %u valid %u llid 0x%04x mac %pM flows %u\n",
+				    i, valid, llid, mac, !!(p->llid_flows & BIT(i)));
+	}
+}
+
+static void rtl9603d_epon_fmt_counters(struct rtl9603d_pon *p, char *buf,
+				       size_t size, int *len)
+{
+	u32 fec = 0, rg1 = 0, rg2 = 0, intr = 0;
 	u32 sync_t = 0, laser_t = 0, local_t = 0, drift = 0, err2 = 0;
 	u32 disc = 0, fec_c = 0, fec_u = 0, crc8 = 0;
 	u32 reg_ack = 0, reg_req = 0, rpt = 0, gate = 0;
-	u32 ana00, dig18, fben, rx;
-	unsigned int i;
 
-	(void)unused;
-	regmap_read(p->switch_regmap, RTL9603D_SERDES_PON_CTRL, &pon_ctrl);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_CTRL, &fec);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_RGSTR1, &rg1);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_RGSTR2, &rg2);
@@ -1915,7 +1985,6 @@ static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 	regmap_read(p->switch_regmap, RTL9603D_EPON_LOCAL_TIME, &local_t);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_DRIFT_DBG, &drift);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_ERR2, &err2);
-
 	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_MPCP_RX_DISC, &disc);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_FEC_CORR, &fec_c);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_FEC_UNCORR, &fec_u);
@@ -1925,95 +1994,162 @@ static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
 	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_RX_GATE, &gate);
 	regmap_read(p->switch_regmap, RTL9603D_EPON_CNT_TX_REG_REQ, &reg_req);
 
-	ana00 = readl(p->serdes + RTL9603D_WSDS_ANA_00);
-	dig18 = readl(p->serdes + RTL9603D_WSDS_DIG_18);
-	fben = readl(p->serdes + RTL9603D_WSDS_FORCE_BEN);
-	rx = readl(p->serdes + RTL9603D_SDS_EXT_REG29);
+	rtl9603d_buf_printf(buf, size, len, "fec_cfg 0x%08x\n", fec);
+	rtl9603d_buf_printf(buf, size, len,
+			    "rgstr1 0x%08x rgstr2 0x%08x intr 0x%08x\n", rg1, rg2, intr);
+	rtl9603d_buf_printf(buf, size, len,
+			    "local_time 0x%08x sync_time 0x%08x laser_time 0x%08x\n",
+			    local_t, sync_t, laser_t);
+	rtl9603d_buf_printf(buf, size, len, "drift_dbg 0x%08x err2 0x%08x\n",
+			    drift, err2);
+	rtl9603d_buf_printf(buf, size, len,
+			    "cnt_032e80 disc=%u fec_corr=%u fec_uncorr=%u crc8=%u\n",
+			    disc, fec_c, fec_u, crc8);
+	rtl9603d_buf_printf(buf, size, len,
+			    "cnt_032ea8 reg_ack=%u rpt0=%u gate0=%u reg_req=%u\n",
+			    reg_ack, rpt, gate, reg_req);
+	rtl9603d_buf_printf(buf, size, len,
+			    "oam_rx=%u oam_rx_drop=%u oam_tx=%u oam_tx_drop=%u gate_rx=%u reg_done=%u dereg=%u refused=%u\n",
+			    atomic_read(&p->cnt_oam_rx), atomic_read(&p->cnt_oam_rx_drop),
+			    atomic_read(&p->cnt_oam_tx), atomic_read(&p->cnt_oam_tx_drop),
+			    atomic_read(&p->cnt_gate_rx), p->cnt_reg_done,
+			    p->cnt_dereg, p->cnt_refused);
+}
 
-	seq_printf(s, "mode %s\n", p->epon_mode ? "epon" : "gpon");
-	seq_printf(s, "sds_cfg 0x%08x (mode=0x%02lx)\n", pon_ctrl,
-		   (unsigned long)(pon_ctrl & RTL9603D_SERDES_PON_CTRL_MODE));
-	seq_printf(s, "laser %u (auth=%u tx_dis_optic=%u burst_oe=%u dig18=0x%08x force_ben=0x%08x)\n",
-		   p->laser_on, p->laser_auth,
-		   !!(ana00 & RTL9603D_WSDS_ANA_00_TX_DIS_OPTIC),
-		   !!(dig18 & RTL9603D_WSDS_DIG_18_BURST_OE), dig18, fben);
-	seq_printf(s, "signal_detect %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SIGNAL));
-	seq_printf(s, "rx_sync %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SYNC_BIT));
-	seq_printf(s, "rx_sync_bit9 %u\n", !!(rx & RTL9603D_SDS_EXT_REG29_SYNC));
-	seq_printf(s, "rx_state 0x%08x\n", rx);
-	seq_printf(s, "oam_up %u loopback %u data_hold %u cdr_resets %u\n",
-		   p->oam_up, p->loopback, p->data_hold, p->cdr_resets);
+static void rtl9603d_epon_fmt_mib(struct rtl9603d_pon *p, char *buf,
+				  size_t size, int *len)
+{
+	u32 om0 = 0, om1 = 0, oen = 0, op = 0, omx = 0, rma2 = 0;
 
-	for (i = 0; i < RTL9603D_EPON_LLIDS; i++) {
-		u8 mac[ETH_ALEN];
-		u16 llid;
-		bool valid;
+	regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON), &om0);
+	regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON) + 4, &om1);
+	regmap_read(p->switch_regmap, RTL9603D_OAM_EN, &oen);
+	regmap_read(p->switch_regmap, RTL9603D_OAM_PARSER, &op);
+	regmap_read(p->switch_regmap, RTL9603D_OAM_MUX, &omx);
+	regmap_read(p->switch_regmap, RTL9603D_RMA_CTRL02, &rma2);
+	rtl9603d_buf_printf(buf, size, len,
+			    "oam_mib_p4 w0=%u w1=%u oam_en=0x%x parser=0x%x mux=0x%x rma02=0x%x tx_tag2=0x%04x tx_sid=%d\n",
+			    om0, om1, oen, op, omx, rma2, p->oam_tx_tag2,
+			    p->oam_tx_sid_override);
+}
 
-		rtl9603d_epon_llid_get(p, i, mac, &llid, &valid);
-		seq_printf(s, "llid %u valid %u llid 0x%04x mac %pM flows %u\n",
-			   i, valid, llid, mac, !!(p->llid_flows & BIT(i)));
+static void rtl9603d_epon_fmt_pbo(struct rtl9603d_pon *p, char *buf,
+				  size_t size, int *len)
+{
+	u32 us_pool, ds_pool;
+
+	if (!p->pbo_ready || !p->pbo)
+		return;
+	us_pool = readl(p->pbo + RTL9603D_PBO_US_POOL_USED);
+	ds_pool = readl(p->pbo + RTL9603D_PBO_DS_POOL_USED);
+	rtl9603d_buf_printf(buf, size, len,
+			    "pbo_sidvalid0 0x%08x ponip_us 0x%08x ponip_ds 0x%08x sid2qid_0=0x%08x sid2qid_2=0x%08x qmap0=0x%08x tcont_en=0x%08x\n",
+			    readl(p->pbo + RTL9603D_PBO_US_SIDVALID),
+			    readl(p->pbo + RTL9603D_PBO_US_CTRL),
+			    readl(p->pbo + RTL9603D_PBO_DS_CTRL),
+			    readl(p->pbo + RTL9603D_PBO_US_SID2QID),
+			    readl(p->pbo + RTL9603D_PBO_US_SID2QID + 8),
+			    readl(p->pbo + RTL9603D_PBO_US_SCH_QMAP(0)),
+			    readl(p->pbo + RTL9603D_PBO_US_TCONT_EN));
+	rtl9603d_buf_printf(buf, size, len,
+			    "pbo_pool us=0x%08x(sram=%u,dram=%u,vld=%u) ds=0x%08x us_stat=0x%08x ds_stat=0x%08x sch_ctl=0x%08x wfq0=0x%08x\n",
+			    us_pool,
+			    us_pool & (u32)RTL9603D_PBO_POOL_SRAM_MASK,
+			    (us_pool & (u32)RTL9603D_PBO_POOL_DRAM_MASK) >> 16,
+			    !!(us_pool & RTL9603D_PBO_POOL_PIPE_VLD),
+			    ds_pool,
+			    readl(p->pbo + RTL9603D_PBO_US_STAT),
+			    readl(p->pbo + RTL9603D_PBO_DS_STAT),
+			    readl(p->pbo + RTL9603D_PBO_US_SCH_CTRL),
+			    readl(p->pbo + RTL9603D_PBO_US_WFQ_TYPE(0)));
+}
+
+static int rtl9603d_epon_status_fmt(struct rtl9603d_pon *p, char *buf,
+				    size_t size)
+{
+	int len = 0;
+
+	if (size == 0)
+		return 0;
+	buf[0] = '\0';
+	mutex_lock(&p->lock);
+	if (p->removing) {
+		mutex_unlock(&p->lock);
+		return -ENODEV;
 	}
+	rtl9603d_epon_fmt_link(p, buf, size, &len);
+	rtl9603d_epon_fmt_llids(p, buf, size, &len);
+	rtl9603d_epon_fmt_counters(p, buf, size, &len);
+	rtl9603d_epon_fmt_mib(p, buf, size, &len);
+	rtl9603d_epon_fmt_pbo(p, buf, size, &len);
+	rtl9603d_fmt_gpio_regs(p, buf, size, &len);
+	mutex_unlock(&p->lock);
+	return len;
+}
 
-	seq_printf(s, "fec_cfg 0x%08x\n", fec);
-	seq_printf(s, "rgstr1 0x%08x rgstr2 0x%08x intr 0x%08x\n", rg1, rg2, intr);
-	seq_printf(s, "local_time 0x%08x sync_time 0x%08x laser_time 0x%08x\n",
-		   local_t, sync_t, laser_t);
-	seq_printf(s, "drift_dbg 0x%08x err2 0x%08x\n", drift, err2);
-	seq_printf(s, "cnt_032e80 disc=%u fec_corr=%u fec_uncorr=%u crc8=%u\n",
-		   disc, fec_c, fec_u, crc8);
-	seq_printf(s, "cnt_032ea8 reg_ack=%u rpt0=%u gate0=%u reg_req=%u\n",
-		   reg_ack, rpt, gate, reg_req);
-	seq_printf(s, "oam_rx=%u oam_rx_drop=%u oam_tx=%u oam_tx_drop=%u gate_rx=%u reg_done=%u dereg=%u refused=%u\n",
-		   atomic_read(&p->cnt_oam_rx), atomic_read(&p->cnt_oam_rx_drop),
-		   atomic_read(&p->cnt_oam_tx), atomic_read(&p->cnt_oam_tx_drop),
-		   atomic_read(&p->cnt_gate_rx), p->cnt_reg_done,
-		   p->cnt_dereg, p->cnt_refused);
-	{
-		u32 om0 = 0, om1 = 0, oen = 0, op = 0, omx = 0, rma2 = 0;
+static int rtl9603d_epon_status_show(struct seq_file *s, void *unused)
+{
+	struct rtl9603d_pon *p = s->private;
+	char *buf;
+	int len;
 
-		regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON), &om0);
-		regmap_read(p->switch_regmap, RTL9603D_STAT_PORT_OAM_MIB(RTL9603D_PORT_PON) + 4, &om1);
-		regmap_read(p->switch_regmap, RTL9603D_OAM_EN, &oen);
-		regmap_read(p->switch_regmap, RTL9603D_OAM_PARSER, &op);
-		regmap_read(p->switch_regmap, RTL9603D_OAM_MUX, &omx);
-		regmap_read(p->switch_regmap, RTL9603D_RMA_CTRL02, &rma2);
-		seq_printf(s, "oam_mib_p4 w0=%u w1=%u oam_en=0x%x parser=0x%x mux=0x%x rma02=0x%x tx_tag2=0x%04x tx_sid=%d\n",
-			   om0, om1, oen, op, omx, rma2, p->oam_tx_tag2, p->oam_tx_sid_override);
-	}
-	if (p->pbo_ready && p->pbo) {
-		u32 us_pool = readl(p->pbo + RTL9603D_PBO_US_POOL_USED);
-		u32 ds_pool = readl(p->pbo + RTL9603D_PBO_DS_POOL_USED);
-
-		seq_printf(s, "pbo_sidvalid0 0x%08x ponip_us 0x%08x ponip_ds 0x%08x sid2qid_0=0x%08x sid2qid_2=0x%08x qmap0=0x%08x tcont_en=0x%08x\n",
-			   readl(p->pbo + RTL9603D_PBO_US_SIDVALID),
-			   readl(p->pbo + RTL9603D_PBO_US_CTRL),
-			   readl(p->pbo + RTL9603D_PBO_DS_CTRL),
-			   readl(p->pbo + RTL9603D_PBO_US_SID2QID),
-			   readl(p->pbo + RTL9603D_PBO_US_SID2QID + 8),
-			   readl(p->pbo + RTL9603D_PBO_US_SCH_QMAP(0)),
-			   readl(p->pbo + RTL9603D_PBO_US_TCONT_EN));
-		seq_printf(s, "pbo_pool us=0x%08x(sram=%u,dram=%u,vld=%u) ds=0x%08x us_stat=0x%08x ds_stat=0x%08x sch_ctl=0x%08x wfq0=0x%08x\n",
-			   us_pool,
-			   us_pool & (u32)RTL9603D_PBO_POOL_SRAM_MASK,
-			   (us_pool & (u32)RTL9603D_PBO_POOL_DRAM_MASK) >> 16,
-			   !!(us_pool & RTL9603D_PBO_POOL_PIPE_VLD),
-			   ds_pool,
-			   readl(p->pbo + RTL9603D_PBO_US_STAT),
-			   readl(p->pbo + RTL9603D_PBO_DS_STAT),
-			   readl(p->pbo + RTL9603D_PBO_US_SCH_CTRL),
-			   readl(p->pbo + RTL9603D_PBO_US_WFQ_TYPE(0)));
-	}
-	rtl9603d_seq_gpio_regs(s, p);
-	return 0;
+	(void)unused;
+	buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	len = rtl9603d_epon_status_fmt(p, buf, PAGE_SIZE);
+	if (len >= 0)
+		seq_write(s, buf, len);
+	kfree(buf);
+	return len < 0 ? len : 0;
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_epon_status);
+
+static int rtl9603d_mode_get(struct rtl9603d_pon *p, bool *epon)
+{
+	mutex_lock(&p->lock);
+	if (p->removing) {
+		mutex_unlock(&p->lock);
+		return -ENODEV;
+	}
+	*epon = p->epon_mode;
+	mutex_unlock(&p->lock);
+	return 0;
+}
+
+static int rtl9603d_mode_set(struct rtl9603d_pon *p, const char *buf)
+{
+	bool want_epon;
+	int err = 0;
+
+	if (sysfs_streq(buf, "epon"))
+		want_epon = true;
+	else if (sysfs_streq(buf, "gpon"))
+		want_epon = false;
+	else
+		return -EINVAL;
+
+	mutex_lock(&p->lock);
+	if (p->removing)
+		err = -ENODEV;
+	else if (p->epon_mode != want_epon)
+		err = rtl9603d_apply_mode(p, want_epon, true);
+	mutex_unlock(&p->lock);
+	return err;
+}
 
 static ssize_t rtl9603d_mode_read(struct file *file, char __user *ubuf,
 				  size_t count, loff_t *ppos)
 {
 	struct rtl9603d_pon *p = file->private_data;
-	const char *s = p->epon_mode ? "epon\n" : "gpon\n";
+	const char *s;
+	bool epon;
+	int err;
 
+	err = rtl9603d_mode_get(p, &epon);
+	if (err)
+		return err;
+	s = epon ? "epon\n" : "gpon\n";
 	return simple_read_from_buffer(ubuf, count, ppos, s, strlen(s));
 }
 
@@ -2031,15 +2167,7 @@ static ssize_t rtl9603d_mode_write(struct file *file, const char __user *ubuf,
 		return -EFAULT;
 	buf[count] = '\0';
 
-	mutex_lock(&p->lock);
-	if (sysfs_streq(buf, "epon"))
-		err = p->epon_mode ? 0 : rtl9603d_apply_mode(p, true, true);
-	else if (sysfs_streq(buf, "gpon"))
-		err = !p->epon_mode ? 0 : rtl9603d_apply_mode(p, false, true);
-	else
-		err = -EINVAL;
-	mutex_unlock(&p->lock);
-
+	err = rtl9603d_mode_set(p, buf);
 	return err ?: (ssize_t)count;
 }
 
@@ -2051,35 +2179,22 @@ static const struct file_operations rtl9603d_mode_fops = {
 	.llseek = default_llseek,
 };
 
-static ssize_t rtl9603d_epon_mac_read(struct file *file, char __user *ubuf,
-				      size_t count, loff_t *ppos)
+static int rtl9603d_epon_mac_get(struct rtl9603d_pon *p, u8 mac[ETH_ALEN])
 {
-	struct rtl9603d_pon *p = file->private_data;
-	u8 mac[ETH_ALEN];
-	char buf[24];
-	int len;
-
+	mutex_lock(&p->lock);
+	if (p->removing) {
+		mutex_unlock(&p->lock);
+		return -ENODEV;
+	}
 	rtl9603d_epon_llid_get(p, 0, mac, NULL, NULL);
-	len = scnprintf(buf, sizeof(buf), "%pM\n", mac);
-	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
+	mutex_unlock(&p->lock);
+	return 0;
 }
 
-static ssize_t rtl9603d_epon_mac_write(struct file *file,
-				       const char __user *ubuf,
-				       size_t count, loff_t *ppos)
+static int rtl9603d_parse_mac_str(const char *buf, u8 mac[ETH_ALEN])
 {
-	struct rtl9603d_pon *p = file->private_data;
-	char buf[32], hex[13];
-	u8 mac[ETH_ALEN];
+	char hex[13];
 	size_t i, j = 0;
-	int err;
-
-	(void)ppos;
-	if (count >= sizeof(buf))
-		return -EINVAL;
-	if (copy_from_user(buf, ubuf, count))
-		return -EFAULT;
-	buf[count] = '\0';
 
 	for (i = 0; buf[i] && j < 12; i++) {
 		if (buf[i] == ':' || buf[i] == '-' || buf[i] == '\n' ||
@@ -2090,18 +2205,61 @@ static ssize_t rtl9603d_epon_mac_write(struct file *file,
 	if (j != 12)
 		return -EINVAL;
 	hex[12] = '\0';
-	if (hex2bin(mac, hex, ETH_ALEN))
-		return -EINVAL;
+	return hex2bin(mac, hex, ETH_ALEN) ? -EINVAL : 0;
+}
 
-	{
-		bool changed = false;
+static int rtl9603d_epon_mac_set(struct rtl9603d_pon *p, const char *buf)
+{
+	u8 mac[ETH_ALEN];
+	bool changed = false;
+	int err;
 
-		mutex_lock(&p->lock);
+	err = rtl9603d_parse_mac_str(buf, mac);
+	if (err)
+		return err;
+
+	mutex_lock(&p->lock);
+	if (p->removing)
+		err = -ENODEV;
+	else
 		err = rtl9603d_epon_llid_mac_set(p, 0, mac, &changed);
-		mutex_unlock(&p->lock);
-		if (!err && changed)
-			dev_info(p->dev, "EPON LLID0 MAC set to %pM (no MAC_KEY lock)\n", mac);
-	}
+	mutex_unlock(&p->lock);
+	if (!err && changed)
+		dev_info(p->dev, "EPON LLID0 MAC set to %pM (no MAC_KEY lock)\n", mac);
+	return err;
+}
+
+static ssize_t rtl9603d_epon_mac_read(struct file *file, char __user *ubuf,
+				      size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	u8 mac[ETH_ALEN];
+	char buf[24];
+	int err, len;
+
+	err = rtl9603d_epon_mac_get(p, mac);
+	if (err)
+		return err;
+	len = scnprintf(buf, sizeof(buf), "%pM\n", mac);
+	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
+}
+
+static ssize_t rtl9603d_epon_mac_write(struct file *file,
+				       const char __user *ubuf,
+				       size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = file->private_data;
+	char buf[32];
+	int err;
+
+	(void)ppos;
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	err = rtl9603d_epon_mac_set(p, buf);
 	return err ?: (ssize_t)count;
 }
 
@@ -2632,6 +2790,97 @@ static int rtl9603d_pon_status_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pon_status);
 
+/* ---- Sysfs (available even when CONFIG_DEBUG_FS=n) ---- */
+
+static ssize_t epon_status_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct rtl9603d_pon *p = dev_get_drvdata(dev);
+	int len;
+
+	(void)attr;
+	if (!p)
+		return -ENODEV;
+	len = rtl9603d_epon_status_fmt(p, buf, PAGE_SIZE);
+	return len < 0 ? len : (ssize_t)len;
+}
+static DEVICE_ATTR_RO(epon_status);
+
+static ssize_t mode_show(struct device *dev, struct device_attribute *attr,
+			 char *buf)
+{
+	struct rtl9603d_pon *p = dev_get_drvdata(dev);
+	bool epon;
+	int err;
+
+	(void)attr;
+	if (!p)
+		return -ENODEV;
+	err = rtl9603d_mode_get(p, &epon);
+	if (err)
+		return err;
+	return sysfs_emit(buf, "%s\n", epon ? "epon" : "gpon");
+}
+
+static ssize_t mode_store(struct device *dev, struct device_attribute *attr,
+			  const char *buf, size_t count)
+{
+	struct rtl9603d_pon *p = dev_get_drvdata(dev);
+	int err;
+
+	(void)attr;
+	if (!p)
+		return -ENODEV;
+	if (count >= 16)
+		return -EINVAL;
+	err = rtl9603d_mode_set(p, buf);
+	return err ?: (ssize_t)count;
+}
+static DEVICE_ATTR(mode, 0600, mode_show, mode_store);
+
+static ssize_t epon_mac_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct rtl9603d_pon *p = dev_get_drvdata(dev);
+	u8 mac[ETH_ALEN];
+	int err;
+
+	(void)attr;
+	if (!p)
+		return -ENODEV;
+	err = rtl9603d_epon_mac_get(p, mac);
+	if (err)
+		return err;
+	return sysfs_emit(buf, "%pM\n", mac);
+}
+
+static ssize_t epon_mac_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct rtl9603d_pon *p = dev_get_drvdata(dev);
+	int err;
+
+	(void)attr;
+	if (!p)
+		return -ENODEV;
+	if (count >= 32)
+		return -EINVAL;
+	err = rtl9603d_epon_mac_set(p, buf);
+	return err ?: (ssize_t)count;
+}
+static DEVICE_ATTR(epon_mac, 0600, epon_mac_show, epon_mac_store);
+
+static struct attribute *rtl9603d_pon_attrs[] = {
+	&dev_attr_epon_status.attr,
+	&dev_attr_mode.attr,
+	&dev_attr_epon_mac.attr,
+	NULL,
+};
+
+static const struct attribute_group rtl9603d_pon_attr_group = {
+	.attrs = rtl9603d_pon_attrs,
+};
+
 static int rtl9603d_pon_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -2784,6 +3033,13 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	rtl9603d_pon_led_update(p);
 
 	platform_set_drvdata(pdev, p);
+
+	err = sysfs_create_group(&dev->kobj, &rtl9603d_pon_attr_group);
+	if (err)
+		dev_warn(dev, "sysfs_create_group failed: %d\n", err);
+	else
+		p->sysfs_created = true;
+
 	return 0;
 }
 
@@ -2801,6 +3057,8 @@ static void rtl9603d_pon_remove(struct platform_device *pdev)
 
 	if (p->misc_registered)
 		misc_deregister(&p->miscdev);
+	if (p->sysfs_created)
+		sysfs_remove_group(&pdev->dev.kobj, &rtl9603d_pon_attr_group);
 	debugfs_remove_recursive(p->dbg_dir);
 	if (p->pondev)
 		pon_device_unregister(p->pondev);
