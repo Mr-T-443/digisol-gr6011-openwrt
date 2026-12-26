@@ -948,7 +948,7 @@ static void rtl9603d_pon_led_apply(struct led_trigger *trig, int *cur, int next)
 	if (next == PON_LED_ON)
 		led_trigger_event(trig, LED_FULL);
 	else if (next == PON_LED_BLINK)
-		led_trigger_blink(trig, &on, &off);
+		led_trigger_blink(trig, on, off);
 	else
 		led_trigger_event(trig, LED_OFF);
 }
