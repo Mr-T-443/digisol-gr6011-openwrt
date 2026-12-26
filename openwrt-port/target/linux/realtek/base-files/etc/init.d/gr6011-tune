@@ -1,91 +1,250 @@
 #!/bin/sh /etc/rc.common
 # Persistent DG-GR6011 tuning: pin eth0 IRQ to CPU1, apply PON mode/MAC,
-# and ensure standalone pon0 is UP with a non-colliding MAC (isolated from br-lan).
+# ensure pon0 is UP with a non-colliding MAC, and on hl-mc enforce ASIC L2
+# bypass sysctl hardening, MTU fan-out (lan1/pon0/br-lan), and optional ISP VLANs.
 
+# shellcheck disable=SC2034
 START=99
 
 _valid_unicast_mac() {
-	local mac="$1" first
-	case "$mac" in
+	_gt_mac="$1"
+	case "$_gt_mac" in
 	[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
-		[ "$mac" = "00:00:00:00:00:00" ] && return 1
-		first="0x${mac%%:*}"
-		[ $((first & 1)) -eq 0 ] && return 0
+		[ "$_gt_mac" = "00:00:00:00:00:00" ] && return 1
+		_gt_first="0x${_gt_mac%%:*}"
+		[ $((_gt_first & 1)) -eq 0 ] && return 0
 		;;
 	esac
 	return 1
 }
 
-_setup_pon0() {
-	local epon_mac="$1" wan_mac="$2" pon_mtu="$3"
-	local lan_mac cur_mac target_mac=""
-
-	[ -d /sys/class/net/pon0 ] || return 0
-	lan_mac=$(cat /sys/class/net/lan1/address /sys/class/net/br-lan/address 2>/dev/null | head -n1 | tr 'A-F' 'a-f')
-	cur_mac=$(cat /sys/class/net/pon0/address 2>/dev/null | tr 'A-F' 'a-f')
-
-	if _valid_unicast_mac "$wan_mac" && [ "$wan_mac" != "$lan_mac" ]; then
-		target_mac="$wan_mac"
-	elif _valid_unicast_mac "$epon_mac" && [ "$epon_mac" != "$lan_mac" ]; then
-		target_mac="$epon_mac"
-	elif _valid_unicast_mac "$lan_mac" && [ -r /lib/functions/system.sh ]; then
-		. /lib/functions/system.sh
-		target_mac=$(macaddr_setbit_la "$(macaddr_add "$lan_mac" 1)" 2>/dev/null | tr 'A-F' 'a-f')
-	fi
-
-	if _valid_unicast_mac "$target_mac" && [ "$target_mac" != "$lan_mac" ] && [ "$target_mac" != "$cur_mac" ]; then
-		ip link set dev pon0 down 2>/dev/null
-		ip link set dev pon0 address "$target_mac" 2>/dev/null && \
-			logger -t gr6011-tune "pon0 MAC set to ${target_mac} (lan1=${lan_mac})"
-	fi
-
-	case "$pon_mtu" in
-	''|*[!0-9]*) ;;
-	*)
-		if [ "$pon_mtu" -ge 1500 ] && [ "$pon_mtu" -le 1572 ]; then
-			ip link set dev pon0 mtu "$pon_mtu" 2>/dev/null && \
-				logger -t gr6011-tune "pon0 MTU set to ${pon_mtu}"
-		fi
-		;;
+_valid_pon_mtu() {
+	case "$1" in
+	''|0*|*[!0-9]*) return 1 ;;
 	esac
+	[ "${#1}" -le 4 ] && [ "$1" -ge 1500 ] && [ "$1" -le 1572 ]
+}
+
+_valid_mc_vid() {
+	case "$1" in
+	''|0*|*[!0-9]*) return 1 ;;
+	esac
+	[ "${#1}" -le 4 ] && [ "$1" -ge 2 ] && [ "$1" -le 4094 ]
+}
+
+_apply_mtu() {
+	_gt_dev="$1"
+	_gt_mtu="$2"
+	_gt_sys_net="$3"
+	[ -d "${_gt_sys_net}/${_gt_dev}" ] || return 0
+	ip link set dev "$_gt_dev" mtu "$_gt_mtu" 2>/dev/null && \
+		logger -t gr6011-tune "${_gt_dev} MTU set to ${_gt_mtu}"
+}
+
+_find_mc_vlan_sections() {
+	uci -q show network 2>/dev/null | awk -v dev="br-lan" -v vid="$1" '
+		/^network\.[^.=]+=bridge-vlan$/ {
+			sec = $0
+			sub(/^network\./, "", sec)
+			sub(/=bridge-vlan$/, "", sec)
+			if (!(sec in seen)) {
+				seen[sec] = 1
+				order[++n] = sec
+			}
+			is_vlan[sec] = 1
+			next
+		}
+		/^network\.[^.=]+\.device=/ {
+			line = $0
+			sub(/^network\./, "", line)
+			sec = line
+			sub(/\.device=.*/, "", sec)
+			val = line
+			sub(/^[^=]*=/, "", val)
+			gsub(/^'\''|'\''$/, "", val)
+			dev_of[sec] = val
+			next
+		}
+		/^network\.[^.=]+\.vlan=/ {
+			line = $0
+			sub(/^network\./, "", line)
+			sec = line
+			sub(/\.vlan=.*/, "", sec)
+			val = line
+			sub(/^[^=]*=/, "", val)
+			gsub(/^'\''|'\''$/, "", val)
+			vid_of[sec] = val
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				s = order[i]
+				if (is_vlan[s] && dev_of[s] == dev && vid_of[s] == vid) print s
+			}
+		}
+	'
+}
+
+# Optional ISP VLAN helper for hl-mc (disabled by default until gr6011.mc.vlan_list is set).
+# Example:
+#   uci set gr6011.mc=mc
+#   uci set gr6011.mc.vlan_list='202 1831'
+#   uci commit gr6011
+_setup_mc_vlans() {
+	_gt_raw_list="$1"
+	[ -n "$_gt_raw_list" ] || return 0
+	_gt_changed=0
+	_gt_norm_list=$(printf '%s' "$_gt_raw_list" | tr ',' ' ')
+	for _gt_vid in $_gt_norm_list; do
+		if ! _valid_mc_vid "$_gt_vid"; then
+			logger -t gr6011-tune "ignoring invalid mc VLAN ID: ${_gt_vid} (expected 2..4094)"
+			continue
+		fi
+		_gt_sec=""
+		for _gt_existing in $(_find_mc_vlan_sections "$_gt_vid"); do
+			if [ -z "$_gt_sec" ]; then
+				_gt_sec="$_gt_existing"
+			else
+				uci -q delete "network.${_gt_existing}"
+				_gt_changed=1
+			fi
+		done
+		if [ -z "$_gt_sec" ]; then
+			_gt_sec="vlan_mc_${_gt_vid}"
+			uci -q set "network.${_gt_sec}=bridge-vlan"
+			_gt_changed=1
+		fi
+		_gt_cur_dev=$(uci -q get "network.${_gt_sec}.device")
+		_gt_cur_vid=$(uci -q get "network.${_gt_sec}.vlan")
+		_gt_cur_loc=$(uci -q get "network.${_gt_sec}.local")
+		_gt_cur_ports=$(uci -q get "network.${_gt_sec}.ports")
+		if [ "$_gt_cur_dev" != "br-lan" ] || [ "$_gt_cur_vid" != "$_gt_vid" ] || \
+		   [ "$_gt_cur_loc" != "0" ] || [ "$_gt_cur_ports" != "lan1:t pon0:t" ]; then
+			uci -q set "network.${_gt_sec}.device=br-lan"
+			uci -q set "network.${_gt_sec}.vlan=${_gt_vid}"
+			uci -q set "network.${_gt_sec}.local=0"
+			uci -q delete "network.${_gt_sec}.ports"
+			uci -q add_list "network.${_gt_sec}.ports=lan1:t"
+			uci -q add_list "network.${_gt_sec}.ports=pon0:t"
+			_gt_changed=1
+			logger -t gr6011-tune "configured mc bridge-vlan ${_gt_sec} (VID ${_gt_vid}: lan1:t pon0:t, local=0)"
+		fi
+	done
+	if [ "$_gt_changed" -eq 1 ]; then
+		uci -q commit network
+	fi
+}
+
+_setup_mc_sysctl() {
+	if command -v sysctl >/dev/null 2>&1; then
+		sysctl -w net.ipv4.ip_forward=0 >/dev/null 2>&1 || true
+		sysctl -w net.ipv6.conf.all.forwarding=0 >/dev/null 2>&1 || true
+		sysctl -w net.ipv6.conf.default.forwarding=0 >/dev/null 2>&1 || true
+		sysctl -w net.ipv6.conf.pon0.disable_ipv6=1 >/dev/null 2>&1 || true
+	fi
+}
+
+_setup_pon0() {
+	_gt_epon_mac="$1"
+	_gt_wan_mac="$2"
+	_gt_pon_mtu="$3"
+	_gt_is_mc="$4"
+	_gt_root="$5"
+	_gt_sys_net="${_gt_root}/sys/class/net"
+	_gt_target_mac=""
+
+	[ -d "${_gt_sys_net}/pon0" ] || return 0
+	_gt_lan_mac=$(cat "${_gt_sys_net}/lan1/address" "${_gt_sys_net}/br-lan/address" 2>/dev/null | head -n1 | tr 'A-F' 'a-f')
+	_gt_cur_mac=$(cat "${_gt_sys_net}/pon0/address" 2>/dev/null | tr 'A-F' 'a-f')
+
+	if _valid_unicast_mac "$_gt_wan_mac" && [ "$_gt_wan_mac" != "$_gt_lan_mac" ]; then
+		_gt_target_mac="$_gt_wan_mac"
+	elif _valid_unicast_mac "$_gt_epon_mac" && [ "$_gt_epon_mac" != "$_gt_lan_mac" ]; then
+		_gt_target_mac="$_gt_epon_mac"
+	elif _valid_unicast_mac "$_gt_lan_mac" && [ -r "${_gt_root}/lib/functions/system.sh" ]; then
+		# shellcheck disable=SC1091
+		. "${_gt_root}/lib/functions/system.sh"
+		_gt_target_mac=$(macaddr_setbit_la "$(macaddr_add "$_gt_lan_mac" 1)" 2>/dev/null | tr 'A-F' 'a-f')
+	fi
+
+	if _valid_unicast_mac "$_gt_target_mac" && [ "$_gt_target_mac" != "$_gt_lan_mac" ] && [ "$_gt_target_mac" != "$_gt_cur_mac" ]; then
+		ip link set dev pon0 down 2>/dev/null
+		ip link set dev pon0 address "$_gt_target_mac" 2>/dev/null && \
+			logger -t gr6011-tune "pon0 MAC set to ${_gt_target_mac} (lan1=${_gt_lan_mac})"
+	fi
+
+	if [ -n "$_gt_pon_mtu" ]; then
+		if _valid_pon_mtu "$_gt_pon_mtu"; then
+			_apply_mtu pon0 "$_gt_pon_mtu" "$_gt_sys_net"
+			if [ "$_gt_is_mc" -eq 1 ]; then
+				_apply_mtu lan1 "$_gt_pon_mtu" "$_gt_sys_net"
+				_apply_mtu br-lan "$_gt_pon_mtu" "$_gt_sys_net"
+			fi
+		else
+			logger -t gr6011-tune "ignoring invalid pon_mtu: ${_gt_pon_mtu} (expected 1500..1572)"
+		fi
+	fi
 
 	ip link set dev pon0 up 2>/dev/null
 }
 
 start() {
-	local irq pon_mode epon_mac wan_mac pon_mtu cur_mac want_mac dbg="/sys/kernel/debug/rtl9603d-pon"
+	_gt_root="${GR6011_ROOT:-}"
+	_gt_edition_file="${GR6011_EDITION_FILE:-${_gt_root}/etc/gr6011-edition}"
+	_gt_dbg="${_gt_root}/sys/kernel/debug/rtl9603d-pon"
+	_gt_proc="${_gt_root}/proc"
+	_gt_pon_mode=""
+	_gt_epon_mac=""
+	_gt_wan_mac=""
+	_gt_pon_mtu=""
+	_gt_mc_vlans=""
+	_gt_edition="unknown"
+	_gt_is_mc=0
+
+	[ -r "$_gt_edition_file" ] && IFS= read -r _gt_edition < "$_gt_edition_file"
+	case "$_gt_edition" in
+		*media-converter*) _gt_is_mc=1 ;;
+	esac
 
 	# Pin eth0 GMAC IRQ to CPU1 (matches stock Linux 4.4 affinity, ~645 Mbps RX).
-	irq=$(awk -F: '/eth0$/ {gsub(/ /,"",$1); print $1; exit}' /proc/interrupts)
-	if [ -n "$irq" ] && [ -w "/proc/irq/${irq}/smp_affinity" ]; then
-		echo 2 > "/proc/irq/${irq}/smp_affinity" 2>/dev/null && \
-			logger -t gr6011-tune "pinned eth0 IRQ ${irq} to CPU1"
+	if [ -r "${_gt_proc}/interrupts" ]; then
+		_gt_irq=$(awk -F: '/eth0$/ {gsub(/ /,"",$1); print $1; exit}' "${_gt_proc}/interrupts")
+		if [ -n "$_gt_irq" ] && [ -w "${_gt_proc}/irq/${_gt_irq}/smp_affinity" ]; then
+			echo 2 > "${_gt_proc}/irq/${_gt_irq}/smp_affinity" 2>/dev/null && \
+				logger -t gr6011-tune "pinned eth0 IRQ ${_gt_irq} to CPU1"
+		fi
 	fi
-	if [ -w /sys/class/net/eth0/queues/rx-0/rps_cpus ]; then
-		echo 0 > /sys/class/net/eth0/queues/rx-0/rps_cpus 2>/dev/null || true
+	if [ -w "${_gt_root}/sys/class/net/eth0/queues/rx-0/rps_cpus" ]; then
+		echo 0 > "${_gt_root}/sys/class/net/eth0/queues/rx-0/rps_cpus" 2>/dev/null || true
 	fi
 
 	# Read UCI settings if present.
-	if [ -f /etc/config/gr6011 ]; then
-		pon_mode=$(uci -q get gr6011.pon.mode || echo epon)
-		epon_mac=$(uci -q get gr6011.pon.epon_mac | tr 'A-F' 'a-f')
-		wan_mac=$(uci -q get gr6011.pon.wan_mac | tr 'A-F' 'a-f')
-		pon_mtu=$(uci -q get gr6011.pon.pon_mtu)
+	if [ -f "${_gt_root}/etc/config/gr6011" ]; then
+		_gt_pon_mode=$(uci -q get gr6011.pon.mode || echo epon)
+		_gt_epon_mac=$(uci -q get gr6011.pon.epon_mac | tr 'A-F' 'a-f')
+		_gt_wan_mac=$(uci -q get gr6011.pon.wan_mac | tr 'A-F' 'a-f')
+		_gt_pon_mtu=$(uci -q get gr6011.pon.pon_mtu)
+		if [ "$_gt_is_mc" -eq 1 ]; then
+			_gt_mc_vlans=$(uci -q get gr6011.mc.vlan_list)
+		fi
 	fi
 
 	# Apply saved PON mode and EPON LLID0 MAC (no MAC_KEY lock).
-	if [ -d "$dbg" ] && [ -f /etc/config/gr6011 ]; then
-		[ -w "$dbg/mode" ] && [ "$(cat "$dbg/mode" 2>/dev/null)" != "$pon_mode" ] && \
-			echo "$pon_mode" > "$dbg/mode" 2>/dev/null
-		if [ -n "$epon_mac" ] && [ -w "$dbg/epon_mac" ]; then
-			cur_mac=$(cat "$dbg/epon_mac" 2>/dev/null | tr 'A-F' 'a-f')
-			want_mac=$(echo "$epon_mac" | tr 'A-F' 'a-f')
-			if [ "$cur_mac" != "$want_mac" ]; then
-				echo "$epon_mac" > "$dbg/epon_mac" 2>/dev/null && \
-					logger -t gr6011-tune "EPON LLID0 MAC set to ${epon_mac}"
+	if [ -d "$_gt_dbg" ] && [ -f "${_gt_root}/etc/config/gr6011" ]; then
+		[ -w "$_gt_dbg/mode" ] && [ "$(cat "$_gt_dbg/mode" 2>/dev/null)" != "$_gt_pon_mode" ] && \
+			echo "$_gt_pon_mode" > "$_gt_dbg/mode" 2>/dev/null
+		if [ -n "$_gt_epon_mac" ] && [ -w "$_gt_dbg/epon_mac" ]; then
+			_gt_cur_mac=$(cat "$_gt_dbg/epon_mac" 2>/dev/null | tr 'A-F' 'a-f')
+			_gt_want_mac=$(echo "$_gt_epon_mac" | tr 'A-F' 'a-f')
+			if [ "$_gt_cur_mac" != "$_gt_want_mac" ]; then
+				echo "$_gt_epon_mac" > "$_gt_dbg/epon_mac" 2>/dev/null && \
+					logger -t gr6011-tune "EPON LLID0 MAC set to ${_gt_epon_mac}"
 			fi
 		fi
 	fi
 
-	_setup_pon0 "$epon_mac" "$wan_mac" "$pon_mtu"
+	_setup_pon0 "$_gt_epon_mac" "$_gt_wan_mac" "$_gt_pon_mtu" "$_gt_is_mc" "$_gt_root"
+	if [ "$_gt_is_mc" -eq 1 ]; then
+		_setup_mc_sysctl
+		_setup_mc_vlans "$_gt_mc_vlans"
+	fi
 }
