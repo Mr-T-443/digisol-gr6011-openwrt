@@ -1,0 +1,87 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+
+headers() {
+    printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-store' 'X-Content-Type-Options: nosniff' ''
+}
+fail() {
+    printf 'Status: %s\r\n' "$1"
+    headers
+    printf '{"ok":false,"error":"%s"}\n' "$2"
+    exit 0
+}
+invalid() { fail '503 Service Unavailable' 'Invalid ONU configuration'; }
+
+host=192.168.3.1
+user=root
+key=/etc/dropbear/onu_mon_ed25519
+limit=3
+config=/etc/onu-mon.conf
+if [ -f "$config" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            ''|'#'*) ;;
+            ONU_HOST=*) host=${line#*=} ;;
+            ONU_USER=*) user=${line#*=} ;;
+            ONU_KEY=*) key=${line#*=} ;;
+            ONU_TIMEOUT=*) limit=${line#*=} ;;
+            *) invalid ;;
+        esac
+    done < "$config"
+fi
+case $host in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9.-]*|*..*|*.-*|*-.*|*[-.]) invalid ;; esac
+case $user in ''|[!a-zA-Z_]*|*[!a-zA-Z0-9_-]*) invalid ;; esac
+case $key in *[!a-zA-Z0-9_./-]*) invalid ;; /*) ;; *) invalid ;; esac
+case $limit in [1-9]|1[0-9]|20) ;; *) invalid ;; esac
+
+if command -v dbclient >/dev/null; then
+    set -- dbclient -T
+elif command -v ssh >/dev/null; then
+    set -- ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes
+else
+    fail '503 Service Unavailable' 'No SSH client'
+fi
+command -v timeout >/dev/null || fail '503 Service Unavailable' 'Missing timeout'
+# Preserve even trailing blank lines across command substitution.
+raw=$(timeout -s KILL "$limit" "$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
+    fail '502 Bad Gateway' 'ONU command failed or timed out'
+data=${raw%.}
+data=${data%'
+'}
+# Schema 1 contains only objects and scalar values. Check framing and types
+# with BusyBox awk, including on images without jsonfilter.
+if ! printf '%s\n' "$data" | awk '
+function take(re) {
+    sub(/^[ \t]+/, "", s)
+    if (!match(s,re)) return 0
+    token=substr(s,1,RLENGTH)
+    s=substr(s,RLENGTH+1)
+    return 1
+}
+function str() {
+    sub(/^[ \t]+/, "", s)
+    if (!match(s,/^"([^"\\\001-\037]|\\(["\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*"/)) return 0
+    token=substr(s,1,RLENGTH)
+    s=substr(s,RLENGTH+1)
+    return 1
+}
+function obj(depth, name) {
+    if (depth>3 || !take("^[{]")) return 0
+    if (take("^[}]")) return 1
+    do {
+        if (!str()) return 0
+        name=token
+        if (!take("^:")) return 0
+        if (depth==1 && name=="\"schema\"") {
+            if (++seen>1 || !take("^1")) return 0
+        } else if (!str() && !take("^(null|true|false|-?(0|[1-9][0-9]*)([.][0-9]+)?([Ee][+-]?[0-9]+)?)") && !obj(depth+1)) return 0
+    } while (take("^,"))
+    return take("^[}]")
+}
+{ s=$0; if (NR!=1 || !obj(1) || !seen || s !~ /^[ \t]*$/) exit 1 }
+'; then
+    fail '502 Bad Gateway' 'Invalid schema 1 response'
+fi
+headers
+printf '%s\n' "$data"
