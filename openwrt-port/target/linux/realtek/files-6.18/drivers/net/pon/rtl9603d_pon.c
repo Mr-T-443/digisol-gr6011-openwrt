@@ -131,10 +131,12 @@ struct rtl9603d_pon {
 	struct delayed_work tx_power_work;
 
 	/* Native kernel LED triggers (zero hardcoded GPIOs; bound in DTS) */
-	struct led_trigger *led_pon_trig;
-	struct led_trigger *led_los_trig;
-	int led_pon_state;
-	int led_los_state;
+	struct rtl9603d_pon_led {
+		struct led_trigger trig;
+		atomic_t state;
+		unsigned long blink_ms;
+		bool registered;
+	} led_pon, led_los;
 
 	/* Diagnostics counters */
 	atomic_t cnt_oam_rx;
@@ -932,7 +934,8 @@ static void rtl9603d_epon_fec_set(struct rtl9603d_pon *p, u32 us, u32 ds)
 	}
 }
 
-#define EPON_LED_BLINK_MS		250UL
+#define EPON_PON_BLINK_MS		250UL
+#define EPON_LOS_BLINK_MS		100UL
 
 enum rtl9603d_pon_led_state {
 	PON_LED_OFF = 0,
@@ -940,20 +943,71 @@ enum rtl9603d_pon_led_state {
 	PON_LED_ON = 2,
 };
 
-static void rtl9603d_pon_led_apply(struct led_trigger *trig, int *cur, int next)
+static int rtl9603d_pon_led_activate(struct led_classdev *cdev)
 {
-	unsigned long on = EPON_LED_BLINK_MS;
-	unsigned long off = EPON_LED_BLINK_MS;
+	struct rtl9603d_pon_led *pl =
+		container_of(cdev->trigger, struct rtl9603d_pon_led, trig);
+	int state = atomic_read(&pl->state);
+	unsigned long on = pl->blink_ms;
+	unsigned long off = pl->blink_ms;
 
-	if (!trig || *cur == next)
-		return;
-	*cur = next;
-	if (next == PON_LED_ON)
-		led_trigger_event(trig, LED_FULL);
-	else if (next == PON_LED_BLINK)
-		led_trigger_blink(trig, on, off);
+	if (state == PON_LED_ON) {
+		led_set_brightness(cdev, LED_OFF);
+		led_set_brightness(cdev, LED_FULL);
+	} else if (state == PON_LED_BLINK) {
+		led_blink_set(cdev, &on, &off);
+	} else {
+		led_set_brightness(cdev, LED_OFF);
+	}
+	return 0;
+}
+
+static void rtl9603d_pon_led_register(struct device *dev,
+				      struct rtl9603d_pon_led *pl,
+				      const char *name,
+				      unsigned long blink_ms)
+{
+	int err;
+
+	pl->trig.name = name;
+	pl->trig.activate = rtl9603d_pon_led_activate;
+	pl->blink_ms = blink_ms;
+	atomic_set(&pl->state, -1);
+
+	err = led_trigger_register(&pl->trig);
+	if (err)
+		dev_warn(dev, "led trigger %s register failed: %d\n", name, err);
 	else
-		led_trigger_event(trig, LED_OFF);
+		pl->registered = true;
+}
+
+static void rtl9603d_pon_led_unregister(struct rtl9603d_pon_led *pl)
+{
+	if (pl->registered) {
+		led_trigger_unregister(&pl->trig);
+		pl->registered = false;
+	}
+}
+
+static void rtl9603d_pon_led_apply(struct rtl9603d_pon_led *pl, int next)
+{
+	int prev;
+
+	if (!pl->registered)
+		return;
+	prev = atomic_xchg(&pl->state, next);
+	if (prev == next)
+		return;
+	if (next == PON_LED_ON) {
+		/* Stop any active SW blink timer before latching LED_FULL. */
+		if (prev == PON_LED_BLINK)
+			led_trigger_event(&pl->trig, LED_OFF);
+		led_trigger_event(&pl->trig, LED_FULL);
+	} else if (next == PON_LED_BLINK) {
+		led_trigger_blink(&pl->trig, pl->blink_ms, pl->blink_ms);
+	} else {
+		led_trigger_event(&pl->trig, LED_OFF);
+	}
 }
 
 static void rtl9603d_pon_led_update(struct rtl9603d_pon *p)
@@ -970,8 +1024,8 @@ static void rtl9603d_pon_led_update(struct rtl9603d_pon *p)
 			pon_state = p->oam_up ? PON_LED_ON : PON_LED_BLINK;
 		}
 	}
-	rtl9603d_pon_led_apply(p->led_los_trig, &p->led_los_state, los_state);
-	rtl9603d_pon_led_apply(p->led_pon_trig, &p->led_pon_state, pon_state);
+	rtl9603d_pon_led_apply(&p->led_los, los_state);
+	rtl9603d_pon_led_apply(&p->led_pon, pon_state);
 }
 
 static void rtl9603d_epon_oam_hw_up(struct rtl9603d_pon *p)
@@ -3026,10 +3080,10 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 		}
 	}
 
-	p->led_pon_state = -1;
-	p->led_los_state = -1;
-	led_trigger_register_simple("pon-link", &p->led_pon_trig);
-	led_trigger_register_simple("pon-los", &p->led_los_trig);
+	rtl9603d_pon_led_register(dev, &p->led_pon, "pon-link",
+				  EPON_PON_BLINK_MS);
+	rtl9603d_pon_led_register(dev, &p->led_los, "pon-los",
+				  EPON_LOS_BLINK_MS);
 	rtl9603d_pon_led_update(p);
 
 	platform_set_drvdata(pdev, p);
@@ -3071,8 +3125,8 @@ static void rtl9603d_pon_remove(struct platform_device *pdev)
 	rtl9603d_pon_led_update(p);
 	mutex_unlock(&p->lock);
 
-	led_trigger_unregister_simple(p->led_pon_trig);
-	led_trigger_unregister_simple(p->led_los_trig);
+	rtl9603d_pon_led_unregister(&p->led_pon);
+	rtl9603d_pon_led_unregister(&p->led_los);
 }
 
 static const struct of_device_id rtl9603d_pon_of_match[] = {

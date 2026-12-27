@@ -1,0 +1,132 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Push upstream WAN LED state and valid UTC wall-clock time to DG-GR6011 hl-mc.
+# Reuses /etc/onu-mon.conf (read-only, exact 4 keys) with optional /etc/onu-sync.conf.
+set -eu
+export LC_ALL=C
+
+host=192.168.3.1
+user=root
+key=/root/.ssh/onu_mon_ed25519
+limit=3
+wan_iface=wan
+wan_interval=150
+sync_time=1
+min_epoch=1700000000
+mon_conf=${ONU_MON_CONF:-/etc/onu-mon.conf}
+sync_conf=${ONU_SYNC_CONF:-/etc/onu-sync.conf}
+
+log_msg() {
+	if command -v logger >/dev/null 2>&1; then
+		logger -t onu-sync "$1"
+	else
+		printf 'onu-sync: %s\n' "$1" >&2
+	fi
+}
+
+fail() {
+	log_msg "$1"
+	exit 1
+}
+
+read_kv() {
+	file=$1
+	[ -f "$file" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case $line in
+			''|'#'*) ;;
+			ONU_HOST=*) host=${line#*=} ;;
+			ONU_USER=*) user=${line#*=} ;;
+			ONU_KEY=*) key=${line#*=} ;;
+			ONU_TIMEOUT=*) limit=${line#*=} ;;
+			ONU_WAN_IFACE=*) wan_iface=${line#*=} ;;
+			ONU_WAN_INTERVAL=*) wan_interval=${line#*=} ;;
+			ONU_SYNC_TIME=*) sync_time=${line#*=} ;;
+			ONU_MIN_EPOCH=*) min_epoch=${line#*=} ;;
+			*) fail "invalid config key in $file" ;;
+		esac
+	done < "$file"
+}
+
+read_kv "$mon_conf"
+read_kv "$sync_conf"
+
+case $host in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9.-]*|*..*|*.-*|*-.*|*[-.]) fail 'invalid ONU_HOST' ;; esac
+case $user in ''|[!a-zA-Z_]*|*[!a-zA-Z0-9_-]*) fail 'invalid ONU_USER' ;; esac
+case $key in *[!a-zA-Z0-9_./-]*) fail 'invalid ONU_KEY' ;; /*) ;; *) fail 'ONU_KEY must be absolute' ;; esac
+case $limit in [1-9]|1[0-9]|20) ;; *) fail 'invalid ONU_TIMEOUT' ;; esac
+case $wan_iface in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_-]*) fail 'invalid ONU_WAN_IFACE' ;; esac
+case $wan_interval in ''|*[!0-9]*) fail 'invalid ONU_WAN_INTERVAL' ;; esac
+[ "$wan_interval" -ge 50 ] && [ "$wan_interval" -le 1000 ] || fail 'ONU_WAN_INTERVAL out of range'
+case $sync_time in 0|1) ;; *) fail 'invalid ONU_SYNC_TIME' ;; esac
+case $min_epoch in ''|*[!0-9]*) fail 'invalid ONU_MIN_EPOCH' ;; esac
+
+mode=${1:-auto}
+case $mode in
+	up|down|auto|time) ;;
+	*) fail "usage: $0 [auto|up|down|time]" ;;
+esac
+
+wan_state=skip
+if [ "$mode" = "up" ]; then
+	wan_state=up
+elif [ "$mode" = "down" ]; then
+	wan_state=down
+elif [ "$mode" = "auto" ]; then
+	up_val=''
+	if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+		up_val=$(ubus call "network.interface.${wan_iface}" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null || true)
+	fi
+	if [ "$up_val" = "true" ]; then
+		wan_state=up
+	else
+		wan_state=down
+	fi
+fi
+
+remote_cmd=''
+if [ "$wan_state" = "up" ]; then
+	remote_cmd="if [ -d /sys/class/leds/green:wan ]; then echo netdev > /sys/class/leds/green:wan/trigger; echo pon0 > /sys/class/leds/green:wan/device_name; echo 0 > /sys/class/leds/green:wan/link; echo 1 > /sys/class/leds/green:wan/rx; echo 1 > /sys/class/leds/green:wan/tx; echo ${wan_interval} > /sys/class/leds/green:wan/interval; fi"
+elif [ "$wan_state" = "down" ]; then
+	remote_cmd='if [ -d /sys/class/leds/green:wan ]; then echo none > /sys/class/leds/green:wan/trigger; echo 0 > /sys/class/leds/green:wan/brightness; fi'
+fi
+
+time_note='skipped'
+if [ "$sync_time" = "1" ] && [ "$mode" != "down" ]; then
+	epoch=$(date -u +%s)
+	case $epoch in
+		''|*[!0-9]*) time_note='invalid_local_epoch' ;;
+		*)
+			if [ "$epoch" -ge "$min_epoch" ]; then
+				time_cmd="date -u -s @${epoch} >/dev/null"
+				if [ -n "$remote_cmd" ]; then
+					remote_cmd="${remote_cmd}; ${time_cmd}"
+				else
+					remote_cmd="$time_cmd"
+				fi
+				time_note="epoch=${epoch}"
+			else
+				time_note='local_clock_unsynced'
+			fi
+			;;
+	esac
+fi
+
+[ -n "$remote_cmd" ] || exit 0
+[ -f "$key" ] || fail "SSH key missing: $key"
+
+if command -v dbclient >/dev/null 2>&1; then
+	set -- dbclient -T -y -i "$key" "${user}@${host}" "$remote_cmd"
+elif command -v ssh >/dev/null 2>&1; then
+	set -- ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "ConnectTimeout=${limit}" -i "$key" "${user}@${host}" "$remote_cmd"
+else
+	fail 'no SSH client available'
+fi
+
+if command -v timeout >/dev/null 2>&1; then
+	timeout "$limit" "$@" </dev/null >/dev/null 2>&1 || fail "sync failed (wan=${wan_state} time=${time_note})"
+else
+	"$@" </dev/null >/dev/null 2>&1 || fail "sync failed (wan=${wan_state} time=${time_note})"
+fi
+
+log_msg "ok (wan=${wan_state} interval=${wan_interval} time=${time_note})"

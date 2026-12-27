@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Non-blocking OpenWrt iface hotplug hook: mirrors WAN state & UTC time to hl-mc.
+
+ONU_SYNC_BIN=${ONU_SYNC_BIN:-/usr/sbin/onu-sync}
+ONU_WAN_IFACE=${ONU_WAN_IFACE:-wan}
+
+[ -x "$ONU_SYNC_BIN" ] || exit 0
+[ "${INTERFACE:-}" = "$ONU_WAN_IFACE" ] || exit 0
+
+case "${ACTION:-}" in
+	ifup)
+		"$ONU_SYNC_BIN" up </dev/null >/dev/null 2>&1 &
+		;;
+	ifdown)
+		"$ONU_SYNC_BIN" down </dev/null >/dev/null 2>&1 &
+		;;
+esac
+
+exit 0

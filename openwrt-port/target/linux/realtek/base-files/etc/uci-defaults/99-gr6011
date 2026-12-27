@@ -518,6 +518,16 @@ done
 
 # Front-panel LEDs (POWER, LAN, WAN, PON, LOS, PHONE) are configured declaratively
 # in DTS (pon-link/pon-los kernel triggers) and /etc/board.d/01_leds (netdev).
+# Calm netdev blink interval (default 50 ms is frantic under steady traffic).
+led_dirty=0
+for led_sec in led_lan led_fxs; do
+	if [ "$(uci -q get system.${led_sec})" = "led" ]; then
+		uci -q set "system.${led_sec}.interval=150"
+		led_dirty=1
+	fi
+done
+[ "$led_dirty" -eq 1 ] && uci -q commit system
+unset led_dirty led_sec
 
 # Schedule threshold-gated gr6011-tidy hygiene every 15 minutes (zero RAM when idle).
 if [ -x "${GR6011_ROOT}/usr/sbin/gr6011-tidy" ]; then

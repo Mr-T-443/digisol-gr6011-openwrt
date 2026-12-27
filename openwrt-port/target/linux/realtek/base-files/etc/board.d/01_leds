@@ -13,17 +13,19 @@ digisol,dg-gr6011)
 	edition="unknown"
 	[ -r /etc/gr6011-edition ] && IFS= read -r edition < /etc/gr6011-edition
 
-	# LAN: link + TX/RX activity on lan1 (switch port 3 / PHY 3).
-	ucidef_set_led_netdev "lan" "LAN" "green:lan" "lan1" "link tx rx"
-
-	# WAN: on bridge/media-converter editions pon0 is a fixed-link DSA port,
-	# so track real tx/rx activity only (avoid permanent fake solid-on).
-	# On router editions, track pppoe-wan link + tx/rx.
+	# On bridge/media-converter editions:
+	# - LAN: solid ON when linked/idle, blinks on lan1 TX (download).
+	# - FXS: OFF when idle, blinks on lan1 RX (upload).
+	# - WAN: left off locally; driven by upstream router hotplug (onu-sync)
+	#   to track active PPPoE WAN (pon0 tx rx when up, off when down).
+	# On router editions, track LAN link+tx+rx and pppoe-wan link+tx+rx.
 	case "$edition" in
 	*bridge*|*media-converter*)
-		ucidef_set_led_netdev "wan" "WAN" "green:wan" "pon0" "tx rx"
+		ucidef_set_led_netdev "lan" "LAN" "green:lan" "lan1" "link tx"
+		ucidef_set_led_netdev "fxs" "FXS" "green:indicator" "lan1" "rx"
 		;;
 	*)
+		ucidef_set_led_netdev "lan" "LAN" "green:lan" "lan1" "link tx rx"
 		ucidef_set_led_netdev "wan" "WAN" "green:wan" "pppoe-wan" "link tx rx"
 		;;
 	esac
