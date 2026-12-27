@@ -4,22 +4,23 @@
 
 - `rtl9603d-pon` + `oamd` (EPON optical/OAM stack)
 - GN25L95 DDM optical sensors
-- Dropbear SSH (bound strictly to untagged `lan1`)
-- `pon-track` (including `-j` / `--jsonl` schema v1 output)
+- Dropbear SSH + read-only `pon-track --serve` HTTP telemetry (`192.168.3.1:9100`, bound strictly to untagged `lan1`)
+- `pon-track` (`-j` / `--jsonl` schema v1 + `--serve IP:PORT`)
 - `ethtool` and `kmod-gpio-button-hotplug` (`log_size='32'`)
 
-Your main OpenWrt router handles all L3 routing, VLAN tagging, PPPoE, IPv4/IPv6, DHCP, DNS, and firewalling.
+Your main OpenWrt router handles all L3 routing, VLAN tagging, PPPoE, IPv4/IPv6, DHCP, DNS, firewalling, NTP (`chrony-nts`), and MQTT.
 
-### Live `hl-mc` Resource Baseline (`master@6a08e5a`, CI `52006370884`)
+### Live `hl-mc` Resource Baseline (`master@7809812`, CI `52070294784`)
 
 | Metric | Live Measured Value |
 |---|---|
-| **Firmware Image Size** | **`4.4 MiB`** (`gr6011-media-converter.config`) |
-| **Installed Packages** | **`51` packages** |
-| **Available RAM (`MemAvailable`)** | **`34.5 MiB`** |
-| **Writable `/overlay` (JFFS2 `mtd7`)** | **`9.7 MiB` free** |
-| **Running Daemons** | **`7` daemons** |
-| **ASIC L2 Bypass Benchmark** | **`110.2 Mbps`** 4-stream HTTPS, **`0` softirq ticks**, **`~0.10%` CPU**, `5.065/5.507/6.057 ms` ping (`0%` loss), `oam_rx=oam_tx=301`, `oam_lost=0`, `dereg=0`, `fec_corr=fec_uncorr=crc8=0` ([`MEDIA-CONVERTER-L2-BYPASS.md`](MEDIA-CONVERTER-L2-BYPASS.md)) |
+| **Firmware Image Size** | **`3.87 MiB`** (`4,055,311 B`, `gr6011-media-converter.config`) |
+| **Installed Packages** | **`44` packages** (`apk-mbedtls`, `uclient-fetch`, `libustream-mbedtls`, `ca-bundle` removed) |
+| **Available RAM (`MemAvailable`)** | **`34.8–35.6 MiB`** (`53,880 KiB` total, `Slab ~5.8 MiB`) |
+| **Writable `/overlay` (JFFS2 `mtd7`)** | **`10.1 MiB` free** (`548K` used / `10.6M` total, `/rom 1.3M`) |
+| **Running Daemons** | **`8` daemons** (incl. read-only `pon-track --serve 192.168.3.1:9100`) |
+| **Telemetry Latency** | **`13.1 ms` direct HTTP / `86.4 ms` CGI** (`0` Dropbear polling logins) |
+| **ASIC L2 Bypass Benchmark** | **`110.2 Mbps`** 4-stream HTTPS, **`0` softirq ticks**, **`~0.10%` CPU**; **8 h overnight soak:** `6.30 GB` DL / `612.8 MB` UL, **`~99.90%` bytes bypassed**, **`0` deregs / `0` OAM lost / `0` FEC / `0` CRC8** ([`MEDIA-CONVERTER-L2-BYPASS.md`](MEDIA-CONVERTER-L2-BYPASS.md)) |
 
 ---
 
@@ -116,16 +117,18 @@ python3 tools/gr6011_install.py install-telnet 192.168.3.1 \
 
 ## 3A. Front-Panel LED Map (6/6 Verified `GPIO_ACTIVE_LOW`)
 
-All **6/6** front-panel LEDs are wired in `openwrt-port/target/linux/realtek/dts/rtl9607_digisol_dg-gr6011.dts` and verified **`GPIO_ACTIVE_LOW`** on live Unit #2 (`9346ec9`, `36baaaa`, `814b6c4`; hardware/design references in [`analysis/12-led-hardware-map.md`](analysis/12-led-hardware-map.md) and [`analysis/13-openwrt-led-design.md`](analysis/13-openwrt-led-design.md)).
+All **6/6** front-panel LEDs are wired in `openwrt-port/target/linux/realtek/dts/rtl9607_digisol_dg-gr6011.dts` and physically verified **`GPIO_ACTIVE_LOW`** on live Unit #2 (`814b6c4`, `2c40be0`, `7809812` / CI `52070294784`; hardware/design references in [`analysis/12-led-hardware-map.md`](analysis/12-led-hardware-map.md) and [`analysis/13-openwrt-led-design.md`](analysis/13-openwrt-led-design.md)).
 
-| # | Front-Panel LED | DTS Node / Sysfs Name | GPIO & Polarity | Color | `hl-mc` Trigger & Steady-State Behavior |
+| # | Front-Panel LED | DTS Node / Sysfs Name | GPIO & Polarity | Color | Final `hl-mc` Trigger & Behavior |
 |---|---|---|---|---|---|
 | 1 | **POWER** | `led_power` (`green:power`) | `gpio1-3`, `GPIO_ACTIVE_LOW` | Green | `default-state = "on"` — solid on whenever powered |
-| 2 | **PON** | `led_pon` (`green:status`, HW `pled4`) | `gpio0-10`, `GPIO_ACTIVE_LOW` | Green | Native kernel `pon-link` (`rtl9603d-pon`): off on LOS, blinking (`250 ms`) while registering / OAM pending, solid on once `oam_up` |
-| 3 | **LOS** | `led_los` (`red:fault`, HW `pled14`) | `gpio0-21`, `GPIO_ACTIVE_LOW` | Red | Native kernel `pon-los` (`rtl9603d-pon`): blinking (`250 ms`) on optical loss of signal, off when signal is present |
-| 4 | **WAN** | `led_internet` (`green:wan`) | `gpio1-7`, `GPIO_ACTIVE_LOW` | Green | `01_leds` `netdev` on `pon0` (`tx rx` activity only; avoids permanent fake solid-on on fixed-link DSA `pon0`) |
-| 5 | **LAN** | `led_lan` (`green:lan`, HW `pled5`) | `gpio0-12`, `GPIO_ACTIVE_LOW` | Green | `01_leds` `netdev` on `lan1` (`link tx rx`) |
-| 6 | **FXS/PHONE** | `led_phone` (`green:indicator`) | `gpio1-6`, `GPIO_ACTIVE_LOW` | Green | `default-state = "off"` — strictly off on `hl-mc` and `*nofxs*` editions (polarity fixed to `GPIO_ACTIVE_LOW` in `814b6c4`) |
+| 2 | **PON** | `led_pon` (`green:status`, HW `pled4`) | `gpio0-10`, `GPIO_ACTIVE_LOW` | Green | Native kernel `pon-link` (`rtl9603d-pon` `delayed_work`): OFF on LOS, blinks (`250 ms`) only while unregistered, **solid ON** once `oam_up=1` |
+| 3 | **LOS** | `led_los` (`red:fault`, HW `pled14`) | `gpio0-21`, `GPIO_ACTIVE_LOW` | Red | Native kernel `pon-los` (`rtl9603d-pon` `delayed_work`): **rapid red blink (`100 ms`)** on no RX / LOS, OFF when signal locked |
+| 4 | **WAN** | `led_internet` (`green:wan`) | `gpio1-7`, `GPIO_ACTIVE_LOW` | Green | OFF by default locally; driven by upstream router **`onu-sync`** + `99-onu-wan-led` hotplug (`pon0 tx rx`, `150 ms` when active PPPoE WAN is UP, OFF when down) |
+| 5 | **LAN** | `led_lan` (`green:lan`, HW `pled5`) | `gpio0-12`, `GPIO_ACTIVE_LOW` | Green | `01_leds` `netdev` on `lan1` (`link tx`, `interval=150 ms`) — solid ON when linked/idle, blinks on **download**, OFF when unplugged |
+| 6 | **FXS/PHONE** | `led_phone` (`green:indicator`) | `gpio1-6`, `GPIO_ACTIVE_LOW` | Green | On `hl-mc`/`*bridge*`: `01_leds` `netdev` on `lan1` (`rx`, `interval=150 ms`) — OFF when idle, blinks on **upload**. On `*nofxs*` router editions: stays OFF (`default-state = "off"`). |
+
+> **Why `delayed_work` in `rtl9603d_pon.c` (`7809812`):** Linux `LED_BLINK_SW` timers do not cancel on `LED_FULL` and can race `LED_OFF`+`LED_FULL` back-to-back (leaving `brightness=1` while `gpio-10` sits `out hi` / OFF). Driving `pon-link` and `pon-los` via per-trigger `delayed_work` eliminates the desync completely and uses zero CPU wakeups when `PON` is solid ON and `LOS` is OFF.
 
 ---
 
@@ -325,39 +328,49 @@ uci commit firewall
 
 > **RFC 4638 MTU fallback:** After PPPoE comes up, verify `ip link show pppoe-wan` reports `mtu 1500` and test DF packets with `ping -c 5 -M do -s 1472 192.0.2.1` (substitute a reachable IPv4 peer). If your ISP BRAS caps PPPoE MRU below `1500`, run `uci set network.wan.mtu='1492'` (or `'1480'` if you observe PMTU blackholes), `uci commit network`, and `/etc/init.d/network reload`.
 
-### 5.3 On-Demand `pon-track --jsonl` Polling from MR90X
+### 5.3 Recommended MR90X OpenWrt Package List & Services (`apk-mbedtls`)
 
-`hl-mc` stores **zero** telemetry history on flash or RAM. Poll schema-v1 JSONL on demand from MR90X over the `192.168.3.2/24` management alias:
-
-```sh
-# 1. One-shot JSONL health check from MR90X:
-ssh root@192.168.3.1 'pon-track --jsonl'
-
-# 2. Optional key-based unattended polling loop (stores logs in MR90X /tmp RAM only):
-# First authorize MR90X's Dropbear public key on DG-GR6011 (/etc/dropbear/authorized_keys):
-#   dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | grep '^ssh-' | \
-#     ssh root@192.168.3.1 'cat >> /etc/dropbear/authorized_keys && chmod 600 /etc/dropbear/authorized_keys'
-while true; do
-  ssh -i /etc/dropbear/dropbear_ed25519_host_key -o BatchMode=yes -o ConnectTimeout=5 \
-    root@192.168.3.1 'pon-track --jsonl' >> /tmp/pon-metrics.jsonl \
-    || logger -t pon-poll "hl-mc poll failed"
-  sleep 60
-done
+```text
+apk-mbedtls base-files ca-bundle dnsmasq dropbear firewall4 fitblk fstools kmod-crypto-hw-safexcel kmod-gpio-button-hotplug kmod-leds-gpio kmod-nft-offload libc libgcc libustream-mbedtls logd mtd netifd nftables odhcp6c odhcpd-ipv6only ppp ppp-mod-pppoe procd-ujail uboot-envtools uci uclient-fetch urandom-seed urngd wpad-mbedtls kmod-mt7915e kmod-mt7986-firmware mt7986-wo-firmware luci luci-app-attendedsysupgrade owut sqm-scripts luci-app-sqm kmod-sched-cake tc-full https-dns-proxy luci-app-https-dns-proxy luci-app-commands ttyd luci-app-ttyd etherwake luci-app-wol kmod-wireguard wireguard-tools luci-proto-wireguard ip-full iperf3 curl tcpdump-mini luci-app-nlbwmon irqbalance luci-app-irqbalance chrony-nts umdns bash nano htop mosquitto-client-ssl mosquitto-ssl libmosquitto-ssl
 ```
 
-### 5.4 MR90X Cutover Checklist
+- **Hostname & local discovery:** Set `system.@system[0].hostname='mr90x'`; `dnsmasq` serves `*.lan` (`expandhosts='1'`, `domain='lan'`, `local='/lan/'`) and `umdns` serves zero-config `mr90x.local` / `*.local`.
+- **Time server (`chrony-nts`):** Disable `sysntpd` so UDP `123` never collides; use India Stratum 1 + NTS atomic Stratum 1 peers, omit `rtcsync` (no battery-backed RTC on MR90X), keep `logdir /var/log/chrony` in RAM, and serve LAN/IoT (`allow 192.168.0.0/16`, `fc00::/7`, `fe80::/10`, `2000::/3`).
+- **SQM/CAKE & `nlbwmon`:** Keep `firewall4` HW/SW flow offloading **OFF** when CAKE is enabled; do not mix `tc-tiny` with `tc-full`; point `nlbwmon` `database_directory` to `/tmp/nlbwmon` to avoid UBI flash wear.
+- **Local MQTT + WebSockets (`mosquitto-ssl`):** Verify `libwebsockets-openssl` / `MOSQUITTO_LWS` is compiled in before enabling `listener 8083` + `protocol websockets` (alongside `listener 1883`, auth enabled, no anonymous LAN exposure).
+- **2.4 GHz & 5 GHz tuning (range + compatibility + security):** Country `IN`; 2.4 GHz **`HT20`**, fixed channel `1`/`6`/`11`, `sae-mixed` + `ieee80211w='1'` (or a dedicated `psk2` IoT SSID for legacy ESP devices); 5 GHz **`HE80`**, non-DFS channel `149` (or `36` — check `iw phy` allowed TX power in `IN`), `sae-mixed` + `ieee80211w='1'` (or `sae` + `ieee80211w='2'`), `legacy_rates='0'`.
+- **IPv4 + IPv6:** `wan` (`pppoe`, `ipv6='auto'`), `wan_6` (`dhcpv6` on `@wan`), `lan` (`ip6assign='60'`, `ra='server'`, `dhcpv6='server'`, `ra_slaac='1'`, `ra_flags='managed-config' 'other-config'`).
+
+### 5.4 Zero-SSH HTTP Telemetry, `onu-mon.html` & `onu-sync`
+
+`hl-mc` (`master@7809812` / CI `52070294784` or newer) runs read-only **`pon-track --serve 192.168.3.1:9100`** (`~13 ms` direct HTTP, zero Dropbear polling spam) and keeps **zero** history on flash or RAM. Deploy [`ONU-MON-WEB.md`](ONU-MON-WEB.md) onto MR90X:
+
+```sh
+# 1. Direct JSONL check from MR90X (zero SSH):
+curl -fsS http://192.168.3.1:9100/metrics
+
+# 2. Configure /etc/onu-mon.conf (chmod 0600) to use HTTP fast path:
+#    ONU_URL=http://192.168.3.1:9100/metrics
+
+# 3. Install /usr/sbin/onu-sync + /etc/hotplug.d/iface/99-onu-wan-led + hourly cron:
+#    0 * * * * /usr/sbin/onu-sync auto
+#    Mirrors active WAN LED (pon0 tx rx 150 ms) and pushes valid UTC epoch (>= 1700000000).
+```
+
+### 5.5 MR90X Cutover Checklist
 
 - [ ] **Back up current MR90X config:** `sysupgrade -b /tmp/mr90x-backup.tar.gz` and copy it off the router.
 - [ ] **Confirm `<MR90X_WAN_DEV>`:** Run `ip -br link` and `uci show network` on MR90X to verify the exact physical WAN device name.
-- [ ] **Confirm `hl-mc` prerequisites:** Verify DG-GR6011 runs `hl-mc` (`master@6a08e5a` or newer) with ASIC L2 bypass (`vlan_filtering=1`), `mtu='1508'` on `lan1`/`pon0`, `<ISP_VLAN>` (and optional `<VOIP_VLAN>`) tagged on `lan1:t` + `pon0:t` (`local='0'`), and management VLAN `1` on `lan1:u*` only.
+- [ ] **Confirm `hl-mc` prerequisites:** Verify DG-GR6011 runs `hl-mc` (`master@7809812` or newer) with ASIC L2 bypass (`vlan_filtering=1`), `mtu='1508'` on `lan1`/`pon0`, `<ISP_VLAN>` (and optional `<VOIP_VLAN>`) tagged on `lan1:t` + `pon0:t` (`local='0'`), management VLAN `1` on `lan1:u*` only, `pon-track --serve` listening on `192.168.3.1:9100`, and a **root password set**.
 - [ ] **Stop previous PPPoE dialer:** Disable `wan` on BPI-R3 (or previous router) so only one router dials `<BSNL_USER>`.
 - [ ] **Move Ethernet patch cable:** Connect DG-GR6011 `lan1` directly to the Mercusys MR90X physical WAN port.
 - [ ] **Apply Section 5.2 UCI snippet** on MR90X with real values substituted for `<MR90X_WAN_DEV>`, `<ISP_VLAN>`, `<VOIP_VLAN>`, `<BSNL_USER>`, and `<BSNL_PASS>`.
-- [ ] **Check all 6 front-panel LEDs on DG-GR6011:** `POWER` solid green, `PON` solid green, `LOS` off, `WAN` blinking green on traffic, `LAN` solid/blinking green, `FXS/PHONE` strictly off.
+- [ ] **Deploy `onu-mon.html` + `ONU_URL` + `onu-sync` + hourly cron** per [`ONU-MON-WEB.md`](ONU-MON-WEB.md).
+- [ ] **Check all 6 front-panel LEDs on DG-GR6011:** `POWER` solid green, `PON` solid green, `LOS` off, `WAN` blinking green (`pon0 tx rx 150 ms`), `LAN` solid/blinking green (`lan1 link tx 150 ms`), `FXS/PHONE` blinking green on upload (`lan1 rx 150 ms`).
 - [ ] **Verify L3 WAN + RFC 4638 MTU:** Confirm `pppoe-wan` acquires IPv4, `wan6` acquires IPv6 PD, optional `voip` acquires a DHCP lease on `<VOIP_VLAN>`, and DF ping passes (`-s 1472` for MTU `1500`, or `-s 1464`/`-s 1452` if using fallback MTU).
-- [ ] **Verify on-demand telemetry:** Confirm `ssh root@192.168.3.1 'pon-track --jsonl'` succeeds from MR90X and shows `"oam_up":1`, `"dereg":0`, `"oam_lost":0`, `"fec_corr":0`, `"crc8":0`.
-- [ ] **Verify isolation:** Confirm `ip route` shows no default gateway via `192.168.3.0/24` and that `192.168.3.1:22` is unreachable from the WAN side.
-- [ ] **Cold power-cycle test:** Power-cycle DG-GR6011 and MR90X simultaneously and confirm unattended recovery of EPON OAM, PPPoE IPv4/IPv6, VoIP DHCP, and `192.168.3.1` SSH management.
+- [ ] **Verify HTTP telemetry & zero SSH spam:** Confirm `curl -fsS http://192.168.3.1:9100/metrics` and `http://mr90x.lan/onu-mon.html` show `"oam_up":1`, `"dereg":0`, `"fec_corr":0`, `"crc8":0`.
+- [ ] **Verify isolation:** Confirm `ip route` shows no default gateway via `192.168.3.0/24` and that `192.168.3.1:22` and `192.168.3.1:9100` are unreachable from the WAN side.
+- [ ] **Cold power-cycle test:** Power-cycle DG-GR6011 and MR90X simultaneously and confirm unattended recovery of EPON OAM, PPPoE IPv4/IPv6, VoIP DHCP, `onu-sync` WAN LED + UTC clock, and HTTP telemetry.
 
 ---
 
