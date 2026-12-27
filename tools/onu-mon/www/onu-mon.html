@@ -2,44 +2,93 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ONU monitor</title>
+<title>DIGISOL DG-GR6011 · Media Converter</title>
 <style>
-:root{color-scheme:light dark;--bg:#f2f6fa;--panel:white;--ink:#162b41;--muted:#51657a;--rule:#d8e2ea;--a:#007e76;--b:#4564ce;--c:#af5800}
-@media(prefers-color-scheme:dark){:root{--bg:#0c1521;--panel:#152333;--ink:#eff6ff;--muted:#a5b9ce;--rule:#2b4055;--a:#46dacf;--b:#9aaeff;--c:#ffbc71}}
+:root{color-scheme:light;--bg:#f5f5f5;--panel:#fff;--bar:#eee;--ink:#333;--muted:#606870;--rule:#ddd;--a:#0069aa;--b:#168352;--c:#b65302}
+@media(prefers-color-scheme:dark){
+:root{color-scheme:dark;--bg:#1a1d21;--panel:#24282e;--bar:#30363d;--ink:#eee;--muted:#b1bbc5;--rule:#40474e;--a:#63bbff;--b:#59d59c;--c:#ffac61}}
 *{box-sizing:border-box}
-body{background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif;margin:auto;padding:24px 4%;max-width:1400px;font-variant-numeric:tabular-nums}
-header,nav,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
-header{justify-content:space-between;margin-bottom:18px}
-h1,h2,p{margin:0}h1{letter-spacing:-1px}h2{font-size:16px;margin-bottom:8px}
-p,label,small,th{color:var(--muted)}
-button,select,article{border:1px solid var(--rule);background:var(--panel);border-radius:12px;color:inherit}
-button,select{font:inherit;padding:7px 10px;cursor:pointer;border-radius:7px}
-button:hover,select:hover{border-color:var(--a)}
-section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin:12px 0}
-#cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}
-article{padding:16px;min-width:0;overflow:auto}
-strong{display:block;font-size:23px;overflow-wrap:anywhere}
-meter{width:100%;height:12px;accent-color:var(--a)}
-mark,#error{background:#ffebcd;color:#813600;border-radius:6px;padding:3px 7px}
-#error{padding:12px}mark{font-size:12px;margin-right:6px}
-canvas{width:100%;height:154px;display:block}
-table{border-collapse:collapse;width:100%;white-space:nowrap}
-td,th{text-align:right;padding:6px;border-bottom:1px solid var(--rule)}
-td:first-child,th:first-child{text-align:left}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 "Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}
+header{background:linear-gradient(#333,#222);color:#ddd;box-shadow:0 1px 4px #0004}
+main,.wrap{max-width:1190px;margin:auto;padding:0 16px}
+.wrap,.controls,.flags,nav,.ifacebox h2{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.wrap,.ifacebox h2{justify-content:space-between}
+.wrap{padding-block:11px}
+h1,h2{margin:0}
+h1{font-size:19px;font-weight:400;color:white;text-shadow:0 -1px #000}
+small{font-size:12px;color:#bbb}
+button,select{font:inherit;color:inherit;cursor:pointer}
+.cbi-button,select{color-scheme:light;padding:4px 9px;color:#333;border:1px solid #bbb;border-radius:4px;background:linear-gradient(white,#e6e6e6)}
+select{margin-left:4px;padding:4px}
+.cbi-button:hover,select:hover{background:#ddd}
+nav{gap:2px;margin:18px 0 15px;border-bottom:1px solid var(--rule)}
+nav button{padding:8px 14px;margin-bottom:-1px;background:transparent;border:1px solid transparent;border-radius:4px 4px 0 0;color:var(--a)}
+nav button:hover{background:var(--bar)}
+nav [aria-pressed=true]{background:var(--panel);border-color:var(--rule);border-bottom-color:var(--panel);color:var(--ink);font-weight:bold}
+#stamp{margin-left:auto;color:var(--muted);font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+#ports{grid-template-columns:repeat(3,minmax(0,1fr))}
+.cbi-section{background:var(--panel);border:1px solid var(--rule);border-radius:4px;overflow:auto;box-shadow:0 1px 2px #0001}
+h2{padding:8px 12px;font-size:15px;background:linear-gradient(var(--bg),var(--bar));border-bottom:1px solid var(--rule)}
+.table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:6px 12px;overflow-wrap:anywhere}
+th{font-weight:500;color:var(--muted)}
+tr+tr{border-top:1px solid var(--rule)}
+tr:hover{background:var(--bg)}
+td,.ifacebox h2,.flags{font:12px/1.5 ui-monospace,monospace}
+.kv th{width:37%}
+.numeric :is(th,td):not(:first-child){text-align:right}
+.numeric{white-space:nowrap}
+.flags{gap:5px;padding:9px 12px;border-bottom:1px solid var(--rule)}
+.badge{display:inline-block;border-radius:3px;padding:2px 6px;background:#626b74;color:white;font:bold 11px/1.45 Arial,sans-serif}
+#status{border-radius:12px;padding:3px 10px}
+.good{background:#328242}.warn{background:#ffbd47;color:#442b00}.bad{background:#b73330}
+td .badge{margin-left:6px}
+#error{padding:10px 12px;margin-bottom:14px;border-radius:4px}
+.cbi-progressbar{position:relative;background:var(--bar);border-radius:3px;overflow:hidden;text-align:center;line-height:21px;box-shadow:inset 0 1px 3px #0002}
+.cbi-progressbar i{position:absolute;inset:0 auto 0 0;background:#499bd5;opacity:.38}
+.cbi-progressbar .hot{background:#f89015;opacity:.55}
+.cbi-progressbar span{position:relative;font-weight:bold}
+canvas{display:block;width:100%;height:166px;padding:0}
+.plot{padding:8px 12px 0}
+.dot{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:2px}
+#bypass{font-size:12px;font-weight:400;color:var(--muted);display:block}
+footer{color:var(--muted);padding:4px 0 18px;font-size:12px}
+@media(max-width:840px){
+.grid,#ports{grid-template-columns:100%}
+#stamp{width:100%;margin:8px 0}
+nav{border:0}
+nav button{flex:auto;padding:8px 3px;font-size:12px;border-bottom-color:var(--rule)}
+.controls{gap:7px;font-size:12px}
+h1{font-size:16px}
+main,.wrap{padding-inline:9px}
+td,th{padding:6px}
+}
 </style>
-<header>
-<div><h1>ONU monitor</h1><p id="status" aria-live="polite">Connecting…</p></div>
-<nav>
-<label>Poll <select id="poll"><option value="1">1s</option><option value="2" selected>2s</option><option value="5">5s</option><option value="10">10s</option><option value="0">Paused</option></select></label>
-<label>Points <select id="cap"><option>60</option><option selected>120</option><option>300</option></select></label>
-<button id="clear">Clear History</button>
+<header><div class="wrap">
+<div><h1>DIGISOL DG-GR6011 · Media Converter</h1><small>hl-mc live status</small></div>
+<div class="controls">
+<span id="status" class="badge" role="status">CONNECTING</span>
+<label>Auto Refresh <select id="poll"><option value="1">1s</option><option value="2" selected>2s</option><option value="5">5s</option><option value="10">10s</option><option value="0">Paused</option></select></label>
+<label>History <select id="cap"><option>60</option><option selected>120</option><option>300</option></select></label>
+<button class="cbi-button" id="clear" title="Clear history">Clear</button>
+</div></div></header>
+<main>
+<nav aria-label="Status views">
+<button id="overview">Overview</button>
+<button id="optical">Optics &amp; PON</button>
+<button id="graphs">Graphs</button>
+<button id="interfaces">Interfaces</button>
+<span id="stamp"></span>
 </nav>
-</header>
-<div id="error" role="alert" hidden></div>
-<section id="cards"></section>
-<section id="charts"></section>
-<section id="tables"></section>
-<p>History stays in this tab until cleared, refreshed or closed. Charts run from oldest to newest sample.</p>
+<div id="error" class="bad" role="alert" hidden></div>
+<section class="grid" id="summary"></section>
+<section class="grid" id="charts" aria-label="Realtime graphs"></section>
+<section class="grid" id="ports"></section>
+<section id="details"></section>
+<footer>History stays in this tab until cleared, refreshed or closed.</footer>
+</main>
 <script>
 'use strict';
 const get=id=>document.getElementById(id);
@@ -89,71 +138,142 @@ function sample(data){
     available:scale(s.mem_avail_kb,1024),free:scale(s.mem_free_kb,1024),slab:scale(s.slab_kb,1024),
     cpu:cpu(s,last?.sys),...traffic(data.net,last?.net,(now-previous?.now)/1000)};
 }
-function card(label,value,detail='',warn=false,range){
-  const panel=add(get('cards'),'article','');
-  if(warn) add(panel,'mark','Warning');
-  add(panel,'span',label);
-  add(panel,'strong',value);
-  if(range && finite(range[0])){
-    const bar=add(panel,'meter','');
-    bar.min=range[1]; bar.max=range[2]; bar.value=range[0];
-    bar.setAttribute('aria-label',label);
-  }
-  add(panel,'p',detail);
-}
-function sensors(p){
-  card('Optical RX',fmt(p.rx)+' dBm',fmt(p.rxUw)+' µW',p.rx < -27,[p.rx,-40,5]);
-  card('Optical TX',fmt(p.tx)+' dBm',fmt(p.txUw)+' µW');
-  card('Laser bias',fmt(p.bias)+' mA','VCC '+fmt(p.vcc)+' V');
-  card('SoC',fmt(p.soc)+' °C','',p.soc>75,[p.soc,0,110]);
-  card('BOSA',fmt(p.bosa)+' °C','',p.bosa>65,[p.bosa,0,110]);
-  card('CPU busy',fmt(p.cpu)+' %','',false,[p.cpu,0,100]);
-  card('Available RAM',fmt(p.available)+' MiB','Free '+fmt(p.free)+' · Slab '+fmt(p.slab)+' MiB');
-}
 const show=v=>v ?? '--';
-function linkCards(data){
-  const a=data.oamd ?? {}, n=data.pon ?? {}, s=data.sys ?? {};
-  card('PON · LLID',show(n.mode)+' · '+show(n.llid0),'RX '+show(n.rx_state)+' · Laser '+show(n.laser),n.laser===0);
-  card('OAM · Up '+show(n.oam_up),a.state,'CTC '+show(a.ctc_version)+' · Auth '+show(a.auth));
-  card('Uptime',show(s.uptime_s)+' s','Load '+[s.load1,s.load5,s.load15].map(show).join(' / '));
-  card('Uncorrectable FEC',n.fec_uncorr,'Corrected '+show(n.fec_corr),n.fec_uncorr>0);
-  card('CRC8',n.crc8,'Driver errors '+show(a.drv_err),n.crc8>0 || a.drv_err>0);
-  card('OAM lost',a.oam_lost,'Drops RX / TX '+show(n.oam_rx_drop)+' / '+show(n.oam_tx_drop),a.oam_lost>0);
+const pair=(a,b)=>show(a)+' / '+show(b);
+const mib=v=>fmt(v)+' MiB';
+const names=['pon0','lan1','eth0'];
+function panel(parent,title,extra=''){
+  const box=add(get(parent),'article','');
+  box.className='cbi-section '+extra;
+  box.heading=add(box,'h2',title);
+  return box;
+}
+function table(box,type='kv'){
+  const grid=add(box,'table','');
+  grid.className='table '+type;
+  return grid;
+}
+function row(grid,label,...values){
+  const tr=add(grid,'tr','');
+  add(tr,'th',label);
+  let cell;
+  for(const value of values) cell=add(tr,'td',value);
+  return cell;
+}
+function headings(grid,...labels){
+  const tr=add(grid,'tr','');
+  labels.forEach(label=>add(tr,'th',label));
+}
+function badge(parent,text,tone){
+  add(parent,'span',text).className='badge '+tone;
+}
+function gauge(grid,label,value,min,max,text,warning){
+  const cell=row(grid,label,'');
+  const bar=add(cell,'div','');
+  bar.className='cbi-progressbar';
+  const fill=add(bar,'i','');
+  const percent=finite(value) ? (value-min)*100/(max-min) : 0;
+  fill.style.width=Math.max(0,Math.min(100,percent))+'%';
+  if(warning) fill.className='hot';
+  add(bar,'span',text);
+  if(warning) badge(cell,'WARNING','warn');
+}
+function uptime(s){
+  if(!finite(s)) return '--';
+  return Math.floor(s/3600)+'h '+Math.floor(s/60)%60+'m '+Math.floor(s%60)+'s';
+}
+function system(p,s){
+  const g=table(panel('summary','System'));
+  row(g,'Uptime',uptime(s.uptime_s));
+  row(g,'Load (1 / 5 / 15 min)',[s.load1,s.load5,s.load15].map(show).join(' / '));
+  gauge(g,'CPU busy',p.cpu,0,100,fmt(p.cpu)+' %');
+  const total=scale(s.mem_total_kb,1024);
+  const used=total>0 && finite(p.available) ? total-p.available : null;
+  const pct=finite(used) ? Math.round(100*used/total) : null;
+  gauge(g,'RAM used',pct,0,100,mib(used)+' / '+mib(total)+' ('+fmt(pct)+'%)');
+  row(g,'Available',mib(p.available));
+  row(g,'Free / slab',pair(fmt(p.free),mib(p.slab)));
+  thermal(g,p);
+}
+function thermal(g,p){
+  gauge(g,'SoC',p.soc,0,110,fmt(p.soc)+' °C',p.soc>75);
+  gauge(g,'BOSA',p.bosa,0,110,fmt(p.bosa)+' °C',p.bosa>65);
+}
+function flag(box,value,on,off){
+  if(value==null) return badge(box,on==='UP' ? 'OAM --' : on.split(' ')[0]+' --','');
+  badge(box,value ? on : off,value ? 'good' : 'warn');
+}
+function counter(g,label,value){
+  const cell=row(g,label,value);
+  if(value>0) badge(cell,'WARNING','warn');
+}
+function pon(n,a){
+  const box=panel('summary','EPON / OAM');
+  const flags=add(box,'div','');
+  flags.className='flags';
+  flag(flags,n.oam_up,'UP','DOWN');
+  badge(flags,'AUTH '+String(show(a.auth)).toUpperCase(),a.auth==null?'':a.auth==='ok'?'good':'warn');
+  flag(flags,n.laser,'LASER ON','LASER OFF');
+  flag(flags,n.signal_detect,'LOS CLEAR','LOS ACTIVE');
+  badge(flags,'CTC '+show(a.ctc_version),'');
+  const g=table(box);
+  row(g,'Mode / OAM state',pair(n.mode,a.state));
+  row(g,'LLID0 / rx_state',pair(n.llid0,n.rx_state));
+  row(g,'sds_cfg / sidvalid',pair(n.sds_cfg,n.sidvalid));
+  row(g,'fec_corr / disc',pair(n.fec_corr,n.disc));
+  counter(g,'fec_uncorr',n.fec_uncorr);
+  counter(g,'crc8',n.crc8);
+  counter(g,'drv_err',a.drv_err);
+}
+function diagnostics(p,n,a){
+  const g=table(panel('summary','Optical Power & Diagnostics'));
+  gauge(g,'RX (−40 to +5 dBm)',p.rx,-40,5,fmt(p.rx)+' dBm · '+fmt(p.rxUw)+' µW',p.rx < -27);
+  row(g,'TX power',fmt(p.tx)+' dBm · '+fmt(p.txUw)+' µW');
+  row(g,'Laser bias / VCC',pair(fmt(p.bias)+' mA',fmt(p.vcc)+' V'));
+  if(view==='optical') thermal(g,p);
+  const c=table(panel('summary','OAM Counters'));
+  row(c,'oam_rx / oam_tx',pair(n.oam_rx,n.oam_tx));
+  row(c,'Drops RX / TX',pair(n.oam_rx_drop,n.oam_tx_drop));
+  row(c,'reg / dereg',pair(a.reg,a.dereg));
+  row(c,'LOS events / oam_lost',pair(a.los,a.oam_lost));
+}
+function bytes(v){
+  if(!finite(v)) return '--';
+  const i=Math.min(3,Math.floor(Math.log2(Math.max(1,v))/10));
+  return fmt(v/1024**i)+' '+['B','KiB','MiB','GiB'][i];
+}
+function interfaces(net){
+  get('ports').replaceChildren();
+  get('details').replaceChildren();
+  const g=table(panel('details','Detailed Interface Counters'),'numeric');
+  headings(g,'Port','State','Mbps','Duplex','Direction','Bytes','Packets','Errors','Drops');
+  for(const name of names){
+    const n=net[name] ?? {};
+    const box=panel('ports',name,'ifacebox');
+    const state=String(show(n.state)).toUpperCase();
+    const up=state==='UP';
+    const link=up && n.speed>0 ? n.speed+'Mb/s '+(n.duplex ?? '') : state;
+    badge(box.heading,link,up?'good':'');
+    const t=table(box,'numeric');
+    headings(t,'Counter','RX','TX');
+    for(const key of ['bytes','packets','errors','dropped']){
+      const format=key==='bytes' ? bytes : show;
+      row(t,key,format(n['rx_'+key]),format(n['tx_'+key]));
+    }
+    for(const dir of ['rx','tx']){
+      row(g,name,state,n.speed,n.duplex,dir.toUpperCase(),
+        ...['bytes','packets','errors','dropped'].map(k=>n[dir+'_'+k]));
+    }
+  }
 }
 const charts=[
-  ['Optical power · dBm','rx','tx'],['Temperature · °C','soc','bosa'],
-  ['Traffic · RX + TX Mbps','pon0','lan1','eth0'],['Estimated eth0 bypass · %','bypass'],
-  ['Memory · MiB','available','free','slab'],['CPU busy · %','cpu']
+  ['Traffic Throughput · RX + TX (Mbps)','pon0','lan1','eth0'],
+  ['Optical Power · dBm','rx','tx'],
+  ['Temperatures · °C','soc','bosa'],
+  ['CPU Busy (%) & Available RAM (MiB)','cpu','available']
 ];
-const units={rxUw:'µW',txUw:'µW',bias:'mA',vcc:'V'};
-const labels={rx:'RX',tx:'TX',rxUw:'RX',txUw:'TX',soc:'SoC',bosa:'BOSA',vcc:'VCC',cpu:'CPU'};
+const labels={rx:'RX',tx:'TX',soc:'SoC',bosa:'BOSA',cpu:'CPU %',available:'RAM MiB'};
 function values(key){return points.map(p=>p[key]).filter(finite);}
-function table(title,head){
-  const panel=add(get('tables'),'article','');
-  add(panel,'h2',title);
-  const grid=add(panel,'table','');
-  function row(cells,tag='td'){
-    const tr=add(grid,'tr','');
-    cells.forEach(c=>add(tr,tag,c));
-  }
-  row(head,'th');
-  return row;
-}
-function tables(data){
-  get('tables').replaceChildren();
-  const stats=table('Retained samples',['Sensor','Min','Max','Avg']);
-  for(const [key,unit] of Object.entries(units)){
-    const v=values(key);
-    const mean=v.reduce((a,b)=>a+b,0)/v.length;
-    stats([(labels[key] ?? key)+' · '+unit,fmt(Math.min(...v)),fmt(Math.max(...v)),fmt(mean)]);
-  }
-  const net=table('Interfaces',['Port','State','Mbps','Duplex','Errors RX/TX','Drops RX/TX']);
-  for(const name of ['pon0','lan1','eth0']){
-    const n=data.net?.[name] ?? {};
-    const pair=k=>show(n['rx_'+k])+' / '+show(n['tx_'+k]);
-    net([name,n.state,n.speed,n.duplex,pair('errors'),pair('dropped')]);
-  }
-}
 function trace(ctx,key,color,x,y){
   ctx.strokeStyle=ctx.fillStyle=color;
   ctx.beginPath();
@@ -169,54 +289,131 @@ function trace(ctx,key,color,x,y){
   });
   ctx.stroke();
 }
+function axes(ctx,w,d,x,y,lo,step,color){
+  ctx.fillStyle=color('muted');
+  ctx.textAlign='right';
+  for(let i=0;i<=4;i++){
+    const v=lo+i*step;
+    ctx.fillText(fmt(v),47,y(v)+4);
+    ctx.fillStyle=color('rule');
+    ctx.fillRect(52,Math.round(y(v)*d)/d,w-55,1/d);
+    ctx.fillStyle=color('muted');
+  }
+  const end=points.length-1;
+  const ticks=Math.min(end,Math.max(1,Math.floor((w-52)/105)));
+  for(let i=0;i<=ticks;i++){
+    const index=Math.round(end*i/(ticks||1));
+    ctx.textAlign=i===0?'left':i===ticks?'right':'center';
+    ctx.fillText(points[index].time,x(index),158);
+  }
+}
 function draw(canvas,keys){
   const style=getComputedStyle(document.body);
   const color=k=>style.getPropertyValue('--'+k);
-  const w=canvas.clientWidth, d=devicePixelRatio;
-  canvas.width=w*d; canvas.height=154*d;
+  const w=canvas.clientWidth,d=devicePixelRatio;
+  canvas.width=Math.round(w*d);
+  canvas.height=Math.round(166*d);
   const ctx=canvas.getContext('2d');
-  ctx.scale(d,d); ctx.lineWidth=1.7;
-  ctx.fillStyle=color('muted'); ctx.font='11px system-ui';
+  ctx.scale(d,d);
+  ctx.lineWidth=1.7;
+  ctx.fillStyle=color('muted');
+  ctx.font='11px Arial';
   const all=keys.flatMap(values);
   if(!all.length) return ctx.fillText('Waiting for readings',8,78);
-  const lo=Math.min(...all),hi=Math.max(...all);
-  const x=i=>58+i*(w-66)/Math.max(1,points.length-1);
-  const y=v=>hi===lo ? 67 : 119-104*(v-lo)/(hi-lo);
-  for(const v of new Set([lo,hi])){
-    ctx.fillText(fmt(v),0,y(v)+4);
-    ctx.fillRect(58,y(v),w-66,0.4);
-  }
-  ctx.fillText(points[0].time,0,148);
-  ctx.textAlign='right';
-  ctx.fillText(previous.time,w,148);
+  const low=Math.min(...all),high=Math.max(...all);
+  const start=keys.includes('rx') ? low-1 : Math.min(0,low);
+  const step=Math.max(.001,Math.ceil((high-start)*250)/1000);
+  const x=i=>52+i*(w-56)/Math.max(1,points.length-1);
+  const y=v=>134-30*(v-start)/step;
+  axes(ctx,w,d,x,y,start,step,color);
   keys.forEach((k,i)=>trace(ctx,k,color('abc'[i]),x,y));
 }
-const plots=charts.map(([title,...keys])=>{
-  const panel=add(get('charts'),'article','');
-  add(panel,'h2',title);
-  const legend=add(panel,'div','');
-  legend.className='legend';
-  const canvas=add(panel,'canvas',title);
-  keys.forEach(k=>units[k]=title.split(' ').pop());
+function legend(grid,keys){
+  grid.replaceChildren();
+  headings(grid,'Series','Latest','Min','Max');
+  keys.forEach((k,i)=>{
+    const v=values(k);
+    const tr=add(grid,'tr','');
+    const label=add(tr,'td','');
+    const dot=add(label,'i','');
+    dot.className='dot';
+    dot.style.background='var(--'+'abc'[i]+')';
+    add(label,'span',labels[k] ?? k);
+    for(const value of [previous?.[k],Math.min(...v),Math.max(...v)]) add(tr,'td',fmt(value));
+  });
+}
+const plots=charts.map(([title,...keys],index)=>{
+  const box=panel('charts',title);
+  const bypass=index===0 ? add(box.heading,'span','') : null;
+  if(bypass) bypass.id='bypass';
+  const area=add(box,'div','');
+  area.className='plot';
+  const canvas=add(area,'canvas',title);
+  const grid=table(box,'numeric');
   return ()=>{
-    legend.replaceChildren();
-    keys.forEach((k,i)=>{
-      const item=add(legend,'b','● '+(labels[k] ?? k)+' '+fmt(previous?.[k]));
-      item.style.color='var(--'+'abc'[i]+')';
-    });
+    box.hidden=view!=='graphs' && index>1;
+    if(box.hidden) return;
+    if(bypass) bypass.textContent='Estimated silicon L2 bypass · '+fmt(previous?.bypass)+' %';
     draw(canvas,keys);
+    legend(grid,keys);
   };
 });
-function redraw(){plots.forEach(plot=>plot());}
+function redraw(){
+  if(!get('charts').hidden) plots.forEach(plot=>plot());
+}
+function degraded(p,n,a){
+  return [!n.oam_up,n.laser===0,n.signal_detect===0,p.rx < -27,p.soc>75,p.bosa>65,
+    n.fec_uncorr>0,n.crc8>0,a.drv_err>0,a.auth!=null && a.auth!=='ok'].some(Boolean);
+}
+function setHealth(text,tone){
+  get('status').className='badge '+tone;
+  get('status').textContent=text;
+}
+function health(p,n,a){
+  if(get('error').hidden===false) return setHealth('ERROR','bad');
+  if(!previous) return setHealth('CONNECTING','');
+  if(degraded(p,n,a)) return setHealth('DEGRADED','warn');
+  setHealth('UP','good');
+}
+let view='overview';
+const views=['overview','optical','graphs','interfaces'];
 function render(){
   points.splice(0,Math.max(0,points.length-Number(get('cap').value)));
-  get('cards').replaceChildren();
-  sensors(previous ?? {});
-  linkCards(previous?.data ?? {});
-  tables(previous?.data ?? {});
-  get('status').textContent=points.length+' samples · Last reading '+show(previous?.time);
+  const p=previous ?? {},data=p.data ?? {},n=data.pon ?? {},a=data.oamd ?? {};
+  health(p,n,a);
+  get('stamp').textContent=points.length+' samples · Last reading '+show(p.time);
+  summaryTables(p,data,n,a);
+  get('ports').hidden=get('details').hidden=view!=='interfaces';
+  if(view==='interfaces') interfaces(data.net ?? {});
+  get('charts').hidden=!['graphs','overview'].includes(view);
   redraw();
 }
+function summaryTables(p,data,n,a){
+  const summary=get('summary');
+  summary.hidden=view!=='overview' && view!=='optical';
+  summary.replaceChildren();
+  if(view==='overview') system(p,data.sys ?? {});
+  if(!summary.hidden){
+    pon(n,a);
+    diagnostics(p,n,a);
+  }
+  if(view==='optical') retained();
+}
+function retained(){
+  const g=table(panel('summary','Retained Samples'),'numeric');
+  headings(g,'Sensor','Min','Max','Avg');
+  for(const [key,label] of Object.entries({rxUw:'RX µW',txUw:'TX µW',bias:'Bias mA',vcc:'VCC V'})){
+    const v=values(key);
+    const mean=v.reduce((a,b)=>a+b,0)/v.length;
+    row(g,label,fmt(Math.min(...v)),fmt(Math.max(...v)),fmt(mean));
+  }
+}
+function selectView(name){
+  view=name;
+  views.forEach(id=>get(id).setAttribute('aria-pressed',String(id===view)));
+  render();
+}
+views.forEach(id=>get(id).onclick=()=>selectView(id));
 function schedule(delay){
   clearTimeout(timer);
   if(+get('poll').value && !request) timer=setTimeout(refresh,delay);
@@ -240,6 +437,7 @@ async function refresh(){
     const banner=get('error');
     banner.textContent='Update failed · '+err.message+' · Retrying on next poll';
     banner.hidden=false;
+    setHealth('ERROR','bad');
   }finally{
     clearTimeout(deadline);
     request=null;
@@ -265,7 +463,7 @@ get('poll').onchange=()=>{
 };
 window.addEventListener('resize',redraw);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',redraw);
-render();
+selectView(view);
 schedule(0);
 </script>
 </html>
