@@ -37,8 +37,9 @@ define Build/Compile
 endef
 
 define Package/pon-track/install
-	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/init.d
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/pon-track $(1)/usr/sbin/pon-track
+	$(INSTALL_BIN) ./files/pon-track.init $(1)/etc/init.d/pon-track
 endef
 
 $(eval $(call BuildPackage,pon-track))

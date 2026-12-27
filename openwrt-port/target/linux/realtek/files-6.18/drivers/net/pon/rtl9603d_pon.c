@@ -133,7 +133,9 @@ struct rtl9603d_pon {
 	/* Native kernel LED triggers (zero hardcoded GPIOs; bound in DTS) */
 	struct rtl9603d_pon_led {
 		struct led_trigger trig;
+		struct delayed_work blink_work;
 		atomic_t state;
+		atomic_t lit;
 		unsigned long blink_ms;
 		bool registered;
 	} led_pon, led_los;
@@ -943,22 +945,27 @@ enum rtl9603d_pon_led_state {
 	PON_LED_ON = 2,
 };
 
+static void rtl9603d_pon_led_blink_work(struct work_struct *work)
+{
+	struct rtl9603d_pon_led *pl =
+		container_of(to_delayed_work(work),
+			     struct rtl9603d_pon_led, blink_work);
+	int lit;
+
+	if (atomic_read(&pl->state) != PON_LED_BLINK)
+		return;
+	lit = !atomic_read(&pl->lit);
+	atomic_set(&pl->lit, lit);
+	led_trigger_event(&pl->trig, lit ? LED_FULL : LED_OFF);
+	schedule_delayed_work(&pl->blink_work, msecs_to_jiffies(pl->blink_ms));
+}
+
 static int rtl9603d_pon_led_activate(struct led_classdev *cdev)
 {
 	struct rtl9603d_pon_led *pl =
 		container_of(cdev->trigger, struct rtl9603d_pon_led, trig);
-	int state = atomic_read(&pl->state);
-	unsigned long on = pl->blink_ms;
-	unsigned long off = pl->blink_ms;
 
-	if (state == PON_LED_ON) {
-		led_set_brightness(cdev, LED_OFF);
-		led_set_brightness(cdev, LED_FULL);
-	} else if (state == PON_LED_BLINK) {
-		led_blink_set(cdev, &on, &off);
-	} else {
-		led_set_brightness(cdev, LED_OFF);
-	}
+	led_set_brightness(cdev, atomic_read(&pl->lit) ? LED_FULL : LED_OFF);
 	return 0;
 }
 
@@ -969,10 +976,12 @@ static void rtl9603d_pon_led_register(struct device *dev,
 {
 	int err;
 
+	INIT_DELAYED_WORK(&pl->blink_work, rtl9603d_pon_led_blink_work);
 	pl->trig.name = name;
 	pl->trig.activate = rtl9603d_pon_led_activate;
 	pl->blink_ms = blink_ms;
 	atomic_set(&pl->state, -1);
+	atomic_set(&pl->lit, 0);
 
 	err = led_trigger_register(&pl->trig);
 	if (err)
@@ -983,6 +992,8 @@ static void rtl9603d_pon_led_register(struct device *dev,
 
 static void rtl9603d_pon_led_unregister(struct rtl9603d_pon_led *pl)
 {
+	atomic_set(&pl->state, PON_LED_OFF);
+	cancel_delayed_work_sync(&pl->blink_work);
 	if (pl->registered) {
 		led_trigger_unregister(&pl->trig);
 		pl->registered = false;
@@ -991,21 +1002,21 @@ static void rtl9603d_pon_led_unregister(struct rtl9603d_pon_led *pl)
 
 static void rtl9603d_pon_led_apply(struct rtl9603d_pon_led *pl, int next)
 {
-	int prev;
-
 	if (!pl->registered)
 		return;
-	prev = atomic_xchg(&pl->state, next);
-	if (prev == next)
+	if (atomic_xchg(&pl->state, next) == next)
 		return;
+	cancel_delayed_work_sync(&pl->blink_work);
 	if (next == PON_LED_ON) {
-		/* Stop any active SW blink timer before latching LED_FULL. */
-		if (prev == PON_LED_BLINK)
-			led_trigger_event(&pl->trig, LED_OFF);
+		atomic_set(&pl->lit, 1);
 		led_trigger_event(&pl->trig, LED_FULL);
 	} else if (next == PON_LED_BLINK) {
-		led_trigger_blink(&pl->trig, pl->blink_ms, pl->blink_ms);
+		atomic_set(&pl->lit, 1);
+		led_trigger_event(&pl->trig, LED_FULL);
+		schedule_delayed_work(&pl->blink_work,
+				      msecs_to_jiffies(pl->blink_ms));
 	} else {
+		atomic_set(&pl->lit, 0);
 		led_trigger_event(&pl->trig, LED_OFF);
 	}
 }

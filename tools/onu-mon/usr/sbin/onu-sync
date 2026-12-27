@@ -39,6 +39,7 @@ read_kv() {
 			ONU_USER=*) user=${line#*=} ;;
 			ONU_KEY=*) key=${line#*=} ;;
 			ONU_TIMEOUT=*) limit=${line#*=} ;;
+			ONU_URL=*) ;;
 			ONU_WAN_IFACE=*) wan_iface=${line#*=} ;;
 			ONU_WAN_INTERVAL=*) wan_interval=${line#*=} ;;
 			ONU_SYNC_TIME=*) sync_time=${line#*=} ;;

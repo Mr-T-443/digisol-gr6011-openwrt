@@ -49,8 +49,30 @@ rc=0
 for sample in 'garbage' '{"schema":1,}' '{"schema":1,"a":bad}' '{"schema":10}' '{"schema":2}' '{"schema":1}
 {}' '{"schema":1}
 '; do run 502; done
-rm "$tmp/dbclient"
+rm -f "$tmp/dbclient"
 run 503
+# HTTP fast-path (ONU_URL) checks
+cat > "$tmp/curl" <<'MOCK'
+#!/bin/sh
+test "$*" = '-fsS --max-time 3 http://192.168.3.1:9100/metrics' || exit 2
+printf '%s\n' "$sample"
+exit "$rc"
+MOCK
+chmod +x "$tmp/curl"
+rc=0
+sample='{"schema":1,"sys":{"load1":"0.10"},"net":{"pon0":{"speed":null}},"pon":{"laser":0},"optics":{"has_ddm":true}}'
+printf 'ONU_URL=http://192.168.3.1:9100/metrics\n' > "$tmp/conf"
+run 200
+rc=1
+run 502
+rc=0
+sample='{"schema":2}'
+run 502
+for badurl in 'ONU_URL=https://192.168.3.1/metrics' 'ONU_URL=http://192.168.3.1:9100/metrics;id' 'ONU_URL=http://user@192.168.3.1/metrics' 'ONU_URL=http://192.168.3.1/metrics?x=1'; do
+    echo "$badurl" > "$tmp/conf"
+    run 503
+done
+rm -f "$tmp/conf" "$tmp/curl"
 test -z "$(ls -A "$tmp/empty")"
 if grep -Ei 'localStorage|sessionStorage|indexedDB|document\.cookie|https?://|innerHTML' "$page"; then exit 1; fi
 sed -n '/^<script>$/,/^<\/script>$/p' "$page" | sed '1d;$d' > "$tmp/page.js"

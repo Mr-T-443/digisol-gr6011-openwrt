@@ -6,13 +6,18 @@
 #define _POSIX_C_SOURCE 200809L
 #include "pon_track.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define PT_SCHEMA_VERSION 1
@@ -865,7 +870,8 @@ static int parse_watch_arg(int argc, char **argv, int *idx)
 	return sec < 1 ? 1 : sec;
 }
 
-static int parse_args(int argc, char **argv, int *watch_sec, int *compact, int *jsonl)
+static int parse_args(int argc, char **argv, int *watch_sec, int *compact,
+		      int *jsonl, const char **serve_addr)
 {
 	int i;
 
@@ -876,12 +882,162 @@ static int parse_args(int argc, char **argv, int *watch_sec, int *compact, int *
 			*compact = 1;
 		} else if (strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--jsonl") == 0) {
 			*jsonl = 1;
+		} else if (strcmp(argv[i], "--serve") == 0 && i + 1 < argc) {
+			*serve_addr = argv[++i];
 		} else {
-			fprintf(stderr, "Usage: pon-track [-w [SEC]] [-c] [-j|--jsonl]\n");
+			fprintf(stderr, "Usage: pon-track [-w [SEC]] [-c] [-j|--jsonl] [--serve IP:PORT]\n");
 			return strcmp(argv[i], "-h") == 0 ? 1 : -1;
 		}
 	}
 	return 0;
+}
+
+static int parse_ipv4_port(const char *spec, struct sockaddr_in *addr)
+{
+	char ip[64];
+	const char *colon = strrchr(spec, ':');
+	size_t iplen;
+	char *end = NULL;
+	long port;
+
+	if (!colon || colon == spec || colon[1] == '\0')
+		return -1;
+	iplen = (size_t)(colon - spec);
+	if (iplen >= sizeof(ip))
+		return -1;
+	memcpy(ip, spec, iplen);
+	ip[iplen] = '\0';
+	port = strtol(colon + 1, &end, 10);
+	if (!end || *end != '\0' || port < 1 || port > 65535)
+		return -1;
+	memset(addr, 0, sizeof(*addr));
+	addr->sin_family = AF_INET;
+	addr->sin_port = htons((uint16_t)port);
+	return inet_pton(AF_INET, ip, &addr->sin_addr) == 1 ? 0 : -1;
+}
+
+static int send_all(int fd, const char *buf, size_t len)
+{
+	size_t off = 0;
+
+	while (off < len) {
+		ssize_t n = send(fd, buf + off, len - off, 0);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (n == 0)
+			return -1;
+		off += (size_t)n;
+	}
+	return 0;
+}
+
+static long render_json_buf(const struct pt_paths *paths, char *body, size_t cap)
+{
+	struct pt_data d;
+	FILE *mem;
+	long blen;
+
+	pt_collect(paths, &d);
+	mem = fmemopen(body, cap, "w");
+	if (!mem)
+		return -1;
+	pt_render_jsonl(&d, mem);
+	blen = ftell(mem);
+	if (fclose(mem) != 0 || blen <= 0 || (size_t)blen >= cap)
+		return -1;
+	return blen;
+}
+
+static void serve_reply(int fd, const struct pt_paths *paths, const char *req)
+{
+	static const char resp_404[] =
+		"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+	static const char resp_405[] =
+		"HTTP/1.0 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+	static const char resp_500[] =
+		"HTTP/1.0 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+	char body[4096];
+	char hdr[256];
+	long blen;
+	int hlen;
+
+	if (strncmp(req, "GET ", 4) != 0) {
+		(void)send_all(fd, resp_405, sizeof(resp_405) - 1);
+		return;
+	}
+	if (strncmp(req + 4, "/metrics ", 9) != 0 &&
+	    strncmp(req + 4, "/ ", 2) != 0) {
+		(void)send_all(fd, resp_404, sizeof(resp_404) - 1);
+		return;
+	}
+	blen = render_json_buf(paths, body, sizeof(body));
+	if (blen < 0) {
+		(void)send_all(fd, resp_500, sizeof(resp_500) - 1);
+		return;
+	}
+	hlen = snprintf(hdr, sizeof(hdr),
+			"HTTP/1.0 200 OK\r\n"
+			"Content-Type: application/json\r\n"
+			"Cache-Control: no-store\r\n"
+			"X-Content-Type-Options: nosniff\r\n"
+			"Content-Length: %ld\r\n"
+			"Connection: close\r\n\r\n", blen);
+	if (hlen > 0 && (size_t)hlen < sizeof(hdr) &&
+	    send_all(fd, hdr, (size_t)hlen) == 0)
+		(void)send_all(fd, body, (size_t)blen);
+}
+
+static void handle_client(int fd, const struct pt_paths *paths)
+{
+	struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+	char req[512];
+	ssize_t n;
+
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	n = recv(fd, req, sizeof(req) - 1, 0);
+	if (n > 0) {
+		req[n] = '\0';
+		serve_reply(fd, paths, req);
+	}
+}
+
+static int run_http_server(const char *spec, const struct pt_paths *paths)
+{
+	struct sockaddr_in addr;
+	int yes = 1;
+	int sfd;
+
+	if (parse_ipv4_port(spec, &addr) != 0) {
+		fprintf(stderr, "pon-track: invalid --serve IP:PORT: %s\n", spec);
+		return 2;
+	}
+	(void)signal(SIGPIPE, SIG_IGN);
+	sfd = socket(AF_INET, SOCK_STREAM, 0);
+	if (sfd < 0)
+		return 1;
+	(void)setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+	if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+	    listen(sfd, 4) != 0) {
+		perror("pon-track --serve");
+		close(sfd);
+		return 1;
+	}
+	for (;;) {
+		int cfd = accept(sfd, NULL, NULL);
+		if (cfd < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		handle_client(cfd, paths);
+		close(cfd);
+	}
+	close(sfd);
+	return 1;
 }
 
 static void render_once(const struct pt_paths *paths, int clear, int compact, int jsonl)
@@ -920,11 +1076,14 @@ int main(int argc, char **argv)
 	int watch_sec = 0;
 	int compact = 0;
 	int jsonl = 0;
-	int rc = parse_args(argc, argv, &watch_sec, &compact, &jsonl);
+	const char *serve_addr = NULL;
+	int rc = parse_args(argc, argv, &watch_sec, &compact, &jsonl, &serve_addr);
 	int clear;
 
 	if (rc != 0)
 		return rc > 0 ? 0 : 2;
+	if (serve_addr)
+		return run_http_server(serve_addr, &pt_default_paths);
 	clear = watch_sec > 0 && isatty(STDOUT_FILENO) && !compact && !jsonl;
 	do {
 		render_once(&pt_default_paths, clear, compact, jsonl);

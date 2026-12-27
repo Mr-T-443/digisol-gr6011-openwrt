@@ -543,6 +543,7 @@ fi
 [ -x "${GR6011_ROOT}/etc/init.d/gr6011-bosa" ] && "${GR6011_ROOT}/etc/init.d/gr6011-bosa" enable
 [ -x "${GR6011_ROOT}/etc/init.d/gr6011-tune" ] && "${GR6011_ROOT}/etc/init.d/gr6011-tune" enable
 [ -x "${GR6011_ROOT}/etc/init.d/oamd" ] && "${GR6011_ROOT}/etc/init.d/oamd" enable
+[ -x "${GR6011_ROOT}/etc/init.d/pon-track" ] && [ "$is_mc" -eq 1 ] && "${GR6011_ROOT}/etc/init.d/pon-track" enable
 [ -x "${GR6011_ROOT}/etc/init.d/odhcpd" ] && "${GR6011_ROOT}/etc/init.d/odhcpd" enable
 [ -c "${GR6011_ROOT}/dev/rtkfxs0" ] && [ -x "${GR6011_ROOT}/etc/init.d/gr6011-dxs-cal" ] && "${GR6011_ROOT}/etc/init.d/gr6011-dxs-cal" enable
 

@@ -17,6 +17,7 @@ host=192.168.3.1
 user=root
 key=/etc/dropbear/onu_mon_ed25519
 limit=3
+url=''
 config=/etc/onu-mon.conf
 if [ -f "$config" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
@@ -26,6 +27,7 @@ if [ -f "$config" ]; then
             ONU_USER=*) user=${line#*=} ;;
             ONU_KEY=*) key=${line#*=} ;;
             ONU_TIMEOUT=*) limit=${line#*=} ;;
+            ONU_URL=*) url=${line#*=} ;;
             *) invalid ;;
         esac
     done < "$config"
@@ -35,22 +37,42 @@ case $user in ''|[!a-zA-Z_]*|*[!a-zA-Z0-9_-]*) invalid ;; esac
 case $key in *[!a-zA-Z0-9_./-]*) invalid ;; /*) ;; *) invalid ;; esac
 case $limit in [1-9]|1[0-9]|20) ;; *) invalid ;; esac
 
-if command -v dbclient >/dev/null; then
-    set -- dbclient -T
-elif command -v ssh >/dev/null; then
-    set -- ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "ConnectTimeout=$limit"
+if [ -n "$url" ]; then
+    case $url in
+        http://[!a-zA-Z0-9]*|*[!a-zA-Z0-9.:/_-]*|*@*|*\?*|*\#*) invalid ;;
+        http://*) ;;
+        *) invalid ;;
+    esac
+    if command -v curl >/dev/null; then
+        raw=$(curl -fsS --max-time "$limit" "$url" 2>/dev/null && printf .) ||
+            fail '502 Bad Gateway' 'ONU HTTP fetch failed or timed out'
+    elif command -v uclient-fetch >/dev/null; then
+        raw=$(uclient-fetch -qO- -T "$limit" "$url" 2>/dev/null && printf .) ||
+            fail '502 Bad Gateway' 'ONU HTTP fetch failed or timed out'
+    elif command -v wget >/dev/null; then
+        raw=$(wget -qO- -T "$limit" "$url" 2>/dev/null && printf .) ||
+            fail '502 Bad Gateway' 'ONU HTTP fetch failed or timed out'
+    else
+        fail '503 Service Unavailable' 'No HTTP client'
+    fi
 else
-    fail '503 Service Unavailable' 'No SSH client'
-fi
-# Use timeout when installed; fall back to ssh ConnectTimeout on stock BusyBox.
-if command -v timeout >/dev/null; then
-    raw=$(timeout -s KILL "$limit" "$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
-        fail '502 Bad Gateway' 'ONU command failed or timed out'
-elif [ "$1" = "ssh" ]; then
-    raw=$("$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
-        fail '502 Bad Gateway' 'ONU command failed or timed out'
-else
-    fail '503 Service Unavailable' 'Missing timeout'
+    if command -v dbclient >/dev/null; then
+        set -- dbclient -T
+    elif command -v ssh >/dev/null; then
+        set -- ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o "ConnectTimeout=$limit"
+    else
+        fail '503 Service Unavailable' 'No SSH client'
+    fi
+    # Use timeout when installed; fall back to ssh ConnectTimeout on stock BusyBox.
+    if command -v timeout >/dev/null; then
+        raw=$(timeout -s KILL "$limit" "$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
+            fail '502 Bad Gateway' 'ONU command failed or timed out'
+    elif [ "$1" = "ssh" ]; then
+        raw=$("$@" -i "$key" "$user@$host" 'pon-track --jsonl' </dev/null 2>/dev/null && printf .) ||
+            fail '502 Bad Gateway' 'ONU command failed or timed out'
+    else
+        fail '503 Service Unavailable' 'Missing timeout'
+    fi
 fi
 data=${raw%.}
 data=${data%'
