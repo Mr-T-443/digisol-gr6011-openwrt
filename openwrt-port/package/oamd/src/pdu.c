@@ -10,7 +10,7 @@ int oam_parse(const uint8_t *frame, uint32_t len, struct oam_pdu *p)
 {
 	unsigned i;
 
-	if (len < OAM_HDR_LEN)
+	if (!frame || !p || len < OAM_HDR_LEN)
 		return -1;
 	for (i = 0; i < 6; i++)
 		if (frame[OAM_OFF_DA + i] != oam_da[i])

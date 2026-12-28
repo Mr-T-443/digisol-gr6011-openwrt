@@ -5,6 +5,70 @@
  * it does and why. */
 #include "link.h"
 
+#define OAM_TX_BACKOFF_MIN_MS  200U
+#define OAM_TX_BACKOFF_MAX_MS  1600U
+#define OAM_TX_BACKOFF_SLOTS   4U
+
+struct tx_backoff {
+	const struct oam_link *link;
+	uint32_t last_ms;
+	uint32_t wait_ms;
+	uint8_t  active;
+};
+
+static struct tx_backoff g_tx_bo[OAM_TX_BACKOFF_SLOTS];
+
+static struct tx_backoff *tx_bo_find(const struct oam_link *l, int create)
+{
+	struct tx_backoff *free_slot = 0;
+	unsigned i;
+
+	for (i = 0; i < OAM_TX_BACKOFF_SLOTS; i++) {
+		if (g_tx_bo[i].link == l)
+			return &g_tx_bo[i];
+		if (!free_slot && !g_tx_bo[i].link)
+			free_slot = &g_tx_bo[i];
+	}
+	if (create && free_slot)
+		free_slot->link = l;
+	return create ? free_slot : 0;
+}
+
+static void tx_bo_reset(const struct oam_link *l)
+{
+	struct tx_backoff *b = tx_bo_find(l, 0);
+
+	if (b) {
+		b->link = 0;
+		b->last_ms = 0;
+		b->wait_ms = 0;
+		b->active = 0;
+	}
+}
+
+static void tx_bo_fail(const struct oam_link *l, uint32_t now_ms)
+{
+	struct tx_backoff *b = tx_bo_find(l, 1);
+
+	if (!b)
+		return;
+	if (!b->active || b->wait_ms < OAM_TX_BACKOFF_MIN_MS)
+		b->wait_ms = OAM_TX_BACKOFF_MIN_MS;
+	else if (b->wait_ms < OAM_TX_BACKOFF_MAX_MS / 2U)
+		b->wait_ms *= 2U;
+	else
+		b->wait_ms = OAM_TX_BACKOFF_MAX_MS;
+	b->last_ms = now_ms;
+	b->active = 1;
+}
+
+static int tx_bo_active(const struct oam_link *l, uint32_t now_ms)
+{
+	struct tx_backoff *b = tx_bo_find(l, 0);
+
+	return b && b->active && (now_ms - b->last_ms < b->wait_ms);
+}
+
 static void l_hw(struct oam_link *l, int rc)
 {
 	if (rc < 0)
@@ -24,6 +88,7 @@ void oam_link_init(struct oam_link *l, unsigned idx, const uint8_t mac[6],
 		l->mac[i] = mac[i];
 	l->hw = hw;
 	l->los = 1;
+	tx_bo_reset(l);
 	oam_disc_init(&l->disc, local);
 }
 
@@ -74,6 +139,8 @@ uint32_t oam_link_max_data(const struct oam_link *l)
 	}
 	if (mine > OAM_MAX_PDU_SIZE)
 		mine = OAM_MAX_PDU_SIZE;
+	if (mine < OAM_HDR_LEN + 4)
+		return 0;
 	/* The header and the FCS are part of the size the ends announce. */
 	return mine - OAM_HDR_LEN - 4;
 }
@@ -93,8 +160,10 @@ static int l_send(struct oam_link *l, uint8_t code, uint32_t len, uint32_t now_m
 	rc = l->hw->send(l->hw->ctx, l->idx, l->txbuf, n);
 	if (rc < 0) {
 		l->cnt.hw_errors++;
+		tx_bo_fail(l, now_ms);
 		return -1;
 	}
+	tx_bo_reset(l);
 	oam_disc_sent(&l->disc, code, now_ms);
 	l->cnt.tx++;
 	if (code == OAM_CODE_INFO)
@@ -167,6 +236,7 @@ static void l_start_over(struct oam_link *l, uint32_t now_ms)
 	for (i = 0; i < l->n_org; i++)
 		if (l->org[i]->reset)
 			l->org[i]->reset(l, l->org[i]->priv);
+	tx_bo_reset(l);
 	l->light_ms = now_ms;
 	l->tried = 0;
 }
@@ -290,6 +360,10 @@ static void l_rx_var(struct oam_link *l, const struct oam_pdu *p, uint32_t now_m
 	uint32_t room = oam_link_max_data(l), n = 0, off = 0;
 
 	l->cnt.rx_var++;
+	if (!room) {
+		l->cnt.unanswered++;
+		return;
+	}
 	while (off + 3 <= p->len && p->data[off] != OAM_BRANCH_END && n + 5 <= room) {
 		out[n++] = p->data[off];
 		out[n++] = p->data[off + 1];
@@ -406,13 +480,18 @@ int oam_link_send_org(struct oam_link *l, const uint8_t *data, uint32_t len,
 	return l_send(l, OAM_CODE_ORG, len, now_ms);
 }
 
+static void l_tick_info(struct oam_link *l, int info_due, uint32_t now_ms)
+{
+	if (info_due && !l->los && !tx_bo_active(l, now_ms))
+		l_send_info(l, 0, 0, now_ms);
+}
+
 void oam_link_tick(struct oam_link *l, uint32_t now_ms)
 {
 	uint32_t lost = l->disc.lost_links;
 	unsigned i;
 
-	if (oam_disc_tick(&l->disc, now_ms) && !l->los)
-		l_send_info(l, 0, 0, now_ms);
+	l_tick_info(l, oam_disc_tick(&l->disc, now_ms), now_ms);
 	if (l->disc.lost_links != lost) {
 		/* Five seconds without the OLT: the registration is taken for
 		 * gone, and the next try makes sure of it. */

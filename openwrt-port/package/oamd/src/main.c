@@ -37,6 +37,10 @@
 #define OAMD_POLL_TIMEOUT_MS	50U
 #define OAMD_LINE_POLL_MS	1000U
 #define OAMD_STATUS_MS		5000U
+#define OAMD_STATUS_FAIL_MAX	3U
+#define OAMD_RECV_ERR_MIN_MS	50U
+#define OAMD_RECV_ERR_MAX_MS	1000U
+#define OAMD_WRITE_MAX_EINTR	8U
 #define OAMD_STATUS_PATH	"/var/run/oamd.status"
 #define OAMD_STATUS_TMP		"/var/run/oamd.status.tmp"
 #define OAMD_LINK_IDX		0U
@@ -56,6 +60,7 @@ static struct oamd_cfg g_cfg;
 
 static int g_trace;
 static int g_active = -1;
+static unsigned g_status_fail;
 static int g_status_dirty = 1;
 static uint32_t g_now;
 static volatile sig_atomic_t g_stop;
@@ -314,6 +319,27 @@ static const char *state_name(void)
 	return "discovery";
 }
 
+static int status_write_all(int fd, const char *buf, size_t total)
+{
+	size_t off = 0;
+	unsigned eintr_cnt = 0;
+
+	while (off < total) {
+		ssize_t w = write(fd, buf + off, total - off);
+
+		if (w > 0) {
+			off += (size_t)w;
+			continue;
+		}
+		if (w < 0 && errno == EINTR && eintr_cnt < OAMD_WRITE_MAX_EINTR) {
+			eintr_cnt++;
+			continue;
+		}
+		return -1;
+	}
+	return 0;
+}
+
 static void status_write(void)
 {
 	struct status_in in;
@@ -350,13 +376,13 @@ static void status_write(void)
 	fd = open(OAMD_STATUS_TMP, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 	if (fd < 0)
 		return;
-	if (write(fd, g_status_buf, n) == (ssize_t)n) {
-		close(fd);
-		if (rename(OAMD_STATUS_TMP, OAMD_STATUS_PATH) != 0)
+	{
+		int ok = (status_write_all(fd, g_status_buf, n) == 0);
+
+		if (close(fd) != 0)
+			ok = 0;
+		if (!ok || rename(OAMD_STATUS_TMP, OAMD_STATUS_PATH) != 0)
 			unlink(OAMD_STATUS_TMP);
-	} else {
-		close(fd);
-		unlink(OAMD_STATUS_TMP);
 	}
 }
 
@@ -376,12 +402,29 @@ static int status_print(void)
 	return 0;
 }
 
+static int line_status_ok(struct rtl9603d_epon_status *s)
+{
+	if (drv_status(s) == 0) {
+		g_status_fail = 0;
+		return 1;
+	}
+	if (g_status_fail < OAMD_STATUS_FAIL_MAX)
+		g_status_fail++;
+	if (g_active == 1 && g_status_fail < OAMD_STATUS_FAIL_MAX)
+		return 0;
+	s->active = 0;
+	s->los = 1;
+	return 1;
+}
+
 static void line_poll(void)
 {
 	struct rtl9603d_epon_status s;
-	int rc = drv_status(&s);
-	int act = (rc == 0 && s.active);
+	int act;
 
+	if (!line_status_ok(&s))
+		return;
+	act = (s.active != 0);
 	if (act != g_active) {
 		say(act ? "EPON port active" : "EPON port inactive: waiting");
 		g_active = act;
@@ -437,6 +480,37 @@ static void on_sig(int sig)
 	g_stop = 1;
 }
 
+static void sleep_ms(unsigned ms)
+{
+	struct timespec req;
+
+	req.tv_sec = (time_t)(ms / 1000U);
+	req.tv_nsec = (long)(ms % 1000U) * 1000000L;
+	while (!g_stop && nanosleep(&req, &req) < 0 && errno == EINTR)
+		;
+}
+
+static void handle_recv_result(int kind, unsigned *backoff_ms)
+{
+	unsigned wait;
+
+	if (kind >= 0) {
+		*backoff_ms = 0;
+		return;
+	}
+	wait = *backoff_ms;
+	if (wait == 0U) {
+		fprintf(stderr, "oamd: drv_recv error: %s (backing off)\n",
+			strerror(-kind));
+		wait = OAMD_RECV_ERR_MIN_MS;
+	} else {
+		wait = (wait < OAMD_RECV_ERR_MAX_MS / 2U) ?
+		       (wait * 2U) : OAMD_RECV_ERR_MAX_MS;
+	}
+	*backoff_ms = wait;
+	sleep_ms(wait);
+}
+
 static void report_unanswered(void)
 {
 	char line[3 * UTIL_KEEP + 64];
@@ -466,6 +540,7 @@ int main(int argc, char **argv)
 	const char *conf_dir = NULL;
 	const char *dev_path = RTL9603D_EPON_DEV_PATH;
 	uint32_t last_tick = 0, last_poll = 0, last_status = 0;
+	unsigned recv_backoff_ms = 0;
 	int i, first = 1;
 
 	for (i = 1; i < argc; i++) {
@@ -598,6 +673,7 @@ int main(int argc, char **argv)
 		int kind = drv_recv(&idx, &ev, g_rx_buf,
 				    (uint32_t)sizeof(g_rx_buf), &len);
 
+		handle_recv_result(kind, &recv_backoff_ms);
 		g_now = now_ms();
 		if (first || g_now - last_poll >= OAMD_LINE_POLL_MS) {
 			last_poll = g_now;
