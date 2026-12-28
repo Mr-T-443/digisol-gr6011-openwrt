@@ -5,14 +5,16 @@
 #
 # Probes the primary L3 device directly (ping -I <l3_device>) so failover
 # triggers on both link-down (instant fallback) and blackholed sessions
-# (after fail_threshold consecutive failures). Installs a low-metric (default 5)
+# (after fail_threshold consecutive failures). Supports both PPPoE and
+# non-PPPoE DHCP/static primary interfaces (resolving l3_device and gateway
+# via ubus/ifstatus with ip-route fallback). Installs a low-metric (default 5)
 # default route via the backup interface, and holds it until pass_threshold
 # consecutive probes succeed on primary (hysteresis) or backup disconnects.
 #
 # Usage:
-#   wan-failover daemon   Run continuous monitor loop (for procd)
-#   wan-failover check    Run one evaluation cycle and exit
-#   wan-failover status   Print current failover state and counters
+#   wan-failover daemon          Run continuous monitor loop (for procd)
+#   wan-failover check           Run one evaluation cycle and exit
+#   wan-failover status [--json] Print current failover state and counters
 
 set -u
 
@@ -22,6 +24,7 @@ STATE_FILE="${RUN_DIR}/wan-failover.state"
 LOCK_FILE="${RUN_DIR}/wan-failover.lock"
 
 UBUS_BIN="${WAN_FAILOVER_UBUS:-ubus}"
+IFSTATUS_BIN="${WAN_FAILOVER_IFSTATUS:-ifstatus}"
 JSONFILTER_BIN="${WAN_FAILOVER_JSONFILTER:-jsonfilter}"
 IP_BIN="${WAN_FAILOVER_IP:-ip}"
 PING_BIN="${WAN_FAILOVER_PING:-ping}"
@@ -66,6 +69,37 @@ is_safe_iface() {
 	esac
 }
 
+is_p2p_proto() {
+	case "$1" in
+		''|pppoe|ppp|pppoa|3g|qmi|ncm|mbim|wwan) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+is_valid_gw() {
+	case "$1" in
+		''|0.0.0.0) return 1 ;;
+		*[!0-9.]*) return 1 ;;
+		*.*.*.*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+json_escape() {
+	printf '%s' "$1" | awk '
+		BEGIN { ORS = "" }
+		{
+			if (NR > 1) printf "\\n"
+			gsub(/\\/, "\\\\")
+			gsub(/"/, "\\\"")
+			gsub(/\t/, "\\t")
+			gsub(/\r/, "\\r")
+			gsub(/[\001-\037]/, "")
+			printf "%s", $0
+		}
+	'
+}
+
 load_cfg() {
 	CFG_ENABLED="${WAN_FAILOVER_ENABLED:-$(uci_get wan_failover.main.enabled 1)}"
 	CFG_PRIMARY="${WAN_FAILOVER_PRIMARY:-$(uci_get wan_failover.main.primary_iface wan)}"
@@ -107,6 +141,8 @@ read_state() {
 	ST_FAIL_COUNT=0
 	ST_PASS_COUNT=0
 	ST_PRIMARY_DEV=""
+	ST_PRIMARY_PROTO=""
+	ST_PRIMARY_GW=""
 	ST_BACKUP_DEV=""
 	ST_REASON="init"
 
@@ -120,6 +156,8 @@ read_state() {
 			fail_count) is_uint "$v" && ST_FAIL_COUNT="$v" ;;
 			pass_count) is_uint "$v" && ST_PASS_COUNT="$v" ;;
 			primary_dev) ST_PRIMARY_DEV="$v" ;;
+			primary_proto) ST_PRIMARY_PROTO="$v" ;;
+			primary_gw) ST_PRIMARY_GW="$v" ;;
 			backup_dev) ST_BACKUP_DEV="$v" ;;
 			reason) ST_REASON="$v" ;;
 		esac
@@ -137,6 +175,8 @@ override_gw=${ST_OVERRIDE_GW}
 fail_count=${ST_FAIL_COUNT}
 pass_count=${ST_PASS_COUNT}
 primary_dev=${ST_PRIMARY_DEV}
+primary_proto=${ST_PRIMARY_PROTO}
+primary_gw=${ST_PRIMARY_GW}
 backup_dev=${ST_BACKUP_DEV}
 reason=${ST_REASON}
 EOF
@@ -160,16 +200,22 @@ extract_gw_from_ip_route() {
 query_iface() {
 	iface="$1"
 	QI_UP=0
+	QI_PROTO=""
 	QI_DEV=""
 	QI_GW=""
 
 	raw=$("$UBUS_BIN" call "network.interface.${iface}" status 2>/dev/null || true)
+	if [ -z "$raw" ] && command -v "$IFSTATUS_BIN" >/dev/null 2>&1; then
+		raw=$("$IFSTATUS_BIN" "$iface" 2>/dev/null || true)
+	fi
 	[ -n "$raw" ] || return 0
 
 	up_val=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.up' 2>/dev/null | head -n1 || true)
 	if [ "$up_val" = "true" ]; then
 		QI_UP=1
 	fi
+
+	QI_PROTO=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.proto' 2>/dev/null | head -n1 || true)
 
 	QI_DEV=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.l3_device' 2>/dev/null | head -n1 || true)
 	if [ -z "$QI_DEV" ]; then
@@ -179,9 +225,14 @@ query_iface() {
 		QI_DEV=""
 	fi
 
-	QI_GW=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.route[@.target="0.0.0.0" && @.mask=0].nexthop' 2>/dev/null | head -n1 || true)
-	if [ -z "$QI_GW" ] && [ -n "$QI_DEV" ]; then
-		QI_GW=$(extract_gw_from_ip_route "$QI_DEV")
+	gw_cand=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.route[@.target="0.0.0.0" && @.mask=0].nexthop' 2>/dev/null | head -n1 || true)
+	if is_valid_gw "$gw_cand"; then
+		QI_GW="$gw_cand"
+	elif [ -n "$QI_DEV" ]; then
+		gw_cand=$(extract_gw_from_ip_route "$QI_DEV")
+		if is_valid_gw "$gw_cand"; then
+			QI_GW="$gw_cand"
+		fi
 	fi
 }
 
@@ -266,18 +317,25 @@ check_once() {
 
 	query_iface "$CFG_PRIMARY"
 	p_up="$QI_UP"
+	p_proto="$QI_PROTO"
 	p_dev="$QI_DEV"
+	p_gw="$QI_GW"
 	ST_PRIMARY_DEV="$p_dev"
+	ST_PRIMARY_PROTO="$p_proto"
+	ST_PRIMARY_GW="$p_gw"
 
 	query_iface "$CFG_BACKUP"
 	b_up="$QI_UP"
+	b_proto="$QI_PROTO"
 	b_dev="$QI_DEV"
 	b_gw="$QI_GW"
 	ST_BACKUP_DEV="$b_dev"
 
 	backup_ready=0
 	if [ "$b_up" -eq 1 ] && [ -n "$b_dev" ]; then
-		backup_ready=1
+		if is_p2p_proto "$b_proto" || [ -n "$b_gw" ]; then
+			backup_ready=1
+		fi
 	fi
 
 	# If override is active but backup disconnected, clean up override route immediately.
@@ -313,6 +371,28 @@ check_once() {
 			fi
 			ST_MODE="degraded"
 			ST_REASON="both_down"
+		fi
+		write_state
+		return 0
+	fi
+
+	# Non-PPPoE (e.g. DHCP/static) primary up without a valid gateway: safe fallback.
+	if ! is_p2p_proto "$p_proto" && [ -z "$p_gw" ]; then
+		ST_FAIL_COUNT="$CFG_FAIL_THRESHOLD"
+		ST_PASS_COUNT=0
+		if [ "$backup_ready" -eq 1 ]; then
+			if [ "$ST_OVERRIDE_ACTIVE" -ne 1 ] || [ "$ST_OVERRIDE_DEV" != "$b_dev" ] || [ "$ST_OVERRIDE_GW" != "$b_gw" ]; then
+				enter_backup "primary_no_gateway" "$b_dev" "$b_gw" || true
+			else
+				ST_MODE="backup"
+				ST_REASON="primary_no_gateway"
+			fi
+		else
+			if [ "$ST_OVERRIDE_ACTIVE" -eq 1 ]; then
+				remove_override_route
+			fi
+			ST_MODE="degraded"
+			ST_REASON="primary_no_gateway"
 		fi
 		write_state
 		return 0
@@ -380,13 +460,30 @@ check_once() {
 show_status() {
 	load_cfg || return 2
 	read_state
-	printf 'mode=%s\nprimary_iface=%s\nprimary_dev=%s\nbackup_iface=%s\nbackup_dev=%s\n' \
-		"$ST_MODE" "$CFG_PRIMARY" "$ST_PRIMARY_DEV" "$CFG_BACKUP" "$ST_BACKUP_DEV"
+	printf 'mode=%s\nprimary_iface=%s\nprimary_dev=%s\nprimary_proto=%s\nprimary_gw=%s\nbackup_iface=%s\nbackup_dev=%s\n' \
+		"$ST_MODE" "$CFG_PRIMARY" "$ST_PRIMARY_DEV" "$ST_PRIMARY_PROTO" "$ST_PRIMARY_GW" "$CFG_BACKUP" "$ST_BACKUP_DEV"
 	printf 'override_active=%s\noverride_metric=%s\noverride_dev=%s\noverride_gw=%s\nbackup_metric=%s\n' \
 		"$ST_OVERRIDE_ACTIVE" "$CFG_OVERRIDE_METRIC" "$ST_OVERRIDE_DEV" "$ST_OVERRIDE_GW" "$CFG_BACKUP_METRIC"
 	printf 'fail_count=%s/%s\npass_count=%s/%s\npoll_s=%s\nprobe_targets=%s\nreason=%s\n' \
 		"$ST_FAIL_COUNT" "$CFG_FAIL_THRESHOLD" "$ST_PASS_COUNT" "$CFG_PASS_THRESHOLD" \
 		"$CFG_POLL_S" "$CFG_PROBE_TARGETS" "$ST_REASON"
+}
+
+show_status_json() {
+	load_cfg || return 2
+	read_state
+	j_mode=$(json_escape "$ST_MODE")
+	j_primary=$(json_escape "$CFG_PRIMARY")
+	j_backup=$(json_escape "$CFG_BACKUP")
+	j_reason=$(json_escape "$ST_REASON")
+	j_pdev=$(json_escape "$ST_PRIMARY_DEV")
+	j_pproto=$(json_escape "$ST_PRIMARY_PROTO")
+	j_pgw=$(json_escape "$ST_PRIMARY_GW")
+	j_bdev=$(json_escape "$ST_BACKUP_DEV")
+	printf '{"mode":"%s","primary_iface":"%s","backup_iface":"%s","override_active":%s,"fail_count":%s,"pass_count":%s,"reason":"%s","override_metric":%s,"primary_dev":"%s","primary_proto":"%s","primary_gw":"%s","backup_dev":"%s"}\n' \
+		"$j_mode" "$j_primary" "$j_backup" "$ST_OVERRIDE_ACTIVE" \
+		"$ST_FAIL_COUNT" "$ST_PASS_COUNT" "$j_reason" "$CFG_OVERRIDE_METRIC" \
+		"$j_pdev" "$j_pproto" "$j_pgw" "$j_bdev"
 }
 
 DAEMON_CLEANED=0
@@ -437,19 +534,34 @@ run_daemon() {
 }
 
 usage() {
-	printf 'Usage: %s {daemon|check|status}\n' "$0" >&2
+	printf 'Usage: %s {daemon|check|status [--json]}\n' "$0" >&2
 }
 
-if [ "$#" -gt 1 ]; then
-	usage
-	exit 2
-fi
-
-case "${1:-status}" in
-	daemon) run_daemon ;;
-	check) check_once ;;
-	status) show_status ;;
-	-h|--help) usage; exit 0 ;;
+cmd="${1:-status}"
+case "$cmd" in
+	daemon)
+		[ "$#" -le 1 ] || { usage; exit 2; }
+		run_daemon
+		;;
+	check)
+		[ "$#" -le 1 ] || { usage; exit 2; }
+		check_once
+		;;
+	status)
+		if [ "$#" -le 1 ]; then
+			show_status
+		elif [ "$#" -eq 2 ] && [ "$2" = "--json" ]; then
+			show_status_json
+		else
+			usage
+			exit 2
+		fi
+		;;
+	-h|--help)
+		[ "$#" -le 1 ] || { usage; exit 2; }
+		usage
+		exit 0
+		;;
 	*)
 		usage
 		exit 2

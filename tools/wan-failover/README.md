@@ -5,12 +5,29 @@ Procd-managed with RAM-only runtime state under `/var/run` (zero flash writes).
 
 ## How It Works
 
-1. **Direct primary probing**: Queries `ubus call network.interface.<primary> status` for `up` and `l3_device` (works for both PPPoE `pppoe-wan` and DHCP interfaces such as `wan_r3`), then runs `ping -I <l3_device>` against configurable probe targets (`1.1.1.1 9.9.9.9 8.8.8.8`).
-2. **Instant link-down fallback**: If the primary interface is down (`up != true` or no `l3_device`) and the backup interface (`wwan`, normally at metric `100`) is up, immediately installs a default route override at metric `5` via the backup gateway/device.
-3. **Blackhole detection**: If the primary interface is up but all probe targets fail for `fail_threshold` consecutive polls (default `3` x `10s` = `30s`), installs the metric `5` override route via the backup interface.
+1. **Direct primary probing**: Queries `ubus call network.interface.<primary> status` (falling back to `ifstatus <primary>`) for `up`, `proto`, `l3_device`, and default route `nexthop` (with `ip -4 route show default dev <l3_device>` fallback), then runs `ping -I <l3_device>` against configurable probe targets (`1.1.1.1 9.9.9.9 8.8.8.8`).
+2. **Instant link-down & missing-gateway fallback**: If the primary interface is down (`up != true` or no `l3_device`), or if a non-PPPoE primary (e.g. `proto=dhcp`) is up without a valid IPv4 gateway, immediately installs a default route override at metric `5` via the backup gateway/device.
+3. **Blackhole detection**: If the primary interface is up (and has a gateway when non-PPPoE) but all probe targets fail for `fail_threshold` consecutive polls (default `3` x `10s` = `30s`), installs the metric `5` override route via the backup interface.
 4. **Failback hysteresis**: While on backup, primary probes continue directly on `<l3_device>`. Failback removes the metric `5` override only after `pass_threshold` consecutive passing polls (default `12` x `10s` = `2 min` steady WAN), preventing oscillation onto a flaky link. Any probe failure resets the recovery counter.
 5. **Clean teardown & backup-drop recovery**: Removes the metric `5` override immediately if the backup interface disconnects or when the daemon stops (`INT`/`TERM`/`HUP`/`EXIT` trap).
 6. **Hooks**: On failover, failback, or backup-disconnect cleanup, invokes `chronyc onoffline` and `/usr/sbin/onu-sync auto` if executable.
+
+## Primary Profiles: PPPoE (`wan`) vs DHCP (`wan_r3`)
+
+| Profile | `primary_iface` | OpenWrt `proto` | Typical `l3_device` | Gateway Resolution & Safety |
+| --- | --- | --- | --- | --- |
+| **PPPoE (default)** | `wan` | `pppoe` | `pppoe-wan` | Point-to-point link; probes directly via `ping -I pppoe-wan` even if `nexthop` is `0.0.0.0` or omitted. |
+| **DHCP upstream** | `wan_r3` | `dhcp` | `eth1` / VLAN dev | Resolves `l3_device` and gateway from `ubus`/`ifstatus` (or `ip -4 route show default`); if up with no valid gateway (`""` or `0.0.0.0`), triggers safe `primary_no_gateway` fallback instead of blind probing. |
+
+Example UCI switch to DHCP `wan_r3` primary (no script edits required):
+
+```sh
+uci set wan_failover.main=wan_failover
+uci set wan_failover.main.primary_iface='wan_r3'
+uci set wan_failover.main.backup_iface='wwan'
+uci commit wan_failover
+/etc/init.d/wan-failover restart
+```
 
 ## Install on OpenWrt
 
@@ -50,9 +67,16 @@ Settings can be overridden via UCI (`/etc/config/wan_failover`, section `main`) 
 ## CLI Subcommands
 
 ```sh
-wan-failover daemon   # Run continuous monitor loop (used by procd)
-wan-failover check    # Run one evaluation cycle and exit
-wan-failover status   # Print current state, devices, override status, and counters
+wan-failover daemon          # Run continuous monitor loop (used by procd)
+wan-failover check           # Run one evaluation cycle and exit
+wan-failover status          # Print human-readable key=value state and counters
+wan-failover status --json   # Print strict single-line JSON status object
+```
+
+Example `wan-failover status --json` output:
+
+```json
+{"mode":"primary","primary_iface":"wan_r3","backup_iface":"wwan","override_active":0,"fail_count":0,"pass_count":0,"reason":"primary_healthy","override_metric":5,"primary_dev":"eth1","primary_proto":"dhcp","primary_gw":"192.168.10.1","backup_dev":"phy0-sta0"}
 ```
 
 ## Offline Verification
