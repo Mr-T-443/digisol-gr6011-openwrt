@@ -354,5 +354,26 @@ assert_eq "$(cat "$TMP/rpt_zero.err")" "" "gate0=0 is divide-safe and silent"
 assert_eq "$(get_state mode)" "monitoring" "gate0=0 stays monitoring"
 assert_eq "$(get_state last_not_force_rpt)" "3" "gate0=0 still records last_not_force_rpt"
 
+# 20. Raw 0x036104 hex decode shifts [31:16] (NOT_FORCE_RPT), never leaks low bits.
+setup_env
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<'EOF'
+0x036104: 0x0000ff00
+EOF
+cat > "$TMP/env/sys/devices/platform/1b040000.pon/epon_status" <<'EOF'
+cnt_032ea8 reg_ack=1 rpt0=500 gate0=1000 reg_req=1
+EOF
+set_time 100; write_oamd 0 0 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+assert_eq "$(get_state last_not_force_rpt)" "0" "raw 0x036104=0x0000ff00 decodes not_force_rpt=0"
+
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<'EOF'
+0x036104: 0x00016500
+EOF
+set_time 110; write_oamd 0 1 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+assert_eq "$(get_state last_not_force_rpt)" "1" "raw 0x036104=0x00016500 decodes not_force_rpt=1"
+
 printf '\nSUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

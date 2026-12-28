@@ -218,19 +218,19 @@ parse_rpt_file() {
 				;;
 			*gate_ana*|*036104*|*EPON_GATE_ANA_CNT*)
 				if [ "$RPT_HAVE_NFR" -eq 0 ]; then
-					v=$(printf '%s\n' "$line" | sed -n 's/.*\(?:gate_ana\|0x036104\|EPON_GATE_ANA_CNT\)[= ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
-					if [ -z "$v" ]; then
-						v=$(printf '%s\n' "$line" | sed -n 's/.*0x036104[=: ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
-					fi
+					v=$(printf '%s\n' "$line" | sed -n 's/.*0x036104[=: ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
 					if [ -z "$v" ]; then
 						v=$(printf '%s\n' "$line" | sed -n 's/.*gate_ana[=: ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
+					fi
+					if [ -z "$v" ]; then
+						v=$(printf '%s\n' "$line" | sed -n 's/.*EPON_GATE_ANA_CNT[=: ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
 					fi
 					case "$v" in
 						0x[0-9A-Fa-f]*)
 							hex="${v#0x}"
 							case "$hex" in
 								''|*[!0-9A-Fa-f]*) ;;
-								*) CUR_NOT_FORCE_RPT=$((v)); RPT_HAVE_NFR=1 ;;
+								*) CUR_NOT_FORCE_RPT=$(((v >> 16) & 65535)); RPT_HAVE_NFR=1 ;;
 							esac
 							;;
 						*)
