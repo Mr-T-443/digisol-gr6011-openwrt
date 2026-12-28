@@ -162,8 +162,8 @@ static void discovery(void)
 		assert(!g_ctc.version && g_ctc.auth == CTC_AUTH_OK);
 	}
 	assert(g_link.disc.completions == 1);
-	assert(ctc_pdu(&g_link, &g_ctc, get, sizeof get, out, sizeof out, 0) == 0);
-	assert(g_ctc.cnt.get_unknown == 1 && g_ctc.auth == CTC_AUTH_OK);
+	assert(ctc_pdu(&g_link, &g_ctc, get, sizeof get, out, sizeof out, 0) == 9);
+	assert(g_ctc.cnt.get_unknown == 0 && g_ctc.auth == CTC_AUTH_OK);
 }
 
 static void poll_and_dereg(void)
