@@ -96,16 +96,19 @@ const sandbox={document:{getElementById:id=>elements[id]??=element(),createEleme
   fetch:async()=>response};
 const run=source=>vm.runInNewContext(source,sandbox);
 run(require('fs').readFileSync(process.argv[2],'utf8'));
-function reading(i){
+function reading(i,antiflap){
   const port={rx_bytes:i*1000000,tx_bytes:0,rx_packets:i*100,tx_packets:0};
-  return {ok:true,json:async()=>({schema:1,thermal:{soc_mc:null},
+  const body={schema:1,thermal:{soc_mc:null},
     sys:{cpu_user:i,cpu_idle:3*i,cpu_sys:0,cpu_iowait:0,cpu_irq:0,cpu_softirq:0},
-    net:{pon0:port,eth0:{...port,rx_packets:i}}})};
+    net:{pon0:port,eth0:{...port,rx_packets:i}}};
+  if(antiflap!==undefined) body.antiflap=antiflap;
+  return {ok:true,json:async()=>body};
 }
 (async()=>{
   response=reading(0);
   await run('refresh()');
   assert.equal(run('fmt(previous.soc)'),'--');
+  assert.equal(elements.antiflap.hidden,true);
   for(response of [{ok:false,status:502},{ok:false,status:503},{ok:true,json:()=>JSON.parse('{')}]){
     await run('refresh()');
     assert.equal(elements.error.hidden,false);
@@ -118,11 +121,45 @@ function reading(i){
   assert.equal(run('previous.cpu'),25);
   assert.equal(run('previous.pon0'),8);
   assert.equal(run('previous.bypass'),99);
+  /* Antiflap malformed, monitoring, cooldown-parked, and latched-parked states */
+  for(const bad of [null,{mode:123,latched:'bad',trips:'x'},{present:false,mode:null}]){
+    time+=1000;
+    response=reading(2,bad);
+    await run('refresh()');
+    assert.equal(elements.antiflap.hidden,true);
+  }
+  time+=1000;
+  response=reading(3,{present:true,mode:'monitoring',latched:false,trips:0,max_trips:3,
+    flaps_short:1,flaps_long:2,retry_in_s:null,reason:'none'});
+  await run('refresh()');
+  assert.equal(elements.antiflap.hidden,true);
+  time+=1000;
+  response=reading(4,{present:true,mode:'parked',latched:false,trips:1,max_trips:3,
+    flaps_short:5,flaps_long:5,retry_in_s:185,reason:'short_window_5_in_120s'});
+  await run('refresh()');
+  assert.equal(elements.antiflap.hidden,false);
+  assert.equal(elements.antiflap.className,'warn');
+  assert.ok(elements.antiflap.textContent.includes('COOLDOWN'));
+  assert.ok(elements.antiflap.textContent.includes('3m 5s'));
+  assert.ok(elements.antiflap.textContent.includes('short_window_5_in_120s'));
+  assert.equal(elements.status.textContent,'PARKED');
+  assert.equal(elements.status.className,'badge warn');
+  time+=1000;
+  response=reading(5,{present:true,mode:'parked',latched:true,trips:3,max_trips:3,
+    flaps_short:5,flaps_long:12,retry_in_s:null,reason:'short_window_5_in_120s'});
+  await run('refresh()');
+  assert.equal(elements.antiflap.hidden,false);
+  assert.equal(elements.antiflap.className,'bad');
+  assert.ok(elements.antiflap.textContent.includes('LATCHED OFF'));
+  assert.ok(elements.antiflap.textContent.includes('unpark'));
+  assert.equal(elements.status.textContent,'PARKED (LATCHED)');
+  assert.equal(elements.status.className,'badge bad');
   run('points.push(...Array(70).fill(previous)); render()');
   assert.equal(run('points.length'),60);
   elements.clear.onclick();
   assert.equal(run('points.length'),0);
   assert.equal(run('previous'),null);
+  assert.equal(elements.antiflap.hidden,true);
 })().catch(err=>{console.error(err);process.exitCode=1;});
 JS
 fi

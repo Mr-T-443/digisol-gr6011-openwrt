@@ -23,6 +23,7 @@
 #define PT_SCHEMA_VERSION 1
 #define PT_EPON_SYSFS_PATH "/sys/devices/platform/1b700000.pon/epon_status"
 #define PT_EPON_DEBUGFS_PATH "/sys/kernel/debug/rtl9603d-pon/epon_status"
+#define PT_ANTIFLAP_STATE_PATH "/var/run/gr6011-antiflap.state"
 
 /* 100 * log10(1 + i/16) rounded, i=0..16 for integer-only dBm*10 conversion. */
 static const int16_t log16_x100[17] = {
@@ -123,6 +124,44 @@ static int parse_u32(const char *s, uint32_t *out)
 		return 0;
 	*out = (uint32_t)v;
 	return 1;
+}
+
+static int parse_u64_exact(const char *s, uint64_t *out)
+{
+	char *end = NULL;
+	unsigned long long v;
+
+	if (!s || !isdigit((unsigned char)s[0]))
+		return 0;
+	errno = 0;
+	v = strtoull(s, &end, 10);
+	if (errno != 0 || !end || *end != '\0')
+		return 0;
+	*out = (uint64_t)v;
+	return 1;
+}
+
+static int parse_u32_exact(const char *s, uint32_t *out)
+{
+	uint64_t v = 0;
+
+	if (!parse_u64_exact(s, &v) || v > UINT32_MAX)
+		return 0;
+	*out = (uint32_t)v;
+	return 1;
+}
+
+static int parse_bool_flag(const char *s, int *out)
+{
+	if (strcmp(s, "0") == 0 || strcmp(s, "false") == 0) {
+		*out = 0;
+		return 1;
+	}
+	if (strcmp(s, "1") == 0 || strcmp(s, "true") == 0) {
+		*out = 1;
+		return 1;
+	}
+	return 0;
 }
 
 static int read_str(const char *path, char *buf, size_t n)
@@ -410,6 +449,119 @@ static void parse_stat(const char *path, struct pt_data *d)
 	fclose(fp);
 }
 
+static int parse_af_u32_field(const char *k, const char *v, const char *name,
+			      uint32_t *out, uint16_t *flags, uint16_t bit)
+{
+	if (strcmp(k, name) != 0)
+		return 0;
+	if (!parse_u32_exact(v, out))
+		return 0;
+	*flags |= bit;
+	return 1;
+}
+
+static int parse_af_u32_kv(const char *k, const char *v, struct pt_antiflap *af)
+{
+	if (parse_af_u32_field(k, v, "trips", &af->trips, &af->flags, PT_AF_TRIPS))
+		return 1;
+	if (parse_af_u32_field(k, v, "max_trips", &af->max_trips, &af->flags, PT_AF_MAX_TRIPS))
+		return 1;
+	if (parse_af_u32_field(k, v, "short_count", &af->flaps_short, &af->flags, PT_AF_FLAPS_SHORT))
+		return 1;
+	if (parse_af_u32_field(k, v, "flaps_short", &af->flaps_short, &af->flags, PT_AF_FLAPS_SHORT))
+		return 1;
+	if (parse_af_u32_field(k, v, "long_count", &af->flaps_long, &af->flags, PT_AF_FLAPS_LONG))
+		return 1;
+	return parse_af_u32_field(k, v, "flaps_long", &af->flaps_long, &af->flags, PT_AF_FLAPS_LONG);
+}
+
+static int parse_af_retry_kv(const char *k, const char *v, struct pt_antiflap *af)
+{
+	if (strcmp(k, "retry_at") == 0) {
+		if (!parse_u64_exact(v, &af->retry_at))
+			return 0;
+		af->flags |= PT_AF_RETRY_AT;
+		return 1;
+	}
+	if (strcmp(k, "retry_in_s") == 0) {
+		if (!parse_u64_exact(v, &af->retry_in_s))
+			return 0;
+		af->flags |= PT_AF_RETRY_IN;
+		return 1;
+	}
+	return 0;
+}
+
+static int parse_af_misc_kv(const char *k, const char *v, struct pt_antiflap *af)
+{
+	if (strcmp(k, "mode") == 0) {
+		copy_str(af->mode, sizeof(af->mode), v);
+		af->flags |= PT_AF_MODE;
+		return 1;
+	}
+	if (strcmp(k, "reason") == 0) {
+		copy_str(af->reason, sizeof(af->reason), v);
+		af->flags |= PT_AF_REASON;
+		return 1;
+	}
+	if (strcmp(k, "latched") == 0) {
+		if (!parse_bool_flag(v, &af->latched))
+			return 0;
+		af->flags |= PT_AF_LATCHED;
+		return 1;
+	}
+	return parse_af_retry_kv(k, v, af);
+}
+
+static int parse_antiflap_line(const char *line, struct pt_data *d)
+{
+	struct pt_antiflap *af = &d->antiflap;
+	const char *eq = strchr(line, '=');
+	char key[24];
+	const char *val;
+	size_t klen;
+
+	if (!eq || eq == line)
+		return 0;
+	klen = (size_t)(eq - line);
+	if (klen >= sizeof(key))
+		return 0;
+	memcpy(key, line, klen);
+	key[klen] = '\0';
+	val = eq + 1;
+	if (val[0] == '\0')
+		return 0;
+	if (parse_af_u32_kv(key, val, af))
+		return 1;
+	return parse_af_misc_kv(key, val, af);
+}
+
+static int af_needs_retry_calc(const struct pt_antiflap *af, int has_uptime)
+{
+	if (!has_uptime || (af->flags & PT_AF_RETRY_IN) != 0)
+		return 0;
+	if ((af->flags & PT_AF_MODE) == 0 || strcmp(af->mode, "parked") != 0)
+		return 0;
+	if ((af->flags & PT_AF_LATCHED) != 0 && af->latched)
+		return 0;
+	return (af->flags & PT_AF_RETRY_AT) != 0 && af->retry_at > 0;
+}
+
+static void parse_antiflap(const char *path, struct pt_data *d)
+{
+	struct pt_antiflap *af = &d->antiflap;
+	int matched = 0;
+
+	if (!read_file_lines(path, parse_antiflap_line, d, &matched) || !matched)
+		return;
+	af->present = 1;
+	if (af_needs_retry_calc(af, d->has_uptime)) {
+		af->retry_in_s = af->retry_at > d->uptime_s ?
+			af->retry_at - d->uptime_s : 0;
+		af->flags |= PT_AF_RETRY_IN;
+	}
+}
+
 static void read_one_net_stat(const char *dir, const char *leaf,
 			      uint64_t *out, uint8_t *mask, uint8_t bit)
 {
@@ -547,6 +699,7 @@ void pt_collect_ex(const struct pt_paths *p, const char *epon_fallback,
 	parse_uptime(p->uptime, d);
 	parse_loadavg(p->loadavg, d);
 	parse_stat(p->stat, d);
+	parse_antiflap(p->antiflap_state, d);
 }
 
 void pt_collect(const struct pt_paths *p, struct pt_data *d)
@@ -569,6 +722,49 @@ static void fmt_dbm(int32_t uw, char *buf, size_t n)
 		snprintf(buf, n, "no-signal");
 	else
 		snprintf(buf, n, "%s%d.%d dBm", neg ? "-" : "+", mag / 10, mag % 10);
+}
+
+static void render_af_prefix(const struct pt_antiflap *af, const char *mode, FILE *out)
+{
+	fprintf(out, "Anti-Flap       : %s (", mode);
+	if (strcmp(mode, "parked") != 0)
+		return;
+	if ((af->flags & PT_AF_LATCHED) != 0 && af->latched)
+		fputs("LATCHED OFF, ", out);
+	else if ((af->flags & PT_AF_RETRY_IN) != 0)
+		fprintf(out, "cooldown %" PRIu64 "s, ", af->retry_in_s);
+	else
+		fputs("cooldown, ", out);
+}
+
+static void render_antiflap_full(const struct pt_antiflap *af, FILE *out)
+{
+	const char *mode = (af->flags & PT_AF_MODE) ? af->mode : "unknown";
+	const char *reason = (af->flags & PT_AF_REASON) ? af->reason : "-";
+
+	render_af_prefix(af, mode, out);
+	if ((af->flags & PT_AF_TRIPS) != 0) {
+		if ((af->flags & PT_AF_MAX_TRIPS) != 0)
+			fprintf(out, "trips %u/%u, ", af->trips, af->max_trips);
+		else
+			fprintf(out, "trips %u, ", af->trips);
+	}
+	if ((af->flags & PT_AF_FLAPS_SHORT) != 0 && (af->flags & PT_AF_FLAPS_LONG) != 0)
+		fprintf(out, "flaps %u/%u, ", af->flaps_short, af->flaps_long);
+	fprintf(out, "reason %s)\n", reason);
+}
+
+static void render_antiflap_compact(const struct pt_antiflap *af, FILE *out)
+{
+	const char *mode = (af->flags & PT_AF_MODE) ? af->mode : "unknown";
+
+	fprintf(out, " antiflap=%s", mode);
+	if (strcmp(mode, "parked") != 0)
+		return;
+	if ((af->flags & PT_AF_LATCHED) && af->latched)
+		fputs("(latched)", out);
+	else if (af->flags & PT_AF_RETRY_IN)
+		fprintf(out, "(%" PRIu64 "s)", af->retry_in_s);
 }
 
 void pt_render_full(const struct pt_data *d, FILE *out)
@@ -610,6 +806,8 @@ void pt_render_full(const struct pt_data *d, FILE *out)
 	fprintf(out, "Memory          : Free %u.%u MiB | Avail %u.%u MiB\n",
 		d->mem_free_kb / 1024U, ((d->mem_free_kb % 1024U) * 10U) / 1024U,
 		d->mem_avail_kb / 1024U, ((d->mem_avail_kb % 1024U) * 10U) / 1024U);
+	if (d->antiflap.present)
+		render_antiflap_full(&d->antiflap, out);
 }
 
 void pt_render_compact(const struct pt_data *d, FILE *out)
@@ -618,12 +816,15 @@ void pt_render_compact(const struct pt_data *d, FILE *out)
 
 	fmt_dbm(d->tx_uw, txdb, sizeof(txdb));
 	fmt_dbm(d->rx_uw, rxdb, sizeof(rxdb));
-	fprintf(out, "%s oam=%s tx=%s(%s) rx=%s temp=%ld.%ldC fec=%u/%u dereg=%u mem=%u.%uM\n",
+	fprintf(out, "%s oam=%s tx=%s(%s) rx=%s temp=%ld.%ldC fec=%u/%u dereg=%u mem=%u.%uM",
 		d->mode, d->oam_up ? "up" : "down",
 		d->laser ? "on" : "off", txdb, rxdb,
 		(long)(d->temp_mc / 1000), (long)(abs(d->temp_mc % 1000) / 100),
 		d->fec_corr, d->fec_uncorr, d->dereg,
 		d->mem_avail_kb / 1024U, ((d->mem_avail_kb % 1024U) * 10U) / 1024U);
+	if (d->antiflap.present)
+		render_antiflap_compact(&d->antiflap, out);
+	fputc('\n', out);
 }
 
 static void json_write_char(FILE *out, unsigned char c)
@@ -673,6 +874,14 @@ static void json_opt_u64(FILE *out, const char *key, uint64_t val, int ok)
 {
 	if (ok)
 		fprintf(out, "\"%s\":%" PRIu64, key, val);
+	else
+		fprintf(out, "\"%s\":null", key);
+}
+
+static void json_opt_bool(FILE *out, const char *key, int val, int ok)
+{
+	if (ok)
+		fprintf(out, "\"%s\":%s", key, val ? "true" : "false");
 	else
 		fprintf(out, "\"%s\":null", key);
 }
@@ -839,6 +1048,30 @@ static void render_json_net_if(FILE *out, const char *name, const struct pt_net 
 	fputc('}', out);
 }
 
+static void render_json_antiflap(const struct pt_data *d, FILE *out)
+{
+	const struct pt_antiflap *af = &d->antiflap;
+	int ok = af->present;
+
+	fprintf(out, "\"antiflap\":{\"present\":%s,", ok ? "true" : "false");
+	json_opt_str(out, "mode", af->mode, ok && (af->flags & PT_AF_MODE) != 0);
+	fputc(',', out);
+	json_opt_bool(out, "latched", af->latched, ok && (af->flags & PT_AF_LATCHED) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "trips", af->trips, ok && (af->flags & PT_AF_TRIPS) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "max_trips", af->max_trips, ok && (af->flags & PT_AF_MAX_TRIPS) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "flaps_short", af->flaps_short, ok && (af->flags & PT_AF_FLAPS_SHORT) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "flaps_long", af->flaps_long, ok && (af->flags & PT_AF_FLAPS_LONG) != 0);
+	fputc(',', out);
+	json_opt_u64(out, "retry_in_s", af->retry_in_s, ok && (af->flags & PT_AF_RETRY_IN) != 0);
+	fputc(',', out);
+	json_opt_str(out, "reason", af->reason, ok && (af->flags & PT_AF_REASON) != 0);
+	fputc('}', out);
+}
+
 void pt_render_jsonl(const struct pt_data *d, FILE *out)
 {
 	fprintf(out, "{\"schema\":%d,", PT_SCHEMA_VERSION);
@@ -857,7 +1090,9 @@ void pt_render_jsonl(const struct pt_data *d, FILE *out)
 		fputc(',', out);
 		render_json_net_if(out, "eth0", &d->eth);
 	}
-	fputs("}}\n", out);
+	fputs("},", out);
+	render_json_antiflap(d, out);
+	fputs("}\n", out);
 }
 
 #ifndef PON_TRACK_NO_MAIN
@@ -1072,6 +1307,7 @@ int main(int argc, char **argv)
 		.stat = "/proc/stat",
 		.eth_dir = "/sys/class/net/eth0",
 		.overlay_path = NULL,
+		.antiflap_state = PT_ANTIFLAP_STATE_PATH,
 	};
 	int watch_sec = 0;
 	int compact = 0;

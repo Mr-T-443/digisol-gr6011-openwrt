@@ -24,6 +24,16 @@
 #define PT_DDM_TX   (1U << 2)
 #define PT_DDM_RX   (1U << 3)
 
+#define PT_AF_MODE        (1U << 0)
+#define PT_AF_LATCHED     (1U << 1)
+#define PT_AF_TRIPS       (1U << 2)
+#define PT_AF_MAX_TRIPS   (1U << 3)
+#define PT_AF_FLAPS_SHORT (1U << 4)
+#define PT_AF_FLAPS_LONG  (1U << 5)
+#define PT_AF_RETRY_AT    (1U << 6)
+#define PT_AF_RETRY_IN    (1U << 7)
+#define PT_AF_REASON      (1U << 8)
+
 struct pt_paths {
 	const char *epon_status;
 	const char *oamd_status;
@@ -39,6 +49,21 @@ struct pt_paths {
 	const char *stat;
 	const char *eth_dir;
 	const char *overlay_path;
+	const char *antiflap_state;
+};
+
+struct pt_antiflap {
+	int present;
+	uint16_t flags;
+	char mode[16];
+	int latched;
+	uint32_t trips;
+	uint32_t max_trips;
+	uint32_t flaps_short;
+	uint32_t flaps_long;
+	uint64_t retry_at;
+	uint64_t retry_in_s;
+	char reason[64];
 };
 
 struct pt_net {
@@ -140,6 +165,8 @@ struct pt_data {
 	uint64_t cpu_iowait;
 	uint64_t cpu_irq;
 	uint64_t cpu_softirq;
+
+	struct pt_antiflap antiflap;
 };
 
 int pt_uw_to_dbm_x10(int32_t uw);

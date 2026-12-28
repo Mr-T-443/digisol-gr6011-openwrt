@@ -467,6 +467,147 @@ static void test_json_escaping_extended(void)
 	assert(strstr(buf, "\"state\":\"up\\nok\"") != NULL);
 }
 
+static void render_full_to_buf(const struct pt_data *d, char *buf, size_t n)
+{
+	FILE *memfp;
+
+	memset(buf, 0, n);
+	memfp = fmemopen(buf, n - 1, "w");
+	assert(memfp != NULL);
+	pt_render_full(d, memfp);
+	fclose(memfp);
+}
+
+static void render_compact_to_buf(const struct pt_data *d, char *buf, size_t n)
+{
+	FILE *memfp;
+
+	memset(buf, 0, n);
+	memfp = fmemopen(buf, n - 1, "w");
+	assert(memfp != NULL);
+	pt_render_compact(d, memfp);
+	fclose(memfp);
+}
+
+static void test_antiflap_missing_and_malformed(void)
+{
+	char dir[] = "/tmp/pt_afbad_XXXXXX";
+	char p_af[128], p_missing[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_af, sizeof(p_af), dir, "antiflap.state");
+	mk_fixture_path(p_missing, sizeof(p_missing), dir, "missing.state");
+
+	memset(&p, 0, sizeof(p));
+	p.antiflap_state = p_missing;
+	pt_collect(&p, &d);
+	assert(d.antiflap.present == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"antiflap\":{\"present\":false,\"mode\":null,\"latched\":null,"
+		      "\"trips\":null,\"max_trips\":null,\"flaps_short\":null,"
+		      "\"flaps_long\":null,\"retry_in_s\":null,\"reason\":null}") != NULL);
+	render_full_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "Anti-Flap") == NULL);
+	render_compact_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "antiflap=") == NULL);
+
+	write_file(p_af,
+		   "garbage\n=noval\nmode=\nlatched=maybe\ntrips=-1\n"
+		   "max_trips=3abc\nshort_count=nope\nlong_count=4294967296\n"
+		   "retry_at=-5\nreason=\n");
+	p.antiflap_state = p_af;
+	pt_collect(&p, &d);
+	assert(d.antiflap.present == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"antiflap\":{\"present\":false,\"mode\":null") != NULL);
+
+	write_file(p_af, "mode=monitoring\nlatched=bad\ntrips=2\nreason=a\"b\\c\n");
+	pt_collect(&p, &d);
+	assert(d.antiflap.present == 1);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"antiflap\":{\"present\":true,\"mode\":\"monitoring\","
+		      "\"latched\":null,\"trips\":2,\"max_trips\":null,"
+		      "\"flaps_short\":null,\"flaps_long\":null,\"retry_in_s\":null,"
+		      "\"reason\":\"a\\\"b\\\\c\"}") != NULL);
+
+	rm_fixture_dir(dir);
+}
+
+static void test_antiflap_states(void)
+{
+	char dir[] = "/tmp/pt_afst_XXXXXX";
+	char p_af[128], p_up[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_af, sizeof(p_af), dir, "antiflap.state");
+	mk_fixture_path(p_up, sizeof(p_up), dir, "uptime");
+	write_file(p_up, "1000.75 2000.00\n");
+
+	memset(&p, 0, sizeof(p));
+	p.uptime = p_up;
+	p.antiflap_state = p_af;
+
+	/* Monitoring state */
+	write_file(p_af,
+		   "mode=monitoring\nlatched=0\ntrips=0\nmax_trips=3\n"
+		   "short_count=1\nlong_count=2\nretry_at=0\nreason=none\n");
+	pt_collect(&p, &d);
+	assert(d.antiflap.present == 1);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"antiflap\":{\"present\":true,\"mode\":\"monitoring\","
+		      "\"latched\":false,\"trips\":0,\"max_trips\":3,"
+		      "\"flaps_short\":1,\"flaps_long\":2,\"retry_in_s\":null,"
+		      "\"reason\":\"none\"}") != NULL);
+	render_full_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "Anti-Flap       : monitoring") != NULL);
+	render_compact_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, " antiflap=monitoring\n") != NULL);
+
+	/* Cooldown-parked state */
+	write_file(p_af,
+		   "mode=parked\nlatched=0\ntrips=1\nmax_trips=3\n"
+		   "short_count=5\nlong_count=5\nretry_at=1300\n"
+		   "reason=short_window_5_in_120s\n");
+	pt_collect(&p, &d);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"antiflap\":{\"present\":true,\"mode\":\"parked\","
+		      "\"latched\":false,\"trips\":1,\"max_trips\":3,"
+		      "\"flaps_short\":5,\"flaps_long\":5,\"retry_in_s\":300,"
+		      "\"reason\":\"short_window_5_in_120s\"}") != NULL);
+	render_full_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "Anti-Flap       : parked (cooldown 300s, trips 1/3") != NULL);
+	render_compact_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, " antiflap=parked(300s)\n") != NULL);
+
+	/* Expired cooldown clamps retry_in_s to 0 */
+	write_file(p_af, "mode=parked\nlatched=0\ntrips=1\nretry_at=900\nreason=test\n");
+	pt_collect(&p, &d);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"retry_in_s\":0") != NULL);
+
+	/* Hard-latched parked state */
+	write_file(p_af,
+		   "mode=parked\nlatched=1\ntrips=3\nmax_trips=3\n"
+		   "short_count=5\nlong_count=12\nretry_at=0\n"
+		   "reason=short_window_5_in_120s\n");
+	pt_collect(&p, &d);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"antiflap\":{\"present\":true,\"mode\":\"parked\","
+		      "\"latched\":true,\"trips\":3,\"max_trips\":3,"
+		      "\"flaps_short\":5,\"flaps_long\":12,\"retry_in_s\":null,"
+		      "\"reason\":\"short_window_5_in_120s\"}") != NULL);
+	render_full_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "Anti-Flap       : parked (LATCHED OFF, trips 3/3") != NULL);
+	render_compact_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, " antiflap=parked(latched)\n") != NULL);
+
+	rm_fixture_dir(dir);
+}
+
 int main(void)
 {
 	test_dbm_accuracy();
@@ -479,6 +620,8 @@ int main(void)
 	test_epon_malformed_sysfs();
 	test_counter_wraparound_and_bounds();
 	test_json_escaping_extended();
+	test_antiflap_missing_and_malformed();
+	test_antiflap_states();
 	puts("pon-track unit tests passed");
 	return 0;
 }
