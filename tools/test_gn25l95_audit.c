@@ -1007,13 +1007,85 @@ static void test_cal_fuzz_100k(void)
 		fuzz_check_one(&rng);
 }
 
+static void test_sff8472_temp_vcc_bounds(void)
+{
+	char fbuf[32];
+
+	/* SFF-8472 temperature bounds: -40 C, 0 C, +32.7 C, +40.1 C, +85 C, 0x7fff, 0x8000. */
+	assert(ddm_temp_mc(0xd800U) == -40000);
+	format_a2_temp(0xd800U, fbuf, sizeof(fbuf));
+	assert(strcmp(fbuf, "-40.000 C") == 0);
+
+	assert(ddm_temp_mc(0x0000U) == 0);
+	format_a2_temp(0x0000U, fbuf, sizeof(fbuf));
+	assert(strcmp(fbuf, "0.000 C") == 0);
+
+	/* Live thermal envelope: +32.7 C (0x20b3=32.699 C, 0x20b4=32.703 C) to +40.1 C (0x281a=40.102 C). */
+	assert(ddm_temp_mc(0x20b3U) == 32699);
+	assert(ddm_temp_mc(0x20b4U) == 32703);
+	format_a2_temp(0x20b3U, fbuf, sizeof(fbuf));
+	assert(strcmp(fbuf, "32.699 C") == 0);
+
+	assert(ddm_temp_mc(0x281aU) == 40102);
+	format_a2_temp(0x281aU, fbuf, sizeof(fbuf));
+	assert(strcmp(fbuf, "40.102 C") == 0);
+
+	assert(ddm_temp_mc(0x5500U) == 85000);
+	format_a2_temp(0x5500U, fbuf, sizeof(fbuf));
+	assert(strcmp(fbuf, "85.000 C") == 0);
+
+	assert(ddm_temp_mc(0x7fffU) == 127996);
+	format_a2_temp(0x7fffU, fbuf, sizeof(fbuf));
+	assert(strcmp(fbuf, "127.996 C") == 0);
+
+	assert(ddm_temp_mc(0x8000U) == -128000);
+	format_a2_temp(0x8000U, fbuf, sizeof(fbuf));
+	assert(strcmp(fbuf, "-128.000 C") == 0);
+
+	/* SFF-8472 VCC bounds (100 uV/LSB -> mV): 0, live 3.268-3.276 V, nominal 3.300 V, 0xffff. */
+	assert(ddm_vcc_mv(0x0000U) == 0);
+	assert(ddm_vcc_mv(32680U) == 3268);
+	assert(ddm_vcc_mv(32685U) == 3269);
+	assert(ddm_vcc_mv(32760U) == 3276);
+	assert(ddm_vcc_mv(33000U) == 3300);
+	assert(ddm_vcc_mv(0xffffU) == 6554);
+}
+
+static void test_sff8472_bias_power_bounds(void)
+{
+	/* SFF-8472 TX bias bounds (2 uA/LSB -> mA): 0, live 9-11 mA, 40 mA ceiling, max 0xffff. */
+	assert(ddm_bias_ma(0x0000U) == 0);
+	assert(ddm_bias_ma(4500U) == 9);
+	assert(ddm_bias_ma(5000U) == 10);
+	assert(ddm_bias_ma(5500U) == 11);
+	assert(ddm_bias_ma(GN25L95_LEVEL_BIAS_MAX) == 40);
+	assert(ddm_bias_ma(0xffffU) == 131);
+
+	/* SFF-8472 TX/RX optical power bounds (0.1 uW/LSB -> uW & dBm*10): 0, 5 uW, 1708 uW, 0xffff. */
+	assert(ddm_power_uw(0x0000U) == 0);
+	assert(uw_to_dbm_x10(0) == -999);
+
+	assert(ddm_power_uw(5U) == 1);
+	assert(ddm_power_uw(50U) == 5);
+	assert(uw_to_dbm_x10(5) == -230);
+
+	assert(ddm_power_uw(17080U) == 1708);
+	assert(uw_to_dbm_x10(1708) == 23);
+
+	assert(ddm_power_uw(0xffffU) == 6554);
+	assert(uw_to_dbm_x10(ddm_power_uw(0xffffU)) == 82);
+	assert(uw_to_dbm_x10(0xffff) == 182);
+}
+
 int main(void)
 {
 	test_ddm_temp_and_scaling();
 	test_ddm_dbm_and_clamp();
+	test_sff8472_temp_vcc_bounds();
+	test_sff8472_bias_power_bounds();
 	test_fail_closed_eectl_and_bounds();
 	test_level_and_tx_bias_safety();
 	test_cal_fuzz_100k();
-	printf("PASS: test_gn25l95_audit (DDM/dBm/neg-temp, 100k cal fuzz, eectl==0xff/fail-closed, laser=0)\n");
+	printf("PASS: test_gn25l95_audit (DDM/dBm/neg-temp/SFF-8472 bounds, 100k cal fuzz, eectl==0xff/fail-closed, laser=0)\n");
 	return 0;
 }
