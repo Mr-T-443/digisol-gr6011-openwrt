@@ -26,6 +26,8 @@ OAMD_STATUS="${ANTIFLAP_OAMD_STATUS:-${ANTIFLAP_ROOT}/var/run/oamd.status}"
 EPON_SYSFS="${ANTIFLAP_EPON_SYSFS:-${ANTIFLAP_ROOT}/sys/devices/platform/1b040000.pon/epon_status}"
 EPON_DBG="${ANTIFLAP_EPON_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/epon}"
 LASER_DBG="${ANTIFLAP_LASER_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/laser}"
+EPON_INIT_DBG="${ANTIFLAP_EPON_INIT_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/epon_init}"
+REINIT_SLEEP_S="${ANTIFLAP_REINIT_SLEEP_S:-1}"
 UPTIME_FILE="${ANTIFLAP_UPTIME_FILE:-${ANTIFLAP_ROOT}/proc/uptime}"
 INIT_OAMD="${ANTIFLAP_INIT_OAMD:-/etc/init.d/oamd}"
 DEFAULT_MAX_EVENTS=64
@@ -71,6 +73,7 @@ load_cfg() {
 	CFG_LASER_OPTIN="${ANTIFLAP_LASER_OPTIN:-$(uci_get gr6011.pon.laser 0)}"
 	CFG_RPT_WARN="${ANTIFLAP_RPT_WARN:-$(uci_get gr6011.antiflap.rpt_warn 0)}"
 	CFG_RPT_WARN_COOLDOWN_S="${ANTIFLAP_RPT_WARN_COOLDOWN_S:-$(uci_get gr6011.antiflap.rpt_warn_cooldown_s 300)}"
+	CFG_REINIT_ON_RETRY="${ANTIFLAP_REINIT_ON_RETRY:-$(uci_get gr6011.pon.antiflap_reinit_on_retry 1)}"
 
 	is_uint "$CFG_POLL_S" && [ "$CFG_POLL_S" -ge 1 ] || CFG_POLL_S=10
 	is_uint "$CFG_SHORT_MAX" && [ "$CFG_SHORT_MAX" -ge 1 ] || CFG_SHORT_MAX=5
@@ -391,6 +394,24 @@ do_park() {
 	write_state
 }
 
+reinit_epon_hw() {
+	[ "$CFG_REINIT_ON_RETRY" = "1" ] || return 0
+	if [ -w "$LASER_DBG" ]; then
+		printf '0\n' > "$LASER_DBG" 2>/dev/null || \
+			log_msg warn "failed writing 0 to ${LASER_DBG} before epon_init"
+	fi
+	if [ -w "$EPON_INIT_DBG" ]; then
+		log_msg notice "resetting EPON/PBO block via ${EPON_INIT_DBG} (laser OFF)"
+		if printf '1\n' > "$EPON_INIT_DBG" 2>/dev/null; then
+			is_uint "$REINIT_SLEEP_S" && [ "$REINIT_SLEEP_S" -gt 0 ] && sleep "$REINIT_SLEEP_S"
+		else
+			log_msg warn "failed writing 1 to ${EPON_INIT_DBG}"
+		fi
+	else
+		log_msg warn "epon_init debugfs path not writable: ${EPON_INIT_DBG}"
+	fi
+}
+
 do_unpark() {
 	now="$1"
 	manual="$2"
@@ -417,6 +438,9 @@ do_unpark() {
 	if [ "$CFG_LASER_OPTIN" != "1" ]; then
 		log_msg warn "unparked state cleared, keeping laser OFF (gr6011.pon.laser!=1)"
 		return 0
+	fi
+	if [ "$manual" != "1" ]; then
+		reinit_epon_hw
 	fi
 	log_msg notice "UNPARKING (${ST_REASON}, trips=${ST_TRIPS}): restarting oamd"
 	if [ -x "$INIT_OAMD" ]; then

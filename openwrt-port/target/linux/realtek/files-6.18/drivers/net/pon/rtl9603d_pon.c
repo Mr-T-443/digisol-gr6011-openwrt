@@ -114,6 +114,7 @@ struct rtl9603d_pon {
 	bool oam_up;
 	bool loopback;
 	bool removing;
+	bool epon_lock_inited;
 	int last_los;
 	u8 llid_flows;
 	u8 epon_mac[ETH_ALEN];
@@ -1219,6 +1220,8 @@ static bool epon_pending_current(struct rtl9603d_pon *p, unsigned int slot)
 	       snapshot == (u32)active + 1;
 }
 
+static void rtl9603d_epon_hw_init(struct rtl9603d_pon *p);
+
 static void rtl9603d_epon_work_fn(struct work_struct *work)
 {
 	struct rtl9603d_pon *p = container_of(to_delayed_work(work),
@@ -1260,10 +1263,17 @@ static void rtl9603d_epon_work_fn(struct work_struct *work)
 		if (los) {
 			rtl9603d_epon_los_drop_all(p);
 			p->oam_up = false;
+			if (!p->laser_auth)
+				p->epon_lock_inited = false;
 			dev_info(p->dev, "EPON LOS (rx_state=0x%03x)\n", rx & 0x1ffU);
 			rtl9603d_epon_event_push(p, 0, RTL9603D_EPON_EV_LOS);
 		} else {
 			dev_info(p->dev, "EPON signal lock (rx_state=0x%03x)\n", rx & 0x1ffU);
+			if (!p->epon_lock_inited && !p->laser_auth && !p->oam_up) {
+				p->epon_lock_inited = true;
+				rtl9603d_epon_hw_init(p);
+				dev_info(p->dev, "EPON post-lock re-init applied (laser OFF)\n");
+			}
 			rtl9603d_epon_event_push(p, 0, RTL9603D_EPON_EV_SIGNAL);
 		}
 		p->last_los = los;
@@ -1497,6 +1507,7 @@ static int rtl9603d_apply_mode(struct rtl9603d_pon *p, bool epon, bool start_wor
 	sds_keep_laser_off(p);
 
 	p->epon_mode = epon;
+	p->epon_lock_inited = false;
 	if (epon) {
 		p->gpon_awake = false;
 		rtl9603d_epon_hw_init(p);

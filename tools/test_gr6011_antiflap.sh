@@ -375,5 +375,66 @@ ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_W
 	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
 assert_eq "$(get_state last_not_force_rpt)" "1" "raw 0x036104=0x00016500 decodes not_force_rpt=1"
 
+# 21. Cooldown retry resets EPON/PBO via epon_init while laser stays 0 before oamd start.
+setup_env
+: > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon_init"
+: > "$TMP/env/sys/kernel/debug/rtl9603d-pon/laser"
+set_time 100
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 \
+	ANTIFLAP_REINIT_SLEEP_S=0 ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+cat > "$TMP/env/var/run/gr6011-antiflap.state" <<'EOF'
+mode=parked
+src=oamd
+latched=0
+trips=1
+parked_at=100
+retry_at=400
+healthy_since=0
+prev_dereg=-1
+prev_lost=-1
+prev_los=-1
+prev_refused=-1
+short_count=5
+long_count=5
+last_not_force_rpt=0
+rpt_warn_at=0
+reason=short_window_5_in_120s
+EOF
+set_time 405
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 \
+	ANTIFLAP_REINIT_SLEEP_S=0 ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/laser")" "0" "retry keeps laser=0 before epon_init"
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon_init")" "1" "retry writes 1 to epon_init"
+assert_eq "$(tail -n1 "$TMP/env/oamd.log")" "start" "retry restarts oamd after epon_init"
+assert_eq "$(get_state mode)" "monitoring" "retry returns to monitoring"
+
+# 22. opt-in!=1 never writes epon_init or starts oamd on retry.
+setup_env
+: > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon_init"
+: > "$TMP/env/oamd.log"
+cat > "$TMP/env/var/run/gr6011-antiflap.state" <<'EOF'
+mode=parked
+src=oamd
+latched=0
+trips=1
+parked_at=100
+retry_at=400
+healthy_since=0
+prev_dereg=-1
+prev_lost=-1
+prev_los=-1
+prev_refused=-1
+short_count=5
+long_count=5
+last_not_force_rpt=0
+rpt_warn_at=0
+reason=short_window_5_in_120s
+EOF
+set_time 405
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=0 \
+	ANTIFLAP_REINIT_SLEEP_S=0 ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon_init")" "" "opt-in!=1 skips epon_init"
+assert_eq "$(cat "$TMP/env/oamd.log")" "" "opt-in!=1 skips oamd start on retry"
+
 printf '\nSUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
