@@ -378,5 +378,179 @@ else
 	ok "no write redirections to /sys, /proc, /dev"
 fi
 
+# Test 11: Official rtl9607c EPON decodes and SDS_REG2 SP_SDS_FRC_AN/SP_FRC_IPG.
+setup_base
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<EOF
+0x036000: 0x000c8000
+0x036004: 0x8c040000
+0x036014: 0x0001a000
+0x036044: 0x00050000
+0x036104: 0x8003050a
+0x036168: 0xffffff5a
+EOF
+write_serdes_regs "0x00009880" "0x0001c000" "0x00001403" "0x000062e0"
+OUT="$TMP/t11a.out"
+AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=0 AB_SAMPLES=1 AB_ETHTOOL_CMD="$TMP/bin/no-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_asic_timing_adjust1)" "0x8c040000" "0x036004 raw hex extracted"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" cfg_ep_ipg)" "140" "CFG_EP_IPG[31:24]=140 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" rpt_tmg)" "4" "RPT_TMG[23:16]=4 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_debug1)" "0x0001a000" "0x036014 raw hex extracted"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" mode0_7fff_handle)" "1" "MODE0_7FFF_HANDLE[16]=1 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" churn_mode)" "1" "CHURN_MODE[15]=1 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" dis_random_delay_en)" "1" "DIS_RANDOM_DELAY_EN[13]=1 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_gate_ana_cnt)" "0x8003050a" "0x036104 raw hex extracted"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" not_force_rpt)" "32771" "NOT_FORCE_RPT[31:16]=32771 with bit31 set"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" hidden_gnt_cnt)" "5" "HIDDEN_GNT_CNT[15:8]=5 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" btb_gnt_cnt)" "10" "BTB_GNT_CNT[7:0]=10 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_grant_indacs_data2)" "0xffffff5a" "0x036168 raw hex extracted"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_grant_indacs_data2_6_0)" "90" "0x036168[6:0]=90 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" serdes_reg2_sp_frc_ipg_13_12)" "0x2" "SDS_REG2 SP_FRC_IPG[13:12]=0x2"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" serdes_reg2_ipg_13_12)" "0x2" "SDS_REG2 legacy ipg_13_12=0x2"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" serdes_reg2_sp_sds_frc_an_9_8)" "0x2" "SDS_REG2 SP_SDS_FRC_AN[9:8]=0x2"
+
+# Individual bit checks on 0x036014 and 0x040808 SP_SDS_FRC_AN=0x3.
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<EOF
+0x036014: 0x00002000
+EOF
+write_serdes_regs "0x00009880" "0x0001c000" "0x00001403" "0x000053e0"
+OUT="$TMP/t11b.out"
+AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=0 AB_SAMPLES=1 AB_ETHTOOL_CMD="$TMP/bin/no-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" mode0_7fff_handle)" "0" "MODE0_7FFF_HANDLE[16]=0 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" churn_mode)" "0" "CHURN_MODE[15]=0 decoded"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" dis_random_delay_en)" "1" "DIS_RANDOM_DELAY_EN[13]=1 isolated"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" serdes_reg2_sp_frc_ipg_13_12)" "0x1" "SDS_REG2 SP_FRC_IPG[13:12]=0x1"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" serdes_reg2_sp_sds_frc_an_9_8)" "0x3" "SDS_REG2 SP_SDS_FRC_AN[9:8]=0x3"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_gate_ana_cnt)" "NA" "partial epon yields NA for 0x036104"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" not_force_rpt)" "NA" "partial epon yields NA for not_force_rpt"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_asic_timing_adjust1)" "NA" "partial epon yields NA for 0x036004"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_grant_indacs_data2)" "NA" "partial epon yields NA for 0x036168"
+
+# Missing epon file yields NA for all new EPON decode keys.
+rm -f "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon"
+OUT="$TMP/t11c.out"
+AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=0 AB_SAMPLES=1 AB_ETHTOOL_CMD="$TMP/bin/no-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_gate_ana_cnt)" "NA" "missing epon yields 0x036104=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" not_force_rpt)" "NA" "missing epon yields not_force_rpt=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" hidden_gnt_cnt)" "NA" "missing epon yields hidden_gnt_cnt=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" btb_gnt_cnt)" "NA" "missing epon yields btb_gnt_cnt=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" epon_grant_indacs_data2_6_0)" "NA" "missing epon yields 0x036168[6:0]=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" cfg_ep_ipg)" "NA" "missing epon yields cfg_ep_ipg=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" rpt_tmg)" "NA" "missing epon yields rpt_tmg=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" mode0_7fff_handle)" "NA" "missing epon yields mode0_7fff_handle=NA"
+
+# Test 12: delta_not_force_rpt increment and counter reset safety.
+setup_base
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<EOF
+0x036104: 0x000a0201
+EOF
+cat > "$TMP/bin/sleep" <<EOF
+#!/bin/sh
+printf '110.00 0.00\n' > "$TMP/env/proc/uptime"
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<E2
+0x036104: 0x00190302
+E2
+EOF
+chmod 0755 "$TMP/bin/sleep"
+OUT="$TMP/t12a.out"
+PATH="$TMP/bin:$PATH" AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=10 AB_SAMPLES=2 AB_ETHTOOL_CMD="$TMP/bin/no-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[delta 1->2]" delta_not_force_rpt)" "15" "delta_not_force_rpt=15 computed"
+
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<EOF
+0x036104: 0x01f40201
+EOF
+cat > "$TMP/bin/sleep" <<EOF
+#!/bin/sh
+printf '110.00 0.00\n' > "$TMP/env/proc/uptime"
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<E2
+0x036104: 0x00030001
+E2
+EOF
+chmod 0755 "$TMP/bin/sleep"
+OUT="$TMP/t12b.out"
+PATH="$TMP/bin:$PATH" AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=10 AB_SAMPLES=2 AB_ETHTOOL_CMD="$TMP/bin/no-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[delta 1->2]" delta_not_force_rpt)" "RESET" "not_force_rpt reset yields RESET"
+
+# Test 13: Optional mockable ethtool -S pon0 capture, redaction, missing and error fallbacks.
+setup_base
+ET_NONEX_IP=$(printf '%s.%s.%s.%s' 10 255 0 9)
+ET_SYN_MAC="02:de:ad:be:ef:99"
+ET_STATE="$TMP/et_state"
+printf '1
+' > "$ET_STATE"
+cat > "$TMP/bin/mock-ethtool" <<EOF
+#!/bin/sh
+if [ "\$1" != "-S" ] || [ "\$2" != "pon0" ]; then
+	exit 2
+fi
+n=\$(cat "$ET_STATE")
+if [ "\$n" = "1" ]; then
+	printf '2\n' > "$ET_STATE"
+	cat <<E1
+NIC statistics:
+     dot1dTpPortInDiscards: 12
+     etherStatsDropEvents: 7
+     etherStatsCrcAlignErrors: 3
+     peer_mac: ${ET_SYN_MAC}
+     olt_ip: ${ET_NONEX_IP}
+E1
+else
+	cat <<E2
+NIC statistics:
+     dot1dTpPortInDiscards: 20
+     etherStatsDropEvents: 10
+     etherStatsCrcAlignErrors: 1
+E2
+fi
+EOF
+chmod 0755 "$TMP/bin/mock-ethtool"
+cat > "$TMP/bin/sleep" <<EOF
+#!/bin/sh
+printf '110.00 0.00\n' > "$TMP/env/proc/uptime"
+EOF
+chmod 0755 "$TMP/bin/sleep"
+OUT="$TMP/t13a.out"
+PATH="$TMP/bin:$PATH" AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=10 AB_SAMPLES=2 AB_ETHTOOL_CMD="$TMP/bin/mock-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_src)" "present" "mock ethtool_src=present"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_dot1dTpPortInDiscards)" "12" "ethtool dot1dTpPortInDiscards=12"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_etherStatsDropEvents)" "7" "ethtool etherStatsDropEvents=7"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_etherStatsCrcAlignErrors)" "3" "ethtool etherStatsCrcAlignErrors=3"
+assert_eq "$(get_section_val "$OUT" "[delta 1->2]" delta_ethtool_dot1dTpPortInDiscards)" "8" "delta dot1dTpPortInDiscards=8"
+assert_eq "$(get_section_val "$OUT" "[delta 1->2]" delta_ethtool_etherStatsDropEvents)" "3" "delta etherStatsDropEvents=3"
+assert_eq "$(get_section_val "$OUT" "[delta 1->2]" delta_ethtool_etherStatsCrcAlignErrors)" "RESET" "etherStatsCrcAlignErrors reset yields RESET"
+assert_not_contains "$OUT" "$ET_SYN_MAC" "MAC from ethtool output absent"
+assert_not_contains "$OUT" "$ET_NONEX_IP" "non-example IP from ethtool output absent"
+
+# Missing ethtool command fails gracefully.
+OUT="$TMP/t13b.out"
+AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=0 AB_SAMPLES=1 AB_ETHTOOL_CMD="$TMP/bin/no-such-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_src)" "missing" "missing ethtool yields ethtool_src=missing"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_dot1dTpPortInDiscards)" "NA" "missing ethtool yields discards=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_etherStatsDropEvents)" "NA" "missing ethtool yields drops=NA"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_etherStatsCrcAlignErrors)" "NA" "missing ethtool yields crc=NA"
+
+# Failing ethtool command (exit 1) fails gracefully.
+cat > "$TMP/bin/fail-ethtool" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod 0755 "$TMP/bin/fail-ethtool"
+OUT="$TMP/t13c.out"
+AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=0 AB_SAMPLES=1 AB_ETHTOOL_CMD="$TMP/bin/fail-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_src)" "error" "failing ethtool yields ethtool_src=error"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_dot1dTpPortInDiscards)" "NA" "failing ethtool yields discards=NA"
+
+# ethtool returning 0 without target keys yields NA cleanly.
+cat > "$TMP/bin/empty-ethtool" <<'EOF'
+#!/bin/sh
+printf 'NIC statistics:
+     rx_packets: 100
+'
+EOF
+chmod 0755 "$TMP/bin/empty-ethtool"
+OUT="$TMP/t13d.out"
+AB_ROOT="$TMP/env" AB_OUT="$OUT" AB_INTERVAL_S=0 AB_SAMPLES=1 AB_ETHTOOL_CMD="$TMP/bin/empty-ethtool" sh "$SCRIPT"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_src)" "present" "empty ethtool yields ethtool_src=present"
+assert_eq "$(get_section_val "$OUT" "[sample 1]" ethtool_dot1dTpPortInDiscards)" "NA" "absent ethtool key yields NA"
+
 printf '\nSUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
