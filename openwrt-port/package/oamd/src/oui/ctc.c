@@ -180,6 +180,16 @@ static void churn_draw(struct ctc *c)
 	c->churn_key[2] = (uint8_t)r;
 }
 
+/* Auth provenance packed into c->sets_unauthed (keeps ctc.h ABI unchanged):
+ *   bits 0..3: qualifying CTC_SET_OK variables in the current registration
+ *   bit  6:    CTC_AUTH_OK was previously inferred from provisioning SETs
+ *   bit  7:    OLT explicitly challenged or decided authentication
+ */
+#define AUTH_SET_COUNT_MASK  0x0fu
+#define AUTH_SET_THRESHOLD   3u
+#define AUTH_IMPLIED_OK      0x40u
+#define AUTH_EXPLICIT_REQ    0x80u
+
 /* What a new registration starts from: the version is negotiated again,
  * the OLT authenticates again, and FEC is off until the OLT turns it on,
  * as the stock firmware starts every link. What the OLT configured stays:
@@ -188,8 +198,11 @@ static void link_start(struct ctc *c)
 {
 	c->disc_state = 1;
 	c->version = 0;
+	if (c->auth == CTC_AUTH_FAILED)
+		c->sets_unauthed |= AUTH_EXPLICIT_REQ;
 	if (c->auth != CTC_AUTH_NONE)
 		c->auth = CTC_AUTH_WAITING;
+	c->sets_unauthed &= (uint8_t)(AUTH_IMPLIED_OK | AUTH_EXPLICIT_REQ);
 	c->churn_idx = 0;
 	c->churn_any = 0;
 	churn_draw(c);
@@ -1476,6 +1489,7 @@ static const struct var ctc_vars[] = {
 	{ 0xc7, 0x0045, g_mc_group_max, s_mc_group_max },
 	{ 0xc7, 0x0046, g_fast_leave_ability, 0 },
 	{ 0xc7, 0x0047, g_fast_leave, 0 },
+	{ 0xc7, 0x0061, g_no_resource, 0 },             /* IADInfo (no POTS ports) */
 	{ 0xc7, 0x006b, g_none, 0 },                    /* POTS status */
 	{ 0xc7, 0x0081, g_alarm_admin, s_alarm_admin },
 	{ 0xc7, 0x0082, g_alarm_threshold, s_alarm_threshold },
@@ -1623,14 +1637,29 @@ static void get_walk(struct ctc *c, const uint8_t *d, uint32_t len, struct wr *w
 
 /* ---- Set Request -------------------------------------------------------- */
 
-/* An OLT that never authenticates: the third variable it sets says it
- * takes the ONU as it is. */
+static int can_imply_auth(const struct ctc *c)
+{
+	if (c->sets_unauthed & AUTH_EXPLICIT_REQ)
+		return 0;
+	if (c->auth == CTC_AUTH_NONE)
+		return 1;
+	return c->auth == CTC_AUTH_WAITING && (c->sets_unauthed & AUTH_IMPLIED_OK);
+}
+
+/* An OLT that never authenticates: the third valid variable it sets says it
+ * takes the ONU as it is. Also recovers CTC_AUTH_OK after ctc_reset() on a
+ * provisioning-only OLT, without bypassing explicit auth or CTC_AUTH_FAILED. */
 static void set_implies_auth(struct ctc *c)
 {
-	if (c->auth != CTC_AUTH_NONE)
+	uint8_t n;
+
+	if (!can_imply_auth(c))
 		return;
-	if (++c->sets_unauthed >= 3) {
+	n = (uint8_t)((c->sets_unauthed & AUTH_SET_COUNT_MASK) + 1u);
+	c->sets_unauthed = (uint8_t)((c->sets_unauthed & ~AUTH_SET_COUNT_MASK) | n);
+	if (n >= AUTH_SET_THRESHOLD) {
 		c->auth = CTC_AUTH_OK;
+		c->sets_unauthed = (uint8_t)(AUTH_IMPLIED_OK | AUTH_SET_THRESHOLD);
 		note(c, "the OLT provisions without authenticating: taken as accepted");
 	}
 }
@@ -1696,7 +1725,6 @@ static int set_walk(struct ctc *c, const uint8_t *d, uint32_t len, struct wr *w,
 		}
 
 		c->cnt.set_vars++;
-		set_implies_auth(c);
 		/* The value: here, or in pieces of 128 under the descriptor
 		 * repeated, until a piece is shorter. */
 		for (;;) {
@@ -1724,6 +1752,7 @@ static int set_walk(struct ctc *c, const uint8_t *d, uint32_t len, struct wr *w,
 			 * it says it has set. */
 			c->cnt.set_unknown++;
 			put_code(w, branch, leaf, CTC_SET_OK);
+			set_implies_auth(c);
 			continue;
 		}
 		if (too_long) {
@@ -1735,6 +1764,8 @@ static int set_walk(struct ctc *c, const uint8_t *d, uint32_t len, struct wr *w,
 			return 0;
 		if (r > 0)
 			put_code(w, branch, leaf, (uint8_t)r);
+		if (r == CTC_SET_OK)
+			set_implies_auth(c);
 		if (c->reboot_pending == 2) {
 			c->reboot_pending = 1;
 			c->reboot_at_ms = now_ms;
@@ -1763,6 +1794,7 @@ static void auth(struct ctc *c, const uint8_t *d, uint32_t len, struct wr *w)
 		if (dlen < 1)
 			return;
 		c->auth = CTC_AUTH_WAITING;
+		c->sets_unauthed = AUTH_EXPLICIT_REQ;
 		if (d[3] != 0x01) {
 			if (!wr_fits(w, 5))
 				return;
@@ -1791,11 +1823,13 @@ static void auth(struct ctc *c, const uint8_t *d, uint32_t len, struct wr *w)
 		if (c->auth != CTC_AUTH_OK)
 			note(c, "authenticated by the OLT");
 		c->auth = CTC_AUTH_OK;
+		c->sets_unauthed = AUTH_EXPLICIT_REQ;
 		return;
 	case 0x04:
 		if (c->auth != CTC_AUTH_FAILED)
 			note(c, "the OLT refused the LOID or the password");
 		c->auth = CTC_AUTH_FAILED;
+		c->sets_unauthed = AUTH_EXPLICIT_REQ;
 		c->auth_fail_type = dlen ? d[3] : 0;
 		return;
 	}
