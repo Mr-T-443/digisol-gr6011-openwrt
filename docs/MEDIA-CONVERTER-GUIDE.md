@@ -132,6 +132,51 @@ All **6/6** front-panel LEDs are wired in `openwrt-port/target/linux/realtek/dts
 
 ---
 
+## 3B. EPON Anti-Flap Laser-Parking Guard (`gr6011-antiflap`)
+
+Added in `master@56d105f` (`/usr/sbin/gr6011-antiflap`, `/etc/init.d/gr6011-antiflap`, mock suite `tools/test_gr6011_antiflap.sh`), **`gr6011-antiflap`** protects the upstream OLT from `REGISTER_REQ` storms if the EPON link repeatedly flaps. It runs under `procd` (`START=99`, `STOP=10`) when `gr6011.pon.mode='epon'` and `gr6011.pon.antiflap_enabled='1'`.
+
+- **Zero flash wear:** All runtime state lives in RAM under `/var/run/gr6011-antiflap.{state,events,lock}`.
+- **Monotonic delta tracking:** Polls `/var/run/oamd.status` (`deregistered`, `oam_lost`, `los`, `register_refused`, falling back to `/sys/devices/platform/1b040000.pon/epon_status`) against `/proc/uptime` so NTP clock jumps never trigger false trips.
+- **Escalation & hard-latch:** When flaps exceed the short or long sliding window, it writes `0` to `/sys/kernel/debug/rtl9603d-pon/laser`, `1` to `/sys/kernel/debug/rtl9603d-pon/tx_dis`, and stops `oamd`. Trips `1` and `2` enter exponential cooldown (`300 s`, `900 s`, capped at `1800 s`) before retrying; reaching `antiflap_max_trips` (default `3`) **hard-latches** the laser OFF until manual intervention. Live-verified on Unit #2 during the 2026-12-28 A/B test (`1/3 -> 2/3 -> 3/3` hard-latch, `laser=0`, `0 mA`, `0 uW`; see [`analysis/16-2026-12-28-ab-test-and-ctc-0061.md`](analysis/16-2026-12-28-ab-test-and-ctc-0061.md)).
+
+### CLI Subcommands
+
+```sh
+gr6011-antiflap status          # Show mode, latched flag, trips, window counts, and retry timer
+gr6011-antiflap check           # Run one evaluation cycle and exit
+gr6011-antiflap park [reason]   # Immediately hard-latch laser OFF (laser=0, tx_dis=1) and stop oamd
+gr6011-antiflap unpark          # Clear latch/park state, reset trips, and restart oamd (if laser='1')
+gr6011-antiflap daemon          # Continuous monitor loop (invoked by /etc/init.d/gr6011-antiflap)
+```
+
+### UCI Knobs (`gr6011.pon.*`)
+
+| UCI Option | Default | Min | Description |
+|---|---|---|---|
+| `gr6011.pon.antiflap_enabled` | `1` | — | `1` enables the guard; `0` disables monitoring and procd startup. |
+| `gr6011.pon.antiflap_poll_s` | `10` | `1` | Poll interval in seconds. |
+| `gr6011.pon.antiflap_short_max` | `5` | `1` | Flap count threshold within `antiflap_short_win_s` to trigger a park. |
+| `gr6011.pon.antiflap_short_win_s` | `120` | `10` | Short sliding window duration (seconds). |
+| `gr6011.pon.antiflap_long_max` | `12` | `1` | Flap count threshold within `antiflap_long_win_s` to trigger a park. |
+| `gr6011.pon.antiflap_long_win_s` | `600` | `30` | Long sliding window duration (seconds). |
+| `gr6011.pon.antiflap_max_trips` | `3` | `1` | Consecutive trips before hard-latching laser OFF (`unpark` required). |
+| `gr6011.pon.antiflap_backoff_s` | `300` | `10` | Initial cooldown (seconds); triples per trip (`300 -> 900`), capped at `1800 s`. |
+| `gr6011.pon.antiflap_latch` | `0` | — | Set to `1` to hard-latch immediately on the first trip (no auto-retry). |
+| `gr6011.pon.antiflap_reset_s` | `3600` | `60` | Continuous flap-free uptime (seconds) required to reset `trips` to `0`. |
+| `gr6011.pon.laser` | `0` | — | Safety opt-in respected by `unpark`: if `!= 1`, `unpark` clears state without starting `oamd`/laser. |
+
+```sh
+# Example: tune thresholds and inspect guard status
+uci set gr6011.pon.antiflap_short_max='4'
+uci set gr6011.pon.antiflap_max_trips='3'
+uci commit gr6011
+/etc/init.d/gr6011-antiflap restart
+gr6011-antiflap status
+```
+
+---
+
 ## 4. Stage 1 Testing — Banana Pi R3 (OpenWrt)
 
 Use the Banana Pi R3 (BPI-R3) as a low-risk bench router to validate VLAN tagging, dual-stack PPPoE, and telemetry before cutting over your main router.
