@@ -1,0 +1,457 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Zero-mwan3 WAN->WWAN failover guard for OpenWrt.
+# Procd-managed daemon with RAM-only /var/run state and zero flash writes.
+#
+# Probes the primary L3 device directly (ping -I <l3_device>) so failover
+# triggers on both link-down (instant fallback) and blackholed sessions
+# (after fail_threshold consecutive failures). Installs a low-metric (default 5)
+# default route via the backup interface, and holds it until pass_threshold
+# consecutive probes succeed on primary (hysteresis) or backup disconnects.
+#
+# Usage:
+#   wan-failover daemon   Run continuous monitor loop (for procd)
+#   wan-failover check    Run one evaluation cycle and exit
+#   wan-failover status   Print current failover state and counters
+
+set -u
+
+WAN_FAILOVER_ROOT="${WAN_FAILOVER_ROOT:-}"
+RUN_DIR="${WAN_FAILOVER_RUN_DIR:-${WAN_FAILOVER_ROOT}/var/run}"
+STATE_FILE="${RUN_DIR}/wan-failover.state"
+LOCK_FILE="${RUN_DIR}/wan-failover.lock"
+
+UBUS_BIN="${WAN_FAILOVER_UBUS:-ubus}"
+JSONFILTER_BIN="${WAN_FAILOVER_JSONFILTER:-jsonfilter}"
+IP_BIN="${WAN_FAILOVER_IP:-ip}"
+PING_BIN="${WAN_FAILOVER_PING:-ping}"
+SLEEP_BIN="${WAN_FAILOVER_SLEEP:-sleep}"
+ONU_SYNC_BIN="${WAN_FAILOVER_ONU_SYNC:-/usr/sbin/onu-sync}"
+if [ -n "${WAN_FAILOVER_CHRONYC+x}" ]; then
+	CHRONYC_BIN="$WAN_FAILOVER_CHRONYC"
+else
+	CHRONYC_BIN=$(command -v chronyc 2>/dev/null || printf '/usr/bin/chronyc')
+fi
+
+log_msg() {
+	prio="$1"
+	shift
+	if command -v logger >/dev/null 2>&1 && [ -z "$WAN_FAILOVER_ROOT" ] && [ -z "${WAN_FAILOVER_NO_SYSLOG:-}" ]; then
+		logger -t wan-failover -p "daemon.${prio}" "$*"
+	fi
+	printf 'wan-failover[%s]: %s\n' "$prio" "$*" >&2
+}
+
+uci_get() {
+	key="$1"
+	def="$2"
+	if command -v uci >/dev/null 2>&1 && [ -z "${WAN_FAILOVER_NO_UCI:-}" ]; then
+		val=$(uci -q get "$key" 2>/dev/null || true)
+		[ -n "$val" ] && printf '%s\n' "$val" && return 0
+	fi
+	printf '%s\n' "$def"
+}
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_safe_iface() {
+	case "$1" in
+		''|*[!A-Za-z0-9_.-]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+load_cfg() {
+	CFG_ENABLED="${WAN_FAILOVER_ENABLED:-$(uci_get wan_failover.main.enabled 1)}"
+	CFG_PRIMARY="${WAN_FAILOVER_PRIMARY:-$(uci_get wan_failover.main.primary_iface wan)}"
+	CFG_BACKUP="${WAN_FAILOVER_BACKUP:-$(uci_get wan_failover.main.backup_iface wwan)}"
+	CFG_BACKUP_METRIC="${WAN_FAILOVER_BACKUP_METRIC:-$(uci_get wan_failover.main.backup_metric 100)}"
+	CFG_OVERRIDE_METRIC="${WAN_FAILOVER_OVERRIDE_METRIC:-$(uci_get wan_failover.main.override_metric 5)}"
+	CFG_PROBE_TARGETS="${WAN_FAILOVER_PROBE_TARGETS:-$(uci_get wan_failover.main.probe_targets "1.1.1.1 9.9.9.9 8.8.8.8")}"
+	CFG_POLL_S="${WAN_FAILOVER_POLL_S:-$(uci_get wan_failover.main.poll_s 10)}"
+	CFG_FAIL_THRESHOLD="${WAN_FAILOVER_FAIL_THRESHOLD:-$(uci_get wan_failover.main.fail_threshold 3)}"
+	CFG_PASS_THRESHOLD="${WAN_FAILOVER_PASS_THRESHOLD:-$(uci_get wan_failover.main.pass_threshold 12)}"
+	CFG_PING_COUNT="${WAN_FAILOVER_PING_COUNT:-$(uci_get wan_failover.main.ping_count 1)}"
+	CFG_PING_TIMEOUT="${WAN_FAILOVER_PING_TIMEOUT:-$(uci_get wan_failover.main.ping_timeout 2)}"
+
+	if ! is_safe_iface "$CFG_PRIMARY"; then
+		log_msg err "invalid primary_iface: ${CFG_PRIMARY}"
+		return 1
+	fi
+	if ! is_safe_iface "$CFG_BACKUP"; then
+		log_msg err "invalid backup_iface: ${CFG_BACKUP}"
+		return 1
+	fi
+
+	is_uint "$CFG_BACKUP_METRIC" && [ "$CFG_BACKUP_METRIC" -ge 1 ] || CFG_BACKUP_METRIC=100
+	is_uint "$CFG_OVERRIDE_METRIC" && [ "$CFG_OVERRIDE_METRIC" -ge 1 ] || CFG_OVERRIDE_METRIC=5
+	is_uint "$CFG_POLL_S" && [ "$CFG_POLL_S" -ge 1 ] || CFG_POLL_S=10
+	is_uint "$CFG_FAIL_THRESHOLD" && [ "$CFG_FAIL_THRESHOLD" -ge 1 ] || CFG_FAIL_THRESHOLD=3
+	is_uint "$CFG_PASS_THRESHOLD" && [ "$CFG_PASS_THRESHOLD" -ge 1 ] || CFG_PASS_THRESHOLD=12
+	is_uint "$CFG_PING_COUNT" && [ "$CFG_PING_COUNT" -ge 1 ] || CFG_PING_COUNT=1
+	is_uint "$CFG_PING_TIMEOUT" && [ "$CFG_PING_TIMEOUT" -ge 1 ] || CFG_PING_TIMEOUT=2
+	[ -n "$CFG_PROBE_TARGETS" ] || CFG_PROBE_TARGETS="1.1.1.1 9.9.9.9 8.8.8.8"
+	return 0
+}
+
+read_state() {
+	ST_MODE="primary"
+	ST_OVERRIDE_ACTIVE=0
+	ST_OVERRIDE_DEV=""
+	ST_OVERRIDE_GW=""
+	ST_FAIL_COUNT=0
+	ST_PASS_COUNT=0
+	ST_PRIMARY_DEV=""
+	ST_BACKUP_DEV=""
+	ST_REASON="init"
+
+	[ -r "$STATE_FILE" ] || return 0
+	while IFS='=' read -r k v; do
+		case "$k" in
+			mode) ST_MODE="$v" ;;
+			override_active) is_uint "$v" && ST_OVERRIDE_ACTIVE="$v" ;;
+			override_dev) ST_OVERRIDE_DEV="$v" ;;
+			override_gw) ST_OVERRIDE_GW="$v" ;;
+			fail_count) is_uint "$v" && ST_FAIL_COUNT="$v" ;;
+			pass_count) is_uint "$v" && ST_PASS_COUNT="$v" ;;
+			primary_dev) ST_PRIMARY_DEV="$v" ;;
+			backup_dev) ST_BACKUP_DEV="$v" ;;
+			reason) ST_REASON="$v" ;;
+		esac
+	done < "$STATE_FILE"
+}
+
+write_state() {
+	mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+	tmp="${STATE_FILE}.tmp.$$"
+	cat > "$tmp" <<EOF
+mode=${ST_MODE}
+override_active=${ST_OVERRIDE_ACTIVE}
+override_dev=${ST_OVERRIDE_DEV}
+override_gw=${ST_OVERRIDE_GW}
+fail_count=${ST_FAIL_COUNT}
+pass_count=${ST_PASS_COUNT}
+primary_dev=${ST_PRIMARY_DEV}
+backup_dev=${ST_BACKUP_DEV}
+reason=${ST_REASON}
+EOF
+	mv -f "$tmp" "$STATE_FILE"
+}
+
+extract_gw_from_ip_route() {
+	dev="$1"
+	route_line=$("$IP_BIN" -4 route show default dev "$dev" 2>/dev/null | head -n1 || true)
+	prev=""
+	for tok in $route_line; do
+		if [ "$prev" = "via" ]; then
+			printf '%s\n' "$tok"
+			return 0
+		fi
+		prev="$tok"
+	done
+	return 0
+}
+
+query_iface() {
+	iface="$1"
+	QI_UP=0
+	QI_DEV=""
+	QI_GW=""
+
+	raw=$("$UBUS_BIN" call "network.interface.${iface}" status 2>/dev/null || true)
+	[ -n "$raw" ] || return 0
+
+	up_val=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.up' 2>/dev/null | head -n1 || true)
+	if [ "$up_val" = "true" ]; then
+		QI_UP=1
+	fi
+
+	QI_DEV=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.l3_device' 2>/dev/null | head -n1 || true)
+	if [ -z "$QI_DEV" ]; then
+		QI_DEV=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.device' 2>/dev/null | head -n1 || true)
+	fi
+	if [ -n "$QI_DEV" ] && ! is_safe_iface "$QI_DEV"; then
+		QI_DEV=""
+	fi
+
+	QI_GW=$(printf '%s\n' "$raw" | "$JSONFILTER_BIN" -e '@.route[@.target="0.0.0.0" && @.mask=0].nexthop' 2>/dev/null | head -n1 || true)
+	if [ -z "$QI_GW" ] && [ -n "$QI_DEV" ]; then
+		QI_GW=$(extract_gw_from_ip_route "$QI_DEV")
+	fi
+}
+
+probe_primary() {
+	dev="$1"
+	[ -n "$dev" ] || return 1
+	for target in $CFG_PROBE_TARGETS; do
+		if "$PING_BIN" -I "$dev" -c "$CFG_PING_COUNT" -W "$CFG_PING_TIMEOUT" "$target" >/dev/null 2>&1; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+install_override_route() {
+	dev="$1"
+	gw="$2"
+	[ -n "$dev" ] || return 1
+	if [ -n "$gw" ]; then
+		"$IP_BIN" -4 route replace default via "$gw" dev "$dev" metric "$CFG_OVERRIDE_METRIC" >/dev/null 2>&1 || return 1
+	else
+		"$IP_BIN" -4 route replace default dev "$dev" metric "$CFG_OVERRIDE_METRIC" >/dev/null 2>&1 || return 1
+	fi
+	ST_OVERRIDE_ACTIVE=1
+	ST_OVERRIDE_DEV="$dev"
+	ST_OVERRIDE_GW="$gw"
+	return 0
+}
+
+remove_override_route() {
+	"$IP_BIN" -4 route del default metric "$CFG_OVERRIDE_METRIC" >/dev/null 2>&1 || true
+	ST_OVERRIDE_ACTIVE=0
+	ST_OVERRIDE_DEV=""
+	ST_OVERRIDE_GW=""
+}
+
+notify_hooks() {
+	if [ -n "$CHRONYC_BIN" ] && [ -x "$CHRONYC_BIN" ]; then
+		"$CHRONYC_BIN" onoffline >/dev/null 2>&1 || \
+			log_msg warn "chronyc onoffline returned nonzero"
+	fi
+	if [ -n "$ONU_SYNC_BIN" ] && [ -x "$ONU_SYNC_BIN" ]; then
+		"$ONU_SYNC_BIN" auto >/dev/null 2>&1 || \
+			log_msg warn "onu-sync auto returned nonzero"
+	fi
+}
+
+enter_backup() {
+	reason="$1"
+	bdev="$2"
+	bgw="$3"
+	was_backup=0
+	[ "$ST_MODE" = "backup" ] && [ "$ST_OVERRIDE_ACTIVE" -eq 1 ] && was_backup=1
+
+	if install_override_route "$bdev" "$bgw"; then
+		ST_MODE="backup"
+		ST_PASS_COUNT=0
+		ST_REASON="$reason"
+		if [ "$was_backup" -eq 0 ]; then
+			log_msg warn "FAILOVER to ${CFG_BACKUP} (dev=${bdev} gw=${bgw:-none} metric=${CFG_OVERRIDE_METRIC}): ${reason}"
+			notify_hooks
+		fi
+		return 0
+	fi
+	log_msg err "failed to install override route on ${bdev} (metric=${CFG_OVERRIDE_METRIC})"
+	return 1
+}
+
+check_once() {
+	load_cfg || return 2
+	read_state
+
+	if [ "$CFG_ENABLED" != "1" ]; then
+		if [ "$ST_OVERRIDE_ACTIVE" -eq 1 ]; then
+			remove_override_route
+		fi
+		ST_MODE="disabled"
+		ST_REASON="disabled"
+		write_state
+		return 0
+	fi
+
+	query_iface "$CFG_PRIMARY"
+	p_up="$QI_UP"
+	p_dev="$QI_DEV"
+	ST_PRIMARY_DEV="$p_dev"
+
+	query_iface "$CFG_BACKUP"
+	b_up="$QI_UP"
+	b_dev="$QI_DEV"
+	b_gw="$QI_GW"
+	ST_BACKUP_DEV="$b_dev"
+
+	backup_ready=0
+	if [ "$b_up" -eq 1 ] && [ -n "$b_dev" ]; then
+		backup_ready=1
+	fi
+
+	# If override is active but backup disconnected, clean up override route immediately.
+	if [ "$ST_OVERRIDE_ACTIVE" -eq 1 ] && [ "$backup_ready" -eq 0 ]; then
+		log_msg warn "backup ${CFG_BACKUP} disconnected; removing metric ${CFG_OVERRIDE_METRIC} override"
+		remove_override_route
+		ST_PASS_COUNT=0
+		ST_REASON="backup_disconnected"
+		if [ "$p_up" -eq 1 ] && [ -n "$p_dev" ]; then
+			ST_MODE="primary"
+		else
+			ST_MODE="degraded"
+		fi
+		notify_hooks
+		write_state
+		return 0
+	fi
+
+	# Primary link down: instant fallback to backup (no waiting for fail_threshold).
+	if [ "$p_up" -ne 1 ] || [ -z "$p_dev" ]; then
+		ST_FAIL_COUNT="$CFG_FAIL_THRESHOLD"
+		ST_PASS_COUNT=0
+		if [ "$backup_ready" -eq 1 ]; then
+			if [ "$ST_OVERRIDE_ACTIVE" -ne 1 ] || [ "$ST_OVERRIDE_DEV" != "$b_dev" ] || [ "$ST_OVERRIDE_GW" != "$b_gw" ]; then
+				enter_backup "primary_down" "$b_dev" "$b_gw" || true
+			else
+				ST_MODE="backup"
+				ST_REASON="primary_down"
+			fi
+		else
+			if [ "$ST_OVERRIDE_ACTIVE" -eq 1 ]; then
+				remove_override_route
+			fi
+			ST_MODE="degraded"
+			ST_REASON="both_down"
+		fi
+		write_state
+		return 0
+	fi
+
+	# Primary interface is up: probe directly via primary L3 device.
+	if probe_primary "$p_dev"; then
+		ST_FAIL_COUNT=0
+		if [ "$ST_MODE" = "backup" ] || [ "$ST_OVERRIDE_ACTIVE" -eq 1 ]; then
+			# Keep override route fresh if backup gw/dev changed while waiting for hysteresis.
+			if [ "$backup_ready" -eq 1 ] && { [ "$ST_OVERRIDE_DEV" != "$b_dev" ] || [ "$ST_OVERRIDE_GW" != "$b_gw" ]; }; then
+				install_override_route "$b_dev" "$b_gw" || true
+			fi
+			ST_PASS_COUNT=$((ST_PASS_COUNT + 1))
+			if [ "$ST_PASS_COUNT" -ge "$CFG_PASS_THRESHOLD" ]; then
+				log_msg notice "FAILBACK to ${CFG_PRIMARY} (dev=${p_dev}) after ${ST_PASS_COUNT}/${CFG_PASS_THRESHOLD} steady probes"
+				remove_override_route
+				ST_MODE="primary"
+				ST_PASS_COUNT=0
+				ST_REASON="primary_recovered"
+				notify_hooks
+			else
+				ST_MODE="backup"
+				ST_REASON="primary_recovering_${ST_PASS_COUNT}_of_${CFG_PASS_THRESHOLD}"
+			fi
+		else
+			ST_MODE="primary"
+			ST_PASS_COUNT=0
+			ST_REASON="primary_healthy"
+		fi
+		write_state
+		return 0
+	fi
+
+	# Primary is up but all probes failed (blackholed session).
+	ST_PASS_COUNT=0
+	if [ "$ST_FAIL_COUNT" -lt "$CFG_FAIL_THRESHOLD" ]; then
+		ST_FAIL_COUNT=$((ST_FAIL_COUNT + 1))
+	fi
+
+	if [ "$ST_MODE" = "backup" ] && [ "$ST_OVERRIDE_ACTIVE" -eq 1 ]; then
+		if [ "$backup_ready" -eq 1 ] && { [ "$ST_OVERRIDE_DEV" != "$b_dev" ] || [ "$ST_OVERRIDE_GW" != "$b_gw" ]; }; then
+			install_override_route "$b_dev" "$b_gw" || true
+		fi
+		ST_REASON="primary_blackhole"
+		write_state
+		return 0
+	fi
+
+	if [ "$ST_FAIL_COUNT" -ge "$CFG_FAIL_THRESHOLD" ]; then
+		if [ "$backup_ready" -eq 1 ]; then
+			enter_backup "primary_blackhole" "$b_dev" "$b_gw" || true
+		else
+			ST_MODE="degraded"
+			ST_REASON="primary_blackhole_no_backup"
+		fi
+	else
+		ST_MODE="primary"
+		ST_REASON="primary_probe_fail_${ST_FAIL_COUNT}_of_${CFG_FAIL_THRESHOLD}"
+	fi
+	write_state
+	return 0
+}
+
+show_status() {
+	load_cfg || return 2
+	read_state
+	printf 'mode=%s\nprimary_iface=%s\nprimary_dev=%s\nbackup_iface=%s\nbackup_dev=%s\n' \
+		"$ST_MODE" "$CFG_PRIMARY" "$ST_PRIMARY_DEV" "$CFG_BACKUP" "$ST_BACKUP_DEV"
+	printf 'override_active=%s\noverride_metric=%s\noverride_dev=%s\noverride_gw=%s\nbackup_metric=%s\n' \
+		"$ST_OVERRIDE_ACTIVE" "$CFG_OVERRIDE_METRIC" "$ST_OVERRIDE_DEV" "$ST_OVERRIDE_GW" "$CFG_BACKUP_METRIC"
+	printf 'fail_count=%s/%s\npass_count=%s/%s\npoll_s=%s\nprobe_targets=%s\nreason=%s\n' \
+		"$ST_FAIL_COUNT" "$CFG_FAIL_THRESHOLD" "$ST_PASS_COUNT" "$CFG_PASS_THRESHOLD" \
+		"$CFG_POLL_S" "$CFG_PROBE_TARGETS" "$ST_REASON"
+}
+
+DAEMON_CLEANED=0
+
+cleanup_daemon() {
+	[ "$DAEMON_CLEANED" -eq 1 ] && return 0
+	DAEMON_CLEANED=1
+	load_cfg >/dev/null 2>&1 || true
+	read_state
+	if [ "$ST_OVERRIDE_ACTIVE" -eq 1 ]; then
+		log_msg notice "stopping daemon; removing metric ${CFG_OVERRIDE_METRIC:-5} override route"
+	fi
+	remove_override_route
+	ST_MODE="stopped"
+	ST_PASS_COUNT=0
+	ST_REASON="daemon_stopped"
+	write_state >/dev/null 2>&1 || true
+	rm -f "$LOCK_FILE"
+}
+
+run_daemon() {
+	load_cfg || exit 2
+	mkdir -p "$RUN_DIR" 2>/dev/null || exit 1
+	if [ -f "$LOCK_FILE" ]; then
+		old_pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
+		if is_uint "$old_pid" && kill -0 "$old_pid" 2>/dev/null; then
+			log_msg warn "already running (pid=${old_pid})"
+			exit 0
+		fi
+	fi
+	printf '%s\n' "$$" > "$LOCK_FILE"
+	trap 'cleanup_daemon; exit 0' INT TERM HUP
+	trap 'cleanup_daemon' EXIT
+
+	log_msg notice "started wan-failover (primary=${CFG_PRIMARY} backup=${CFG_BACKUP} metric=${CFG_OVERRIDE_METRIC} poll=${CFG_POLL_S}s fail=${CFG_FAIL_THRESHOLD} pass=${CFG_PASS_THRESHOLD})"
+	loops=0
+	max_loops="${WAN_FAILOVER_MAX_LOOPS:-0}"
+	is_uint "$max_loops" || max_loops=0
+	while true; do
+		check_once || true
+		loops=$((loops + 1))
+		if [ "$max_loops" -gt 0 ] && [ "$loops" -ge "$max_loops" ]; then
+			break
+		fi
+		load_cfg >/dev/null 2>&1 || true
+		"$SLEEP_BIN" "$CFG_POLL_S"
+	done
+}
+
+usage() {
+	printf 'Usage: %s {daemon|check|status}\n' "$0" >&2
+}
+
+if [ "$#" -gt 1 ]; then
+	usage
+	exit 2
+fi
+
+case "${1:-status}" in
+	daemon) run_daemon ;;
+	check) check_once ;;
+	status) show_status ;;
+	-h|--help) usage; exit 0 ;;
+	*)
+		usage
+		exit 2
+		;;
+esac

@@ -1,0 +1,32 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Procd init script for zero-mwan3 WAN->WWAN failover guard.
+
+# shellcheck disable=SC2034
+START=99
+# shellcheck disable=SC2034
+STOP=10
+# shellcheck disable=SC2034
+USE_PROCD=1
+
+PROG=/usr/sbin/wan-failover
+
+start_service() {
+	[ -x "$PROG" ] || return 0
+
+	if command -v uci >/dev/null 2>&1; then
+		enabled=$(uci -q get wan_failover.main.enabled 2>/dev/null || printf '1')
+		[ "$enabled" = "1" ] || return 0
+	fi
+
+	procd_open_instance wan-failover
+	procd_set_param command "$PROG" daemon
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 0
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger "wan_failover"
+}
