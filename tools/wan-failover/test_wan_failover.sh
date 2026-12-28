@@ -44,7 +44,7 @@ assert_not_contains() {
 
 setup_env() {
 	rm -rf "$TMP/env"
-	mkdir -p "$TMP/env/var/run" "$TMP/env/bin" "$TMP/env/ubus"
+	mkdir -p "$TMP/env/var/run" "$TMP/env/bin" "$TMP/env/ubus" "$TMP/env/ifstatus"
 	: > "$TMP/env/ip.log"
 	: > "$TMP/env/ping.log"
 	: > "$TMP/env/hooks.log"
@@ -61,9 +61,19 @@ else
 fi
 EOF
 
+	cat > "$TMP/env/bin/ifstatus" <<EOF
+#!/bin/sh
+iface="\$1"
+if [ -r "${TMP}/env/ifstatus/\${iface}.json" ]; then
+	cat "${TMP}/env/ifstatus/\${iface}.json"
+else
+	exit 1
+fi
+EOF
+
 	cat > "$TMP/env/bin/jsonfilter" <<'EOF'
 #!/bin/sh
-# Minimal offline mock of OpenWrt jsonfilter for up, l3_device, device, route nexthop.
+# Minimal offline mock of OpenWrt jsonfilter for up, proto, l3_device, device, route nexthop.
 expr=""
 while [ "$#" -gt 0 ]; do
 	if [ "$1" = "-e" ]; then
@@ -77,6 +87,9 @@ input=$(cat)
 case "$expr" in
 	'@.up')
 		printf '%s\n' "$input" | sed -n 's/.*"up"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' | head -n1
+		;;
+	'@.proto')
+		printf '%s\n' "$input" | sed -n 's/.*"proto"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
 		;;
 	'@.l3_device')
 		printf '%s\n' "$input" | sed -n 's/.*"l3_device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1
@@ -133,14 +146,18 @@ EOF
 }
 
 set_iface() {
-	name="$1"; up="$2"; dev="$3"; gw="$4"
+	name="$1"; up="$2"; dev="$3"; gw="$4"; proto="${5:-}"
+	proto_kv=""
+	if [ -n "$proto" ]; then
+		proto_kv="\"proto\": \"${proto}\", "
+	fi
 	if [ -n "$gw" ]; then
 		cat > "$TMP/env/ubus/${name}.json" <<EOF
-{"up": ${up}, "l3_device": "${dev}", "route": [{"target": "0.0.0.0", "mask": 0, "nexthop": "${gw}"}]}
+{"up": ${up}, ${proto_kv}"l3_device": "${dev}", "route": [{"target": "0.0.0.0", "mask": 0, "nexthop": "${gw}"}]}
 EOF
 	else
 		cat > "$TMP/env/ubus/${name}.json" <<EOF
-{"up": ${up}, "l3_device": "${dev}", "route": []}
+{"up": ${up}, ${proto_kv}"l3_device": "${dev}", "route": []}
 EOF
 	fi
 }
@@ -155,6 +172,7 @@ run_wf() {
 	WAN_FAILOVER_NO_UCI=1 \
 	WAN_FAILOVER_NO_SYSLOG=1 \
 	WAN_FAILOVER_UBUS="$TMP/env/bin/ubus" \
+	WAN_FAILOVER_IFSTATUS="$TMP/env/bin/ifstatus" \
 	WAN_FAILOVER_JSONFILTER="$TMP/env/bin/jsonfilter" \
 	WAN_FAILOVER_IP="$TMP/env/bin/ip" \
 	WAN_FAILOVER_PING="$TMP/env/bin/ping" \
@@ -292,6 +310,7 @@ WAN_FAILOVER_ROOT="$TMP/env" \
 WAN_FAILOVER_NO_UCI=1 \
 WAN_FAILOVER_NO_SYSLOG=1 \
 WAN_FAILOVER_UBUS="$TMP/env/bin/ubus" \
+WAN_FAILOVER_IFSTATUS="$TMP/env/bin/ifstatus" \
 WAN_FAILOVER_JSONFILTER="$TMP/env/bin/jsonfilter" \
 WAN_FAILOVER_IP="$TMP/env/bin/ip" \
 WAN_FAILOVER_PING="$TMP/env/bin/ping" \
@@ -374,6 +393,155 @@ else
 fi
 assert_contains "$INIT_SCRIPT" "USE_PROCD=1" "init: uses procd"
 assert_contains "$INIT_SCRIPT" "procd_set_param command \"\$PROG\" daemon" "init: launches daemon via procd"
+
+# 9. DHCP primary mode (wan_r3): healthy -> blackhole -> failback -> down.
+setup_env
+set_iface wan_r3 true eth1 192.168.10.1 dhcp
+set_iface wwan true phy0-sta0 192.168.43.1 dhcp
+set_ping 0
+WAN_FAILOVER_PRIMARY=wan_r3 run_wf check
+assert_eq "$(get_state mode)" "primary" "dhcp wan_r3: healthy stays primary"
+assert_eq "$(get_state primary_dev)" "eth1" "dhcp wan_r3: resolves l3_device eth1"
+assert_eq "$(get_state primary_proto)" "dhcp" "dhcp wan_r3: records proto=dhcp"
+assert_eq "$(get_state primary_gw)" "192.168.10.1" "dhcp wan_r3: resolves gateway 192.168.10.1"
+assert_contains "$TMP/env/ping.log" "PING -I eth1 -c 1 -W 2 1.1.1.1" "dhcp wan_r3: probes via eth1"
+
+# 9b. DHCP wan_r3 blackhole failover (3 polls) and failback (pass_threshold=2 for fast check).
+set_ping 1
+WAN_FAILOVER_PRIMARY=wan_r3 WAN_FAILOVER_PASS_THRESHOLD=2 run_wf check
+WAN_FAILOVER_PRIMARY=wan_r3 WAN_FAILOVER_PASS_THRESHOLD=2 run_wf check
+assert_eq "$(get_state mode)" "primary" "dhcp wan_r3: 2 failures still primary"
+WAN_FAILOVER_PRIMARY=wan_r3 WAN_FAILOVER_PASS_THRESHOLD=2 run_wf check
+assert_eq "$(get_state mode)" "backup" "dhcp wan_r3: 3rd failure triggers blackhole failover"
+assert_eq "$(get_state override_active)" "1" "dhcp wan_r3: override_active=1 on blackhole"
+assert_contains "$TMP/env/ip.log" "IP -4 route replace default via 192.168.43.1 dev phy0-sta0 metric 5" "dhcp wan_r3: installs metric 5 backup route"
+
+: > "$TMP/env/ip.log"
+set_ping 0
+WAN_FAILOVER_PRIMARY=wan_r3 WAN_FAILOVER_PASS_THRESHOLD=2 run_wf check
+assert_eq "$(get_state mode)" "backup" "dhcp wan_r3: 1/2 pass stays on backup"
+WAN_FAILOVER_PRIMARY=wan_r3 WAN_FAILOVER_PASS_THRESHOLD=2 run_wf check
+assert_eq "$(get_state mode)" "primary" "dhcp wan_r3: 2/2 steady passes fails back to primary"
+assert_eq "$(get_state override_active)" "0" "dhcp wan_r3: clears override_active on failback"
+assert_contains "$TMP/env/ip.log" "IP -4 route del default metric 5" "dhcp wan_r3: deletes metric 5 route on failback"
+
+# 9c. DHCP wan_r3 link down -> instant fallback.
+: > "$TMP/env/ip.log"
+set_iface wan_r3 false "" "" dhcp
+WAN_FAILOVER_PRIMARY=wan_r3 run_wf check
+assert_eq "$(get_state mode)" "backup" "dhcp wan_r3: link down triggers instant fallback"
+assert_eq "$(get_state reason)" "primary_down" "dhcp wan_r3: reason=primary_down"
+assert_contains "$TMP/env/ip.log" "IP -4 route replace default via 192.168.43.1 dev phy0-sta0 metric 5" "dhcp wan_r3: installs metric 5 on link down"
+
+# 9d. ifstatus fallback + ip-route gateway fallback when ubus is unavailable.
+setup_env
+rm -f "$TMP/env/ubus/wan_r3.json"
+cat > "$TMP/env/ifstatus/wan_r3.json" <<'EOF'
+{"up": true, "proto": "dhcp", "l3_device": "eth1", "route": []}
+EOF
+printf 'default via 192.168.20.1 dev eth1 proto static src 192.168.20.2 metric 10\n' > "$TMP/env/ip_route_show.txt"
+set_ping 0
+WAN_FAILOVER_PRIMARY=wan_r3 run_wf check
+assert_eq "$(get_state mode)" "primary" "ifstatus fallback: stays primary when healthy"
+assert_eq "$(get_state primary_dev)" "eth1" "ifstatus fallback: resolves l3_device from ifstatus"
+assert_eq "$(get_state primary_gw)" "192.168.20.1" "ifstatus fallback: resolves gateway from ip route"
+
+# 10. Missing gateway safety for DHCP primary (and PPPoE 0.0.0.0 tolerance).
+setup_env
+set_iface wan_r3 true eth1 0.0.0.0 dhcp
+set_iface wwan true phy0-sta0 192.168.43.1 dhcp
+: > "$TMP/env/ping.log"
+WAN_FAILOVER_PRIMARY=wan_r3 run_wf check
+assert_eq "$(get_state mode)" "backup" "missing-gw dhcp: falls back immediately to backup"
+assert_eq "$(get_state override_active)" "1" "missing-gw dhcp: installs metric 5 override"
+assert_eq "$(get_state reason)" "primary_no_gateway" "missing-gw dhcp: reason=primary_no_gateway"
+assert_eq "$(cat "$TMP/env/ping.log")" "" "missing-gw dhcp: skips futile ping without gateway"
+
+# Missing gateway with backup also down -> degraded, no override route.
+setup_env
+set_iface wan_r3 true eth1 "" dhcp
+set_iface wwan false "" "" dhcp
+WAN_FAILOVER_PRIMARY=wan_r3 run_wf check
+assert_eq "$(get_state mode)" "degraded" "missing-gw no-backup: mode=degraded"
+assert_eq "$(get_state override_active)" "0" "missing-gw no-backup: override_active=0"
+assert_eq "$(get_state reason)" "primary_no_gateway" "missing-gw no-backup: reason=primary_no_gateway"
+assert_eq "$(cat "$TMP/env/ip.log")" "" "missing-gw no-backup: no override route added"
+
+# PPPoE with nexthop 0.0.0.0 must still work normally (p2p does not require gw IP).
+setup_env
+set_iface wan true pppoe-wan 0.0.0.0 pppoe
+set_ping 0
+run_wf check
+assert_eq "$(get_state mode)" "primary" "pppoe 0.0.0.0 nexthop: stays primary"
+assert_eq "$(get_state reason)" "primary_healthy" "pppoe 0.0.0.0 nexthop: reason=primary_healthy"
+
+# 11. status --json: strict single-line valid JSON + safe escaping + invalid flag rejection.
+setup_env
+set_iface wan_r3 true eth1 192.168.10.1 dhcp
+set_ping 0
+WAN_FAILOVER_PRIMARY=wan_r3 run_wf check
+json_out=$(WAN_FAILOVER_PRIMARY=wan_r3 run_wf status --json)
+json_lines=$(printf '%s\n' "$json_out" | wc -l | tr -d ' ')
+assert_eq "$json_lines" "1" "status --json: single-line output"
+printf '%s\n' "$json_out" > "$TMP/env/status.json"
+assert_contains "$TMP/env/status.json" '"mode":"primary"' "status --json: contains mode"
+assert_contains "$TMP/env/status.json" '"primary_iface":"wan_r3"' "status --json: contains primary_iface"
+assert_contains "$TMP/env/status.json" '"backup_iface":"wwan"' "status --json: contains backup_iface"
+assert_contains "$TMP/env/status.json" '"override_active":0' "status --json: contains override_active"
+assert_contains "$TMP/env/status.json" '"fail_count":0' "status --json: contains fail_count"
+assert_contains "$TMP/env/status.json" '"pass_count":0' "status --json: contains pass_count"
+assert_contains "$TMP/env/status.json" '"reason":"primary_healthy"' "status --json: contains reason"
+assert_contains "$TMP/env/status.json" '"override_metric":5' "status --json: contains override_metric"
+
+# Escaping test: hostile reason with quotes, backslashes, tabs, and JSON-like payload.
+tab_char=$(printf '\t')
+cat > "$TMP/env/var/run/wan-failover.state" <<EOF
+mode=backup
+override_active=1
+override_dev=phy0-sta0
+override_gw=192.168.43.1
+fail_count=3
+pass_count=4
+primary_dev=eth1
+primary_proto=dhcp
+primary_gw=192.168.10.1
+backup_dev=phy0-sta0
+reason=weird "quote" \\slash\\${tab_char}{"injected":true}
+EOF
+esc_json=$(WAN_FAILOVER_PRIMARY=wan_r3 run_wf status --json)
+esc_lines=$(printf '%s\n' "$esc_json" | wc -l | tr -d ' ')
+assert_eq "$esc_lines" "1" "status --json escaping: stays strictly single-line"
+if command -v python3 >/dev/null 2>&1; then
+	parsed_ok=$(printf '%s\n' "$esc_json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+req = ("mode", "primary_iface", "backup_iface", "override_active", "fail_count", "pass_count", "reason", "override_metric")
+assert all(k in d for k in req), f"missing keys: {d}"
+assert d["mode"] == "backup"
+assert d["primary_iface"] == "wan_r3"
+assert d["backup_iface"] == "wwan"
+assert d["override_active"] == 1
+assert d["fail_count"] == 3
+assert d["pass_count"] == 4
+assert d["override_metric"] == 5
+assert "injected" not in d
+assert "\"quote\"" in d["reason"]
+assert "\\slash\\" in d["reason"]
+assert "\t" in d["reason"]
+print("OK")
+' 2>/dev/null || printf 'ERR')
+	assert_eq "$parsed_ok" "OK" "status --json escaping: valid JSON and no key injection"
+else
+	printf '%s\n' "$esc_json" > "$TMP/env/esc.json"
+	assert_contains "$TMP/env/esc.json" '\"quote\"' "status --json escaping: escapes quotes"
+	assert_contains "$TMP/env/esc.json" "\\\\slash\\\\" "status --json escaping: escapes backslashes"
+fi
+
+if run_wf status --bogus >/dev/null 2>&1; then
+	fail "status --bogus: should fail"
+else
+	ok "status --bogus: returns nonzero"
+fi
 
 printf '\nSUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
