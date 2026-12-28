@@ -43,9 +43,9 @@ td,.ifacebox h2,.flags{font:12px/1.5 ui-monospace,monospace}
 .flags{gap:5px;padding:9px 12px;border-bottom:1px solid var(--rule)}
 .badge{display:inline-block;border-radius:3px;padding:2px 6px;background:#626b74;color:white;font:bold 11px/1.45 Arial,sans-serif}
 #status{border-radius:12px;padding:3px 10px}
-.good{background:#328242}.warn{background:#ffbd47;color:#442b00}.bad{background:#b73330}
+.good{background:#328242}.warn{background:#ffbd47;color:#442b00}.bad{background:#b73330;color:white}
 td .badge{margin-left:6px}
-#error{padding:10px 12px;margin-bottom:14px;border-radius:4px}
+#error,#antiflap{padding:10px 12px;margin-bottom:14px;border-radius:4px;font-weight:bold}
 .cbi-progressbar{position:relative;background:var(--bar);border-radius:3px;overflow:hidden;text-align:center;line-height:21px;box-shadow:inset 0 1px 3px #0002}
 .cbi-progressbar i{position:absolute;inset:0 auto 0 0;background:#499bd5;opacity:.38}
 .cbi-progressbar .hot{background:#f89015;opacity:.55}
@@ -83,6 +83,7 @@ td,th{padding:6px}
 <span id="stamp"></span>
 </nav>
 <div id="error" class="bad" role="alert" hidden></div>
+<div id="antiflap" class="warn" role="alert" hidden></div>
 <section class="grid" id="summary"></section>
 <section class="grid" id="charts" aria-label="Realtime graphs"></section>
 <section class="grid" id="ports"></section>
@@ -207,7 +208,43 @@ function counter(g,label,value){
   const cell=row(g,label,value);
   if(value>0) badge(cell,'WARNING','warn');
 }
-function pon(n,a){
+function afLatched(af){
+  return af?.latched===true || af?.latched===1;
+}
+function afTrips(af){
+  if(!finite(af?.trips)) return '--';
+  return finite(af?.max_trips) ? af.trips+'/'+af.max_trips : String(af.trips);
+}
+function afRetry(s){
+  if(!finite(s)) return 'pending';
+  return s>=60 ? Math.floor(s/60)+'m '+Math.floor(s%60)+'s' : Math.floor(s)+'s';
+}
+function renderAntiflap(af){
+  const box=get('antiflap');
+  if(!af || af.mode!=='parked'){
+    box.hidden=true;
+    box.textContent='';
+    return;
+  }
+  const latched=afLatched(af);
+  const tail=' · Trips '+afTrips(af)+' · Reason: '+show(af.reason);
+  box.className=latched ? 'bad' : 'warn';
+  box.textContent=latched
+    ? 'ANTI-FLAP LATCHED OFF · Laser parked'+tail+' · Run gr6011-antiflap unpark after fixing line'
+    : 'ANTI-FLAP COOLDOWN · Laser parked · Retry in '+afRetry(af.retry_in_s)+tail;
+  box.hidden=false;
+}
+function antiflapRow(flags,g,af){
+  if(!af || typeof af.mode!=='string') return;
+  const parked=af.mode==='parked';
+  const latched=afLatched(af);
+  const label=parked ? (latched ? 'GUARD LATCHED' : 'GUARD PARKED') : 'GUARD '+af.mode.toUpperCase();
+  const tone=parked ? (latched ? 'bad' : 'warn') : (af.mode==='monitoring' ? 'good' : '');
+  badge(flags,label,tone);
+  const detail=parked && !latched ? 'retry '+afRetry(af.retry_in_s) : show(af.reason);
+  row(g,'Anti-flap',af.mode+' · trips '+afTrips(af)+' · flaps '+pair(af.flaps_short,af.flaps_long)+' · '+detail);
+}
+function pon(n,a,af){
   const box=panel('summary','EPON / OAM');
   const flags=add(box,'div','');
   flags.className='flags';
@@ -224,6 +261,7 @@ function pon(n,a){
   counter(g,'fec_uncorr',n.fec_uncorr);
   counter(g,'crc8',n.crc8);
   counter(g,'drv_err',a.drv_err);
+  antiflapRow(flags,g,af);
 }
 function diagnostics(p,n,a){
   const g=table(panel('summary','Optical Power & Diagnostics'));
@@ -369,9 +407,13 @@ function setHealth(text,tone){
   get('status').className='badge '+tone;
   get('status').textContent=text;
 }
-function health(p,n,a){
+function health(p,n,a,af){
   if(get('error').hidden===false) return setHealth('ERROR','bad');
   if(!previous) return setHealth('CONNECTING','');
+  if(af?.mode==='parked'){
+    const latched=afLatched(af);
+    return setHealth(latched ? 'PARKED (LATCHED)' : 'PARKED',latched ? 'bad' : 'warn');
+  }
   if(degraded(p,n,a)) return setHealth('DEGRADED','warn');
   setHealth('UP','good');
 }
@@ -379,22 +421,23 @@ let view='overview';
 const views=['overview','optical','graphs','interfaces'];
 function render(){
   points.splice(0,Math.max(0,points.length-Number(get('cap').value)));
-  const p=previous ?? {},data=p.data ?? {},n=data.pon ?? {},a=data.oamd ?? {};
-  health(p,n,a);
+  const p=previous ?? {},data=p.data ?? {},n=data.pon ?? {},a=data.oamd ?? {},af=data.antiflap;
+  renderAntiflap(af);
+  health(p,n,a,af);
   get('stamp').textContent=points.length+' samples · Last reading '+show(p.time);
-  summaryTables(p,data,n,a);
+  summaryTables(p,data,n,a,af);
   get('ports').hidden=get('details').hidden=view!=='interfaces';
   if(view==='interfaces') interfaces(data.net ?? {});
   get('charts').hidden=!['graphs','overview'].includes(view);
   redraw();
 }
-function summaryTables(p,data,n,a){
+function summaryTables(p,data,n,a,af){
   const summary=get('summary');
   summary.hidden=view!=='overview' && view!=='optical';
   summary.replaceChildren();
   if(view==='overview') system(p,data.sys ?? {});
   if(!summary.hidden){
-    pon(n,a);
+    pon(n,a,af);
     diagnostics(p,n,a);
   }
   if(view==='optical') retained();
