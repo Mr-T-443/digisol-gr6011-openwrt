@@ -16,6 +16,8 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#define DRV_IO_MAX_RETRIES 8U
+
 static int drv_fd = -1;
 static int drv_timeout_ms = 50;
 
@@ -40,40 +42,101 @@ void drv_close(void)
 	}
 }
 
-int drv_recv(unsigned *idx, unsigned *event, uint8_t *buf, uint32_t buf_sz,
-	     uint32_t *len)
+static int drv_poll_err(short revents)
 {
-	struct pollfd pfd;
-	ssize_t n;
-	int pr;
-
-	if (drv_fd < 0 || !buf || buf_sz < RTL9603D_EPON_HDR_LEN)
+	if (revents & POLLNVAL)
 		return -EBADF;
+	if (revents & POLLERR)
+		return -EIO;
+	if ((revents & POLLHUP) && !(revents & POLLIN))
+		return -EIO;
+	return 0;
+}
 
-	pfd.fd = drv_fd;
-	pfd.events = POLLIN;
-	pfd.revents = 0;
-	pr = poll(&pfd, 1, drv_timeout_ms);
-	if (pr <= 0)
-		return (pr == 0 || errno == EINTR) ? 0 : -errno;
+static int drv_read_msg(unsigned *idx, unsigned *event, uint8_t *buf,
+			uint32_t buf_sz, uint32_t *len)
+{
+	ssize_t n = read(drv_fd, buf, buf_sz);
 
-	n = read(drv_fd, buf, buf_sz);
+	if (n == 0)
+		return -EIO;
+	if (n < 0)
+		return (errno == EAGAIN || errno == EWOULDBLOCK ||
+			errno == EINTR) ? 0 : (errno ? -errno : -EIO);
 	if (n < (ssize_t)RTL9603D_EPON_HDR_LEN)
-		return (n < 0 && (errno == EAGAIN || errno == EINTR)) ? 0 : -EIO;
+		return -EIO;
 	if (buf[0] != RTL9603D_EPON_MSG_OAM_RX &&
 	    buf[0] != RTL9603D_EPON_MSG_EVENT)
 		return 0;
-
 	*idx = buf[1];
 	*event = buf[2];
 	*len = (uint32_t)n - RTL9603D_EPON_HDR_LEN;
 	return (int)buf[0];
 }
 
+static int drv_recv_ready(unsigned *idx, unsigned *event, const uint8_t *buf,
+			  uint32_t buf_sz, uint32_t *len)
+{
+	if (drv_fd < 0)
+		return -EBADF;
+	if (!buf || !idx || !event || !len || buf_sz < RTL9603D_EPON_HDR_LEN)
+		return -EINVAL;
+	return 0;
+}
+
+int drv_recv(unsigned *idx, unsigned *event, uint8_t *buf, uint32_t buf_sz,
+	     uint32_t *len)
+{
+	struct pollfd pfd;
+	int pr, err = drv_recv_ready(idx, event, buf, buf_sz, len);
+
+	if (err)
+		return err;
+	pfd.fd = drv_fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	pr = poll(&pfd, 1, drv_timeout_ms);
+	if (pr <= 0)
+		return (pr == 0 || errno == EINTR) ? 0 : (errno ? -errno : -EIO);
+	err = drv_poll_err(pfd.revents);
+	if (err)
+		return err;
+	if (!(pfd.revents & POLLIN))
+		return 0;
+	return drv_read_msg(idx, event, buf, buf_sz, len);
+}
+
+static int write_err(ssize_t n)
+{
+	if (n < 0 && errno)
+		return -errno;
+	return -EIO;
+}
+
+static int write_all_bounded(int fd, const uint8_t *buf, size_t total)
+{
+	size_t off = 0;
+	unsigned retries;
+
+	for (retries = 0; retries < DRV_IO_MAX_RETRIES; retries++) {
+		ssize_t n;
+
+		errno = 0;
+		n = write(fd, buf + off, total - off);
+		if (n > 0) {
+			off += (size_t)n;
+			if (off >= total)
+				return 0;
+		} else if (n == 0 || errno != EINTR) {
+			return write_err(n);
+		}
+	}
+	return errno == EINTR ? -EINTR : -EIO;
+}
+
 int drv_send_oam(unsigned idx, const uint8_t *frame, uint32_t len)
 {
 	uint8_t tx[RTL9603D_EPON_HDR_LEN + RTL9603D_EPON_FRAME_MAX];
-	ssize_t n;
 
 	if (drv_fd < 0 || !frame || idx >= RTL9603D_EPON_LLIDS)
 		return -EINVAL;
@@ -86,19 +149,22 @@ int drv_send_oam(unsigned idx, const uint8_t *frame, uint32_t len)
 	tx[3] = 0;
 	memcpy(tx + RTL9603D_EPON_HDR_LEN, frame, len);
 
-	n = write(drv_fd, tx, RTL9603D_EPON_HDR_LEN + len);
-	if (n != (ssize_t)(RTL9603D_EPON_HDR_LEN + len))
-		return n < 0 ? -errno : -EIO;
-	return 0;
+	return write_all_bounded(drv_fd, tx, RTL9603D_EPON_HDR_LEN + len);
 }
 
 static int drv_ioc(unsigned long req, void *arg)
 {
+	unsigned retries;
+
 	if (drv_fd < 0)
 		return -EBADF;
-	if (ioctl(drv_fd, req, arg) < 0)
-		return -errno;
-	return 0;
+	for (retries = 0; retries < DRV_IO_MAX_RETRIES; retries++) {
+		if (ioctl(drv_fd, req, arg) == 0)
+			return 0;
+		if (errno != EINTR)
+			return errno ? -errno : -EIO;
+	}
+	return -EINTR;
 }
 
 int drv_status(struct rtl9603d_epon_status *s)
