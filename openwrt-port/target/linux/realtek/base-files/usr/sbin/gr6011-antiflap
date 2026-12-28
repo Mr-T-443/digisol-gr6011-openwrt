@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Anti-flap laser-parking guard for DIGISOL DG-GR6011 (RTL9603CVD).
 # Monitors EPON dereg/oam_lost/los/refused deltas using monotonic uptime.
-# On repeated flapping, parks the optical laser OFF (laser=0 + tx_dis=1)
+# On repeated flapping, parks the optical laser OFF (laser=0 + tx_dis=force1)
 # and stops oamd so the ONU cannot overwhelm the OLT with REGISTER_REQ storms.
 #
 # All runtime state lives in RAM (/var/run) with zero flash writes.
@@ -262,8 +262,8 @@ park_hardware() {
 		log_msg warn "laser debugfs path not writable: ${LASER_DBG}"
 	fi
 	if [ -w "$TXDIS_DBG" ]; then
-		printf '1\n' > "$TXDIS_DBG" 2>/dev/null || \
-			log_msg err "failed writing 1 to ${TXDIS_DBG}"
+		printf 'force1\n' > "$TXDIS_DBG" 2>/dev/null || \
+			log_msg err "failed writing force1 to ${TXDIS_DBG}"
 	fi
 	if [ -x "$INIT_OAMD" ]; then
 		"$INIT_OAMD" stop >/dev/null 2>&1 || \
