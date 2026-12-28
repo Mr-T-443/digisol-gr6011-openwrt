@@ -1,0 +1,461 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Anti-flap laser-parking guard for DIGISOL DG-GR6011 (RTL9603CVD).
+# Monitors EPON dereg/oam_lost/los/refused deltas using monotonic uptime.
+# On repeated flapping, parks the optical laser OFF (laser=0 + tx_dis=1)
+# and stops oamd so the ONU cannot overwhelm the OLT with REGISTER_REQ storms.
+#
+# All runtime state lives in RAM (/var/run) with zero flash writes.
+#
+# Usage:
+#   gr6011-antiflap daemon          Run continuous monitor loop (for procd)
+#   gr6011-antiflap check           Run one evaluation cycle and exit
+#   gr6011-antiflap status          Print current guard state and counters
+#   gr6011-antiflap park [reason]   Immediately park laser OFF and stop oamd
+#   gr6011-antiflap unpark          Clear latch/park state and restart oamd
+
+set -u
+
+ANTIFLAP_ROOT="${ANTIFLAP_ROOT:-}"
+RUN_DIR="${ANTIFLAP_RUN_DIR:-${ANTIFLAP_ROOT}/var/run}"
+STATE_FILE="${RUN_DIR}/gr6011-antiflap.state"
+EVENTS_FILE="${RUN_DIR}/gr6011-antiflap.events"
+LOCK_FILE="${RUN_DIR}/gr6011-antiflap.lock"
+OAMD_STATUS="${ANTIFLAP_OAMD_STATUS:-${ANTIFLAP_ROOT}/var/run/oamd.status}"
+EPON_SYSFS="${ANTIFLAP_EPON_SYSFS:-${ANTIFLAP_ROOT}/sys/devices/platform/1b040000.pon/epon_status}"
+LASER_DBG="${ANTIFLAP_LASER_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/laser}"
+TXDIS_DBG="${ANTIFLAP_TXDIS_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/tx_dis}"
+UPTIME_FILE="${ANTIFLAP_UPTIME_FILE:-${ANTIFLAP_ROOT}/proc/uptime}"
+INIT_OAMD="${ANTIFLAP_INIT_OAMD:-/etc/init.d/oamd}"
+DEFAULT_MAX_EVENTS=64
+DEFAULT_MAX_BACKOFF_S=1800
+
+log_msg() {
+	prio="$1"
+	shift
+	if command -v logger >/dev/null 2>&1 && [ -z "$ANTIFLAP_ROOT" ]; then
+		logger -t gr6011-antiflap -p "daemon.${prio}" "$*"
+	fi
+	printf 'gr6011-antiflap[%s]: %s\n' "$prio" "$*" >&2
+}
+
+uci_get() {
+	key="$1"
+	def="$2"
+	if command -v uci >/dev/null 2>&1 && [ -z "${ANTIFLAP_NO_UCI:-}" ]; then
+		val=$(uci -q get "$key" 2>/dev/null || true)
+		[ -n "$val" ] && printf '%s\n' "$val" && return 0
+	fi
+	printf '%s\n' "$def"
+}
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+load_cfg() {
+	CFG_ENABLED="${ANTIFLAP_ENABLED:-$(uci_get gr6011.pon.antiflap_enabled 1)}"
+	CFG_POLL_S="${ANTIFLAP_POLL_S:-$(uci_get gr6011.pon.antiflap_poll_s 10)}"
+	CFG_SHORT_MAX="${ANTIFLAP_SHORT_MAX:-$(uci_get gr6011.pon.antiflap_short_max 5)}"
+	CFG_SHORT_WIN="${ANTIFLAP_SHORT_WIN:-$(uci_get gr6011.pon.antiflap_short_win_s 120)}"
+	CFG_LONG_MAX="${ANTIFLAP_LONG_MAX:-$(uci_get gr6011.pon.antiflap_long_max 12)}"
+	CFG_LONG_WIN="${ANTIFLAP_LONG_WIN:-$(uci_get gr6011.pon.antiflap_long_win_s 600)}"
+	CFG_MAX_TRIPS="${ANTIFLAP_MAX_TRIPS:-$(uci_get gr6011.pon.antiflap_max_trips 3)}"
+	CFG_BACKOFF_S="${ANTIFLAP_BACKOFF_S:-$(uci_get gr6011.pon.antiflap_backoff_s 300)}"
+	CFG_LATCH_FIRST="${ANTIFLAP_LATCH:-$(uci_get gr6011.pon.antiflap_latch 0)}"
+	CFG_RESET_S="${ANTIFLAP_RESET_S:-$(uci_get gr6011.pon.antiflap_reset_s 3600)}"
+	CFG_LASER_OPTIN="${ANTIFLAP_LASER_OPTIN:-$(uci_get gr6011.pon.laser 0)}"
+
+	is_uint "$CFG_POLL_S" && [ "$CFG_POLL_S" -ge 1 ] || CFG_POLL_S=10
+	is_uint "$CFG_SHORT_MAX" && [ "$CFG_SHORT_MAX" -ge 1 ] || CFG_SHORT_MAX=5
+	is_uint "$CFG_SHORT_WIN" && [ "$CFG_SHORT_WIN" -ge 10 ] || CFG_SHORT_WIN=120
+	is_uint "$CFG_LONG_MAX" && [ "$CFG_LONG_MAX" -ge 1 ] || CFG_LONG_MAX=12
+	is_uint "$CFG_LONG_WIN" && [ "$CFG_LONG_WIN" -ge 30 ] || CFG_LONG_WIN=600
+	is_uint "$CFG_MAX_TRIPS" && [ "$CFG_MAX_TRIPS" -ge 1 ] || CFG_MAX_TRIPS=3
+	is_uint "$CFG_BACKOFF_S" && [ "$CFG_BACKOFF_S" -ge 10 ] || CFG_BACKOFF_S=300
+	is_uint "$CFG_RESET_S" && [ "$CFG_RESET_S" -ge 60 ] || CFG_RESET_S=3600
+}
+
+now_uptime_s() {
+	raw=""
+	if [ -r "$UPTIME_FILE" ]; then
+		IFS=. read -r raw _ < "$UPTIME_FILE" 2>/dev/null || true
+	fi
+	is_uint "$raw" || raw=0
+	printf '%s\n' "$raw"
+}
+
+read_state() {
+	ST_MODE="monitoring"
+	ST_LATCHED=0
+	ST_TRIPS=0
+	ST_PARKED_AT=0
+	ST_RETRY_AT=0
+	ST_HEALTHY_SINCE=0
+	ST_PREV_DEREG=-1
+	ST_PREV_LOST=-1
+	ST_PREV_LOS=-1
+	ST_PREV_REFUSED=-1
+	ST_REASON="none"
+	ST_SHORT_CNT=0
+	ST_LONG_CNT=0
+	ST_SRC=""
+
+	[ -r "$STATE_FILE" ] || return 0
+	while IFS='=' read -r k v; do
+		case "$k" in
+			mode) ST_MODE="$v" ;;
+			src) ST_SRC="$v" ;;
+			latched) is_uint "$v" && ST_LATCHED="$v" ;;
+			trips) is_uint "$v" && ST_TRIPS="$v" ;;
+			parked_at) is_uint "$v" && ST_PARKED_AT="$v" ;;
+			retry_at) is_uint "$v" && ST_RETRY_AT="$v" ;;
+			healthy_since) is_uint "$v" && ST_HEALTHY_SINCE="$v" ;;
+			prev_dereg) is_uint "$v" && ST_PREV_DEREG="$v" ;;
+			prev_lost) is_uint "$v" && ST_PREV_LOST="$v" ;;
+			prev_los) is_uint "$v" && ST_PREV_LOS="$v" ;;
+			prev_refused) is_uint "$v" && ST_PREV_REFUSED="$v" ;;
+			reason) ST_REASON="$v" ;;
+			short_count) is_uint "$v" && ST_SHORT_CNT="$v" ;;
+			long_count) is_uint "$v" && ST_LONG_CNT="$v" ;;
+		esac
+	done < "$STATE_FILE"
+}
+
+write_state() {
+	mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+	tmp="${STATE_FILE}.tmp.$$"
+	cat > "$tmp" <<EOF
+mode=${ST_MODE}
+src=${ST_SRC}
+latched=${ST_LATCHED}
+trips=${ST_TRIPS}
+parked_at=${ST_PARKED_AT}
+retry_at=${ST_RETRY_AT}
+healthy_since=${ST_HEALTHY_SINCE}
+prev_dereg=${ST_PREV_DEREG}
+prev_lost=${ST_PREV_LOST}
+prev_los=${ST_PREV_LOS}
+prev_refused=${ST_PREV_REFUSED}
+short_count=${ST_SHORT_CNT}
+long_count=${ST_LONG_CNT}
+reason=${ST_REASON}
+EOF
+	mv -f "$tmp" "$STATE_FILE"
+}
+
+read_counters() {
+	CUR_HAVE=0
+	CUR_SRC=""
+	CUR_DEREG=0
+	CUR_LOST=0
+	CUR_LOS=0
+	CUR_REFUSED=0
+
+	if [ -r "$OAMD_STATUS" ]; then
+		while read -r k v _; do
+			case "$k" in
+				deregistered) is_uint "$v" && CUR_DEREG="$v" && CUR_HAVE=1 ;;
+				oam_lost) is_uint "$v" && CUR_LOST="$v" && CUR_HAVE=1 ;;
+				los) is_uint "$v" && CUR_LOS="$v" && CUR_HAVE=1 ;;
+				register_refused) is_uint "$v" && CUR_REFUSED="$v" && CUR_HAVE=1 ;;
+			esac
+		done < "$OAMD_STATUS"
+		[ "$CUR_HAVE" -eq 1 ] && CUR_SRC="oamd"
+		return 0
+	fi
+
+	if [ -r "$EPON_SYSFS" ]; then
+		while read -r line; do
+			case "$line" in
+				*dereg=*)
+					d=$(printf '%s\n' "$line" | sed -n 's/.*dereg=\([0-9][0-9]*\).*/\1/p')
+					r=$(printf '%s\n' "$line" | sed -n 's/.*refused=\([0-9][0-9]*\).*/\1/p')
+					is_uint "$d" && CUR_DEREG="$d" && CUR_HAVE=1
+					is_uint "$r" && CUR_REFUSED="$r" && CUR_HAVE=1
+					;;
+			esac
+		done < "$EPON_SYSFS"
+		[ "$CUR_HAVE" -eq 1 ] && CUR_SRC="sysfs"
+	fi
+}
+
+calc_delta() {
+	prev="$1"
+	cur="$2"
+	# First sample or counter reset (e.g. oamd restart): re-baseline without bogus jump.
+	if [ "$prev" -lt 0 ] || [ "$cur" -lt "$prev" ]; then
+		printf '0\n'
+		return 0
+	fi
+	printf '%s\n' "$((cur - prev))"
+}
+
+prune_and_count_events() {
+	now="$1"
+	add="$2"
+	mkdir -p "$RUN_DIR" 2>/dev/null || return 1
+	tmp="${EVENTS_FILE}.tmp.$$"
+	: > "$tmp"
+	cutoff=$((now - CFG_LONG_WIN))
+	[ "$cutoff" -lt 0 ] && cutoff=0
+
+	if [ -r "$EVENTS_FILE" ]; then
+		while read -r ts; do
+			is_uint "$ts" || continue
+			if [ "$ts" -ge "$cutoff" ] && [ "$ts" -le "$now" ]; then
+				printf '%s\n' "$ts" >> "$tmp"
+			fi
+		done < "$EVENTS_FILE"
+	fi
+
+	i=0
+	cap="$add"
+	[ "$cap" -gt "$DEFAULT_MAX_EVENTS" ] && cap="$DEFAULT_MAX_EVENTS"
+	while [ "$i" -lt "$cap" ]; do
+		printf '%s\n' "$now" >> "$tmp"
+		i=$((i + 1))
+	done
+
+	tail -n "$DEFAULT_MAX_EVENTS" "$tmp" > "${tmp}.keep" 2>/dev/null || cp "$tmp" "${tmp}.keep"
+	rm -f "$tmp"
+	mv -f "${tmp}.keep" "$EVENTS_FILE"
+
+	ST_SHORT_CNT=0
+	ST_LONG_CNT=0
+	short_cut=$((now - CFG_SHORT_WIN))
+	[ "$short_cut" -lt 0 ] && short_cut=0
+	while read -r ts; do
+		is_uint "$ts" || continue
+		ST_LONG_CNT=$((ST_LONG_CNT + 1))
+		[ "$ts" -ge "$short_cut" ] && ST_SHORT_CNT=$((ST_SHORT_CNT + 1))
+	done < "$EVENTS_FILE"
+}
+
+calc_backoff() {
+	trips="$1"
+	wait="$CFG_BACKOFF_S"
+	n=1
+	while [ "$n" -lt "$trips" ]; do
+		wait=$((wait * 3))
+		if [ "$wait" -ge "$DEFAULT_MAX_BACKOFF_S" ]; then
+			printf '%s\n' "$DEFAULT_MAX_BACKOFF_S"
+			return 0
+		fi
+		n=$((n + 1))
+	done
+	printf '%s\n' "$wait"
+}
+
+park_hardware() {
+	ok=0
+	if [ -w "$LASER_DBG" ]; then
+		if printf '0\n' > "$LASER_DBG" 2>/dev/null; then
+			ok=1
+		else
+			log_msg err "failed writing 0 to ${LASER_DBG}"
+		fi
+	else
+		log_msg warn "laser debugfs path not writable: ${LASER_DBG}"
+	fi
+	if [ -w "$TXDIS_DBG" ]; then
+		printf '1\n' > "$TXDIS_DBG" 2>/dev/null || \
+			log_msg err "failed writing 1 to ${TXDIS_DBG}"
+	fi
+	if [ -x "$INIT_OAMD" ]; then
+		"$INIT_OAMD" stop >/dev/null 2>&1 || \
+			log_msg warn "oamd stop returned nonzero"
+	fi
+	[ "$ok" -eq 1 ] && return 0
+	return 1
+}
+
+do_park() {
+	now="$1"
+	reason="$2"
+	force_latch="$3"
+	ST_TRIPS=$((ST_TRIPS + 1))
+	ST_MODE="parked"
+	ST_PARKED_AT="$now"
+	ST_REASON="$reason"
+	ST_PREV_DEREG=-1
+	ST_PREV_LOST=-1
+	ST_PREV_LOS=-1
+	ST_PREV_REFUSED=-1
+	ST_HEALTHY_SINCE=0
+	: > "$EVENTS_FILE" 2>/dev/null || true
+
+	if [ "$force_latch" = "1" ] || [ "$CFG_LATCH_FIRST" = "1" ] || [ "$ST_TRIPS" -ge "$CFG_MAX_TRIPS" ]; then
+		ST_LATCHED=1
+		ST_RETRY_AT=0
+		log_msg err "PARKING LASER (LATCHED OFF, trip=${ST_TRIPS}): ${reason} — run 'gr6011-antiflap unpark' after fixing line"
+	else
+		wait_s=$(calc_backoff "$ST_TRIPS")
+		ST_LATCHED=0
+		ST_RETRY_AT=$((now + wait_s))
+		log_msg err "PARKING LASER (cooldown=${wait_s}s, trip=${ST_TRIPS}/${CFG_MAX_TRIPS}): ${reason}"
+	fi
+
+	park_hardware || true
+	write_state
+}
+
+do_unpark() {
+	now="$1"
+	manual="$2"
+	if [ "$manual" = "1" ]; then
+		ST_TRIPS=0
+		ST_REASON="manual_unpark"
+	else
+		ST_REASON="cooldown_retry"
+	fi
+	ST_MODE="monitoring"
+	ST_LATCHED=0
+	ST_PARKED_AT=0
+	ST_RETRY_AT=0
+	ST_HEALTHY_SINCE="$now"
+	ST_PREV_DEREG=-1
+	ST_PREV_LOST=-1
+	ST_PREV_LOS=-1
+	ST_PREV_REFUSED=-1
+	ST_SHORT_CNT=0
+	ST_LONG_CNT=0
+	: > "$EVENTS_FILE" 2>/dev/null || true
+	write_state
+
+	if [ "$CFG_LASER_OPTIN" != "1" ]; then
+		log_msg warn "unparked state cleared, keeping laser OFF (gr6011.pon.laser!=1)"
+		return 0
+	fi
+	log_msg notice "UNPARKING (${ST_REASON}, trips=${ST_TRIPS}): restarting oamd"
+	if [ -x "$INIT_OAMD" ]; then
+		"$INIT_OAMD" start >/dev/null 2>&1 || \
+			log_msg err "oamd start returned nonzero"
+	fi
+}
+
+check_once() {
+	load_cfg
+	read_state
+	now=$(now_uptime_s)
+
+	if [ "$CFG_ENABLED" != "1" ]; then
+		ST_MODE="disabled"
+		write_state
+		return 0
+	fi
+
+	if [ "$ST_MODE" = "parked" ]; then
+		if [ "$ST_LATCHED" -eq 0 ] && [ "$ST_RETRY_AT" -gt 0 ] && [ "$now" -ge "$ST_RETRY_AT" ]; then
+			do_unpark "$now" 0
+		fi
+		return 0
+	fi
+
+	read_counters
+	[ "$CUR_HAVE" -eq 1 ] || return 0
+
+	if [ "$ST_SRC" != "$CUR_SRC" ]; then
+		ST_SRC="$CUR_SRC"
+		ST_PREV_DEREG="$CUR_DEREG"
+		ST_PREV_LOST="$CUR_LOST"
+		ST_PREV_LOS="$CUR_LOS"
+		ST_PREV_REFUSED="$CUR_REFUSED"
+		[ "$ST_HEALTHY_SINCE" -eq 0 ] && ST_HEALTHY_SINCE="$now"
+		ST_MODE="monitoring"
+		write_state
+		return 0
+	fi
+
+	d_dereg=$(calc_delta "$ST_PREV_DEREG" "$CUR_DEREG")
+	d_lost=$(calc_delta "$ST_PREV_LOST" "$CUR_LOST")
+	d_los=$(calc_delta "$ST_PREV_LOS" "$CUR_LOS")
+	d_ref=$(calc_delta "$ST_PREV_REFUSED" "$CUR_REFUSED")
+	flaps=$((d_dereg + d_lost + d_los + d_ref))
+
+	ST_PREV_DEREG="$CUR_DEREG"
+	ST_PREV_LOST="$CUR_LOST"
+	ST_PREV_LOS="$CUR_LOS"
+	ST_PREV_REFUSED="$CUR_REFUSED"
+
+	[ "$ST_HEALTHY_SINCE" -eq 0 ] && ST_HEALTHY_SINCE="$now"
+	prune_and_count_events "$now" "$flaps"
+
+	if [ "$ST_SHORT_CNT" -ge "$CFG_SHORT_MAX" ]; then
+		do_park "$now" "short_window_${ST_SHORT_CNT}_in_${CFG_SHORT_WIN}s" 0
+		return 0
+	fi
+	if [ "$ST_LONG_CNT" -ge "$CFG_LONG_MAX" ]; then
+		do_park "$now" "long_window_${ST_LONG_CNT}_in_${CFG_LONG_WIN}s" 0
+		return 0
+	fi
+
+	if [ "$ST_TRIPS" -gt 0 ] && [ "$ST_LONG_CNT" -eq 0 ] && \
+	   [ $((now - ST_HEALTHY_SINCE)) -ge "$CFG_RESET_S" ]; then
+		log_msg notice "link stable for ${CFG_RESET_S}s; resetting trip count"
+		ST_TRIPS=0
+	fi
+	[ "$flaps" -gt 0 ] && ST_HEALTHY_SINCE="$now"
+
+	ST_MODE="monitoring"
+	write_state
+}
+
+show_status() {
+	load_cfg
+	read_state
+	now=$(now_uptime_s)
+	printf 'mode=%s\nlatched=%s\ntrips=%s/%s\nreason=%s\n' \
+		"$ST_MODE" "$ST_LATCHED" "$ST_TRIPS" "$CFG_MAX_TRIPS" "$ST_REASON"
+	printf 'flaps_short=%s/%s (window=%ss)\nflaps_long=%s/%s (window=%ss)\n' \
+		"$ST_SHORT_CNT" "$CFG_SHORT_MAX" "$CFG_SHORT_WIN" \
+		"$ST_LONG_CNT" "$CFG_LONG_MAX" "$CFG_LONG_WIN"
+	printf 'uptime_s=%s\nparked_at=%s\nretry_at=%s\n' \
+		"$now" "$ST_PARKED_AT" "$ST_RETRY_AT"
+	if [ "$ST_MODE" = "parked" ] && [ "$ST_LATCHED" -eq 0 ] && [ "$ST_RETRY_AT" -gt "$now" ]; then
+		printf 'retry_in_s=%s\n' "$((ST_RETRY_AT - now))"
+	fi
+}
+
+run_daemon() {
+	mkdir -p "$RUN_DIR" 2>/dev/null || exit 1
+	if [ -f "$LOCK_FILE" ]; then
+		old_pid=$(cat "$LOCK_FILE" 2>/dev/null || true)
+		if is_uint "$old_pid" && kill -0 "$old_pid" 2>/dev/null; then
+			log_msg warn "already running (pid=${old_pid})"
+			exit 0
+		fi
+	fi
+	printf '%s\n' "$$" > "$LOCK_FILE"
+	trap 'rm -f "$LOCK_FILE"; exit 0' EXIT INT TERM
+
+	log_msg notice "started anti-flap laser guard"
+	while true; do
+		check_once
+		load_cfg
+		sleep "$CFG_POLL_S"
+	done
+}
+
+case "${1:-status}" in
+	daemon) run_daemon ;;
+	check) check_once ;;
+	status) show_status ;;
+	park)
+		load_cfg
+		read_state
+		do_park "$(now_uptime_s)" "${2:-manual_park}" 1
+		;;
+	unpark)
+		load_cfg
+		read_state
+		do_unpark "$(now_uptime_s)" 1
+		;;
+	*)
+		echo "Usage: $0 {daemon|check|status|park [reason]|unpark}" >&2
+		exit 2
+		;;
+esac
