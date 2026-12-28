@@ -2614,6 +2614,61 @@ static ssize_t rtl9603d_txdis_write(struct file *file, const char __user *ubuf,
 	return (ssize_t)count;
 }
 
+static int rtl9603d_sds_reg2_show(struct seq_file *s, void *unused)
+{
+	struct rtl9603d_pon *p = s->private;
+	u32 v;
+
+	(void)unused;
+	mutex_lock(&p->lock);
+	v = readl(p->serdes + RTL9603D_SDS_REG2);
+	mutex_unlock(&p->lock);
+	seq_printf(s, "0x%08x\n", v);
+	return 0;
+}
+
+static int rtl9603d_sds_reg2_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, rtl9603d_sds_reg2_show, inode->i_private);
+}
+
+static ssize_t rtl9603d_sds_reg2_write(struct file *file,
+				       const char __user *ubuf,
+				       size_t count, loff_t *ppos)
+{
+	struct rtl9603d_pon *p = ((struct seq_file *)file->private_data)->private;
+	char buf[16];
+	u32 val;
+
+	(void)ppos;
+	if (count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+
+	if (sysfs_streq(buf, "bit8_set") || sysfs_streq(buf, "1"))
+		val = BIT(8);
+	else if (sysfs_streq(buf, "bit8_clr") || sysfs_streq(buf, "0"))
+		val = 0;
+	else
+		return -EINVAL;
+
+	mutex_lock(&p->lock);
+	rtl9603d_sds_rmw(p, RTL9603D_SDS_REG2, BIT(8), val);
+	mutex_unlock(&p->lock);
+	return (ssize_t)count;
+}
+
+static const struct file_operations rtl9603d_sds_reg2_fops = {
+	.owner = THIS_MODULE,
+	.open = rtl9603d_sds_reg2_open,
+	.read = seq_read,
+	.write = rtl9603d_sds_reg2_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static const struct file_operations rtl9603d_txdis_fops = {
 	.owner = THIS_MODULE,
 	.open = simple_open,
@@ -3229,6 +3284,8 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 					    &rtl9603d_txdis_fops);
 			debugfs_create_file("serdes", 0444, p->dbg_dir, p,
 					    &rtl9603d_serdes_fops);
+			debugfs_create_file("sds_reg2", 0600, p->dbg_dir, p,
+					    &rtl9603d_sds_reg2_fops);
 			debugfs_create_file("epon_reg_req", 0200, p->dbg_dir, p,
 					    &rtl9603d_reg_req_fops);
 			debugfs_create_file("oam_dump", 0444, p->dbg_dir, p,
