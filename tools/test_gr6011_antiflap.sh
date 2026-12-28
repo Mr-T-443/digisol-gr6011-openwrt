@@ -220,5 +220,139 @@ ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 \
 assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/tx_dis")" "0" "fail-closed tx_dis untouched without laser file"
 assert_eq "$(tail -n1 "$TMP/env/oamd.log")" "stop" "fail-closed oamd stop without laser file"
 
+# 15. Opt-in 1:1 Bad-Mode (NOT_FORCE_RPT) detector: default OFF emits zero warnings.
+setup_env
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<'EOF'
+cnt_032ea8 reg_ack=1 rpt0=997 gate0=1000 reg_req=1
+gate_ana 0x036104=0x00000001 not_force_rpt=1
+EOF
+set_time 100; write_oamd 0 0 0 0; run_af check
+set_time 110; write_oamd 0 1 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>"$TMP/rpt_off.err"
+if grep -q 'NOT_FORCE_RPT' "$TMP/rpt_off.err"; then
+	fail "rpt_warn default off should not emit warning"
+else
+	ok "rpt_warn default off emits zero warnings"
+fi
+if run_af status | grep -q '^rpt_warn=0$'; then
+	ok "status exposes rpt_warn=0 when default off"
+else
+	fail "status missing rpt_warn=0"
+fi
+
+# 16. Opt-in ON with GOOD ratio 0.500 (not_force_rpt=0) + oam_lost delta stays silent.
+setup_env
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<'EOF'
+cnt_032ea8 reg_ack=1 rpt0=500 gate0=1000 reg_req=1
+gate_ana 0x036104=0x00000000 not_force_rpt=0
+EOF
+set_time 100; write_oamd 0 0 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+set_time 110; write_oamd 0 1 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>"$TMP/rpt_good.err"
+if grep -q 'NOT_FORCE_RPT' "$TMP/rpt_good.err"; then
+	fail "rpt_warn good 0.500 should stay silent"
+else
+	ok "rpt_warn good 0.500 stays silent"
+fi
+assert_eq "$(get_state mode)" "monitoring" "rpt_warn good 0.500 stays monitoring"
+if ANTIFLAP_RPT_WARN=1 run_af status | grep -q '^last_not_force_rpt=0$'; then
+	ok "status exposes last_not_force_rpt=0"
+else
+	fail "status missing last_not_force_rpt=0"
+fi
+
+# 17. Opt-in ON with BAD ratio 0.997 (not_force_rpt=1) + oam_lost delta emits warning once, no park.
+setup_env
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<'EOF'
+cnt_032ea8 reg_ack=1 rpt0=997 gate0=1000 reg_req=1
+gate_ana 0x036104=0x00000001 not_force_rpt=1
+EOF
+set_time 100; write_oamd 0 0 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+set_time 110; write_oamd 0 1 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>"$TMP/rpt_bad1.err"
+if grep -q 'rpt0=997' "$TMP/rpt_bad1.err" && \
+   grep -q 'gate0=1000' "$TMP/rpt_bad1.err" && \
+   grep -q 'not_force_rpt=1' "$TMP/rpt_bad1.err"; then
+	ok "rpt_warn bad 0.997 logs rpt0, gate0, and not_force_rpt"
+else
+	fail "rpt_warn bad 0.997 missing expected fields: $(cat "$TMP/rpt_bad1.err")"
+fi
+assert_eq "$(get_state mode)" "monitoring" "rpt_warn bad 0.997 does not auto-park"
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/laser")" "1" "rpt_warn bad 0.997 leaves laser=1"
+assert_eq "$(cat "$TMP/env/oamd.log")" "" "rpt_warn bad 0.997 does not stop oamd"
+if ANTIFLAP_RPT_WARN=1 run_af status | grep -q '^rpt_warn=1$'; then
+	ok "status exposes rpt_warn=1"
+else
+	fail "status missing rpt_warn=1"
+fi
+if ANTIFLAP_RPT_WARN=1 run_af status | grep -q '^last_not_force_rpt=1$'; then
+	ok "status exposes last_not_force_rpt=1"
+else
+	fail "status missing last_not_force_rpt=1"
+fi
+
+# Rate-limit: immediate next tick with another oam_lost delta suppresses duplicate warning.
+set_time 120; write_oamd 0 2 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>"$TMP/rpt_bad2.err"
+if grep -q 'NOT_FORCE_RPT' "$TMP/rpt_bad2.err"; then
+	fail "rpt_warn should rate-limit repeat warning within cooldown"
+else
+	ok "rpt_warn rate-limits repeat warning within cooldown"
+fi
+
+# Also supports gate_ana line in epon_status when debugfs epon file is absent.
+setup_env
+cat > "$TMP/env/sys/devices/platform/1b040000.pon/epon_status" <<'EOF'
+cnt_032ea8 reg_ack=1 rpt0=960 gate0=1000 reg_req=1
+gate_ana 0x036104=0x00000002 not_force_rpt=2
+EOF
+set_time 100; write_oamd 0 0 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+set_time 110; write_oamd 0 1 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>"$TMP/rpt_sysfs.err"
+if grep -q 'rpt0=960' "$TMP/rpt_sysfs.err" && grep -q 'not_force_rpt=2' "$TMP/rpt_sysfs.err"; then
+	ok "rpt_warn falls back to gate_ana line in epon_status"
+else
+	fail "rpt_warn epon_status fallback failed: $(cat "$TMP/rpt_sysfs.err")"
+fi
+
+# 18. Missing debugfs graceful fallback: no error, no warning.
+setup_env
+rm -f "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" "$TMP/env/sys/devices/platform/1b040000.pon/epon_status"
+set_time 100; write_oamd 0 0 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+set_time 110; write_oamd 0 1 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>"$TMP/rpt_missing.err"
+assert_eq "$(cat "$TMP/rpt_missing.err")" "" "missing debugfs emits no warning or error"
+assert_eq "$(get_state mode)" "monitoring" "missing debugfs stays monitoring"
+
+# 19. gate0 == 0 divide-safe check: no error, no false warning.
+setup_env
+cat > "$TMP/env/sys/kernel/debug/rtl9603d-pon/epon" <<'EOF'
+cnt_032ea8 reg_ack=1 rpt0=10 gate0=0 reg_req=1
+gate_ana 0x036104=0x00000003 not_force_rpt=3
+EOF
+set_time 100; write_oamd 0 0 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
+set_time 110; write_oamd 0 1 0 0
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 ANTIFLAP_RPT_WARN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>"$TMP/rpt_zero.err"
+assert_eq "$(cat "$TMP/rpt_zero.err")" "" "gate0=0 is divide-safe and silent"
+assert_eq "$(get_state mode)" "monitoring" "gate0=0 stays monitoring"
+assert_eq "$(get_state last_not_force_rpt)" "3" "gate0=0 still records last_not_force_rpt"
+
 printf '\nSUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

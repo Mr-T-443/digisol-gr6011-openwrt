@@ -24,6 +24,7 @@ EVENTS_FILE="${RUN_DIR}/gr6011-antiflap.events"
 LOCK_FILE="${RUN_DIR}/gr6011-antiflap.lock"
 OAMD_STATUS="${ANTIFLAP_OAMD_STATUS:-${ANTIFLAP_ROOT}/var/run/oamd.status}"
 EPON_SYSFS="${ANTIFLAP_EPON_SYSFS:-${ANTIFLAP_ROOT}/sys/devices/platform/1b040000.pon/epon_status}"
+EPON_DBG="${ANTIFLAP_EPON_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/epon}"
 LASER_DBG="${ANTIFLAP_LASER_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/laser}"
 UPTIME_FILE="${ANTIFLAP_UPTIME_FILE:-${ANTIFLAP_ROOT}/proc/uptime}"
 INIT_OAMD="${ANTIFLAP_INIT_OAMD:-/etc/init.d/oamd}"
@@ -68,6 +69,8 @@ load_cfg() {
 	CFG_LATCH_FIRST="${ANTIFLAP_LATCH:-$(uci_get gr6011.pon.antiflap_latch 0)}"
 	CFG_RESET_S="${ANTIFLAP_RESET_S:-$(uci_get gr6011.pon.antiflap_reset_s 3600)}"
 	CFG_LASER_OPTIN="${ANTIFLAP_LASER_OPTIN:-$(uci_get gr6011.pon.laser 0)}"
+	CFG_RPT_WARN="${ANTIFLAP_RPT_WARN:-$(uci_get gr6011.antiflap.rpt_warn 0)}"
+	CFG_RPT_WARN_COOLDOWN_S="${ANTIFLAP_RPT_WARN_COOLDOWN_S:-$(uci_get gr6011.antiflap.rpt_warn_cooldown_s 300)}"
 
 	is_uint "$CFG_POLL_S" && [ "$CFG_POLL_S" -ge 1 ] || CFG_POLL_S=10
 	is_uint "$CFG_SHORT_MAX" && [ "$CFG_SHORT_MAX" -ge 1 ] || CFG_SHORT_MAX=5
@@ -77,6 +80,7 @@ load_cfg() {
 	is_uint "$CFG_MAX_TRIPS" && [ "$CFG_MAX_TRIPS" -ge 1 ] || CFG_MAX_TRIPS=3
 	is_uint "$CFG_BACKOFF_S" && [ "$CFG_BACKOFF_S" -ge 10 ] || CFG_BACKOFF_S=300
 	is_uint "$CFG_RESET_S" && [ "$CFG_RESET_S" -ge 60 ] || CFG_RESET_S=3600
+	is_uint "$CFG_RPT_WARN_COOLDOWN_S" && [ "$CFG_RPT_WARN_COOLDOWN_S" -ge 10 ] || CFG_RPT_WARN_COOLDOWN_S=300
 }
 
 now_uptime_s() {
@@ -103,6 +107,8 @@ read_state() {
 	ST_SHORT_CNT=0
 	ST_LONG_CNT=0
 	ST_SRC=""
+	ST_LAST_NOT_FORCE_RPT=0
+	ST_RPT_WARN_AT=0
 
 	[ -r "$STATE_FILE" ] || return 0
 	while IFS='=' read -r k v; do
@@ -121,6 +127,8 @@ read_state() {
 			reason) ST_REASON="$v" ;;
 			short_count) is_uint "$v" && ST_SHORT_CNT="$v" ;;
 			long_count) is_uint "$v" && ST_LONG_CNT="$v" ;;
+			last_not_force_rpt) is_uint "$v" && ST_LAST_NOT_FORCE_RPT="$v" ;;
+			rpt_warn_at) is_uint "$v" && ST_RPT_WARN_AT="$v" ;;
 		esac
 	done < "$STATE_FILE"
 }
@@ -142,6 +150,8 @@ prev_los=${ST_PREV_LOS}
 prev_refused=${ST_PREV_REFUSED}
 short_count=${ST_SHORT_CNT}
 long_count=${ST_LONG_CNT}
+last_not_force_rpt=${ST_LAST_NOT_FORCE_RPT}
+rpt_warn_at=${ST_RPT_WARN_AT}
 reason=${ST_REASON}
 EOF
 	mv -f "$tmp" "$STATE_FILE"
@@ -180,6 +190,88 @@ read_counters() {
 			esac
 		done < "$EPON_SYSFS"
 		[ "$CUR_HAVE" -eq 1 ] && CUR_SRC="sysfs"
+	fi
+}
+
+parse_rpt_file() {
+	src_file="$1"
+	[ -r "$src_file" ] || return 0
+	while read -r line; do
+		case "$line" in
+			*rpt0=*|*gate0=*)
+				if [ "$RPT_HAVE_RPT" -eq 0 ]; then
+					v=$(printf '%s\n' "$line" | sed -n 's/.*rpt0=\([0-9][0-9]*\).*/\1/p')
+					is_uint "$v" && CUR_RPT0="$v" && RPT_HAVE_RPT=1
+				fi
+				if [ "$RPT_HAVE_GATE" -eq 0 ]; then
+					v=$(printf '%s\n' "$line" | sed -n 's/.*gate0=\([0-9][0-9]*\).*/\1/p')
+					is_uint "$v" && CUR_GATE0="$v" && RPT_HAVE_GATE=1
+				fi
+				;;
+		esac
+		case "$line" in
+			*not_force_rpt=*)
+				if [ "$RPT_HAVE_NFR" -eq 0 ]; then
+					v=$(printf '%s\n' "$line" | sed -n 's/.*not_force_rpt=\([0-9][0-9]*\).*/\1/p')
+					is_uint "$v" && CUR_NOT_FORCE_RPT="$v" && RPT_HAVE_NFR=1
+				fi
+				;;
+			*gate_ana*|*036104*|*EPON_GATE_ANA_CNT*)
+				if [ "$RPT_HAVE_NFR" -eq 0 ]; then
+					v=$(printf '%s\n' "$line" | sed -n 's/.*\(?:gate_ana\|0x036104\|EPON_GATE_ANA_CNT\)[= ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
+					if [ -z "$v" ]; then
+						v=$(printf '%s\n' "$line" | sed -n 's/.*0x036104[=: ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
+					fi
+					if [ -z "$v" ]; then
+						v=$(printf '%s\n' "$line" | sed -n 's/.*gate_ana[=: ]*\(0x[0-9A-Fa-f][0-9A-Fa-f]*\|[0-9][0-9]*\).*/\1/p')
+					fi
+					case "$v" in
+						0x[0-9A-Fa-f]*)
+							hex="${v#0x}"
+							case "$hex" in
+								''|*[!0-9A-Fa-f]*) ;;
+								*) CUR_NOT_FORCE_RPT=$((v)); RPT_HAVE_NFR=1 ;;
+							esac
+							;;
+						*)
+							is_uint "$v" && CUR_NOT_FORCE_RPT="$v" && RPT_HAVE_NFR=1
+							;;
+					esac
+				fi
+				;;
+		esac
+	done < "$src_file"
+}
+
+read_rpt_diag() {
+	RPT_HAVE_RPT=0
+	RPT_HAVE_GATE=0
+	RPT_HAVE_NFR=0
+	CUR_RPT0=0
+	CUR_GATE0=0
+	CUR_NOT_FORCE_RPT=0
+
+	parse_rpt_file "$EPON_DBG"
+	if [ "$RPT_HAVE_RPT" -eq 0 ] || [ "$RPT_HAVE_GATE" -eq 0 ] || [ "$RPT_HAVE_NFR" -eq 0 ]; then
+		parse_rpt_file "$EPON_SYSFS"
+	fi
+	[ "$RPT_HAVE_NFR" -eq 1 ] && ST_LAST_NOT_FORCE_RPT="$CUR_NOT_FORCE_RPT"
+}
+
+check_rpt_bad_mode() {
+	now="$1"
+	d_lost="$2"
+	read_rpt_diag
+	[ "$CFG_RPT_WARN" = "1" ] || return 0
+	[ "$RPT_HAVE_RPT" -eq 1 ] && [ "$RPT_HAVE_GATE" -eq 1 ] && [ "$RPT_HAVE_NFR" -eq 1 ] || return 0
+	[ "$CUR_GATE0" -gt 0 ] || return 0
+	[ "$CUR_NOT_FORCE_RPT" -gt 0 ] || return 0
+	[ "$d_lost" -gt 0 ] || return 0
+	[ $((CUR_RPT0 * 100)) -ge $((CUR_GATE0 * 95)) ] || return 0
+
+	if [ "$ST_RPT_WARN_AT" -eq 0 ] || [ $((now - ST_RPT_WARN_AT)) -ge "$CFG_RPT_WARN_COOLDOWN_S" ]; then
+		ST_RPT_WARN_AT="$now"
+		log_msg warn "bad-mode 1:1 NOT_FORCE_RPT detected (rpt0=${CUR_RPT0} gate0=${CUR_GATE0} not_force_rpt=${CUR_NOT_FORCE_RPT} d_oam_lost=${d_lost}); no auto-park"
 	fi
 }
 
@@ -361,6 +453,7 @@ check_once() {
 		ST_PREV_LOS="$CUR_LOS"
 		ST_PREV_REFUSED="$CUR_REFUSED"
 		[ "$ST_HEALTHY_SINCE" -eq 0 ] && ST_HEALTHY_SINCE="$now"
+		read_rpt_diag
 		ST_MODE="monitoring"
 		write_state
 		return 0
@@ -379,6 +472,7 @@ check_once() {
 
 	[ "$ST_HEALTHY_SINCE" -eq 0 ] && ST_HEALTHY_SINCE="$now"
 	prune_and_count_events "$now" "$flaps"
+	check_rpt_bad_mode "$now" "$d_lost"
 
 	if [ "$ST_SHORT_CNT" -ge "$CFG_SHORT_MAX" ]; then
 		do_park "$now" "short_window_${ST_SHORT_CNT}_in_${CFG_SHORT_WIN}s" 0
@@ -411,6 +505,8 @@ show_status() {
 		"$ST_LONG_CNT" "$CFG_LONG_MAX" "$CFG_LONG_WIN"
 	printf 'uptime_s=%s\nparked_at=%s\nretry_at=%s\n' \
 		"$now" "$ST_PARKED_AT" "$ST_RETRY_AT"
+	printf 'rpt_warn=%s\nlast_not_force_rpt=%s\n' \
+		"$CFG_RPT_WARN" "$ST_LAST_NOT_FORCE_RPT"
 	if [ "$ST_MODE" = "parked" ] && [ "$ST_LATCHED" -eq 0 ] && [ "$ST_RETRY_AT" -gt "$now" ]; then
 		printf 'retry_in_s=%s\n' "$((ST_RETRY_AT - now))"
 	fi
