@@ -8,6 +8,8 @@
 #define OAM_TX_BACKOFF_MIN_MS  200U
 #define OAM_TX_BACKOFF_MAX_MS  1600U
 #define OAM_TX_BACKOFF_SLOTS   4U
+#define OAM_REG_GRACE_MS       10000U
+#define OAM_REG_GRACE_SLOTS    4U
 
 struct tx_backoff {
 	const struct oam_link *link;
@@ -69,6 +71,77 @@ static int tx_bo_active(const struct oam_link *l, uint32_t now_ms)
 	return b && b->active && (now_ms - b->last_ms < b->wait_ms);
 }
 
+/* Bounded wait for the first OLT Information OAMPDU after EV_REGISTERED.
+ * Kept out-of-line here so link.h struct oam_link ABI stays unchanged. */
+struct reg_grace {
+	const struct oam_link *link;
+	uint32_t start_ms;
+	uint8_t  active;
+};
+
+static struct reg_grace g_reg_grace[OAM_REG_GRACE_SLOTS];
+
+static struct reg_grace *reg_grace_find(const struct oam_link *l, int create)
+{
+	struct reg_grace *free_slot = 0;
+	unsigned i;
+
+	for (i = 0; i < OAM_REG_GRACE_SLOTS; i++) {
+		if (g_reg_grace[i].link == l)
+			return &g_reg_grace[i];
+		if (!free_slot && !g_reg_grace[i].link)
+			free_slot = &g_reg_grace[i];
+	}
+	if (create && free_slot)
+		free_slot->link = l;
+	return create ? free_slot : 0;
+}
+
+static void reg_grace_clear(const struct oam_link *l)
+{
+	struct reg_grace *g = reg_grace_find(l, 0);
+
+	if (g) {
+		g->link = 0;
+		g->start_ms = 0;
+		g->active = 0;
+	}
+}
+
+static void reg_grace_clear_if_started(const struct oam_link *l)
+{
+	if (l->disc.state != OAM_DISC_PASSIVE_WAIT)
+		reg_grace_clear(l);
+}
+
+static int reg_grace_active(const struct oam_link *l, uint32_t now_ms)
+{
+	struct reg_grace *g = reg_grace_find(l, 0);
+
+	if (!g || !g->active)
+		return 0;
+	if (now_ms - g->start_ms >= OAM_REG_GRACE_MS) {
+		reg_grace_clear(l);
+		return 0;
+	}
+	return 1;
+}
+
+/* Arm a single bounded grace window when MPCP registration completes.
+ * Duplicate events while active do not extend the deadline. */
+void oam_link_registered(struct oam_link *l, uint32_t now_ms)
+{
+	struct reg_grace *g;
+
+	if (!l || l->los || l->disc.state != OAM_DISC_PASSIVE_WAIT)
+		return;
+	g = reg_grace_find(l, 1);
+	if (!g || g->active)
+		return;
+	g->start_ms = now_ms;
+	g->active = 1;
+}
+
 static void l_hw(struct oam_link *l, int rc)
 {
 	if (rc < 0)
@@ -89,6 +162,7 @@ void oam_link_init(struct oam_link *l, unsigned idx, const uint8_t mac[6],
 	l->hw = hw;
 	l->los = 1;
 	tx_bo_reset(l);
+	reg_grace_clear(l);
 	oam_disc_init(&l->disc, local);
 }
 
@@ -237,6 +311,7 @@ static void l_start_over(struct oam_link *l, uint32_t now_ms)
 		if (l->org[i]->reset)
 			l->org[i]->reset(l, l->org[i]->priv);
 	tx_bo_reset(l);
+	reg_grace_clear(l);
 	l->light_ms = now_ms;
 	l->tried = 0;
 }
@@ -272,6 +347,7 @@ void oam_link_los(struct oam_link *l, int los, uint32_t now_ms)
 void oam_link_refused(struct oam_link *l, uint32_t now_ms)
 {
 	l->cnt.reg_refused++;
+	reg_grace_clear(l);
 	l->silent = 1;
 	l->silent_ms = now_ms;
 }
@@ -334,6 +410,7 @@ static void l_rx_info(struct oam_link *l, const struct oam_pdu *p, uint32_t now_
 	/* Any peer configuration is accepted: a passive end has nothing to
 	 * refuse, and the OLT decides what it uses. */
 	oam_disc_rx(&l->disc, p->flags, have_local ? &theirs : 0, 1, now_ms);
+	reg_grace_clear_if_started(l);
 
 	if (oam_disc_done(&l->disc) && !was_done) {
 		l->cnt.completions++;
@@ -486,6 +563,26 @@ static void l_tick_info(struct oam_link *l, int info_due, uint32_t now_ms)
 		l_send_info(l, 0, 0, now_ms);
 }
 
+/* Registration: while there is light and the OLT has not started OAM on
+ * this link, respecting any active post-EV_REGISTERED grace interval. */
+static void l_tick_reg(struct oam_link *l, uint32_t now_ms)
+{
+	uint32_t since, wait;
+
+	if (l->los || l->disc.state != OAM_DISC_PASSIVE_WAIT || l->silent)
+		return;
+	if (reg_grace_active(l, now_ms))
+		return;
+	since = l->tried ? now_ms - l->try_ms : now_ms - l->light_ms;
+	wait = l->tried ? OAM_REG_RETRY_MS : OAM_REG_FIRST_MS;
+	if (since >= wait) {
+		l->tried = 1;
+		l->try_ms = now_ms;
+		l->cnt.reg_tries++;
+		l_hw(l, l->hw->reg_start(l->hw->ctx, l->idx, l->mac));
+	}
+}
+
 void oam_link_tick(struct oam_link *l, uint32_t now_ms)
 {
 	uint32_t lost = l->disc.lost_links;
@@ -503,19 +600,7 @@ void oam_link_tick(struct oam_link *l, uint32_t now_ms)
 	if (l->silent && now_ms - l->silent_ms >= OAM_REG_SILENT_MS)
 		l->silent = 0;
 
-	/* Registration: while there is light and the OLT has not started
-	 * OAM on this link. */
-	if (!l->los && l->disc.state == OAM_DISC_PASSIVE_WAIT && !l->silent) {
-		uint32_t since = l->tried ? now_ms - l->try_ms : now_ms - l->light_ms;
-		uint32_t wait = l->tried ? OAM_REG_RETRY_MS : OAM_REG_FIRST_MS;
-
-		if (since >= wait) {
-			l->tried = 1;
-			l->try_ms = now_ms;
-			l->cnt.reg_tries++;
-			l_hw(l, l->hw->reg_start(l->hw->ctx, l->idx, l->mac));
-		}
-	}
+	l_tick_reg(l, now_ms);
 
 	for (i = 0; i < l->n_org; i++)
 		if (l->org[i]->tick)
