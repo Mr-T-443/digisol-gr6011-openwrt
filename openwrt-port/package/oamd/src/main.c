@@ -24,6 +24,9 @@
 #include "oui/tk.h"
 #include "status.h"
 
+/* Defined in link.c without altering link.h ABI. */
+void oam_link_registered(struct oam_link *l, uint32_t now_ms);
+
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -439,6 +442,23 @@ static void line_poll(void)
 	}
 }
 
+static void line_event_registered(void)
+{
+	say("registered with OLT");
+	if (g_active == 1)
+		oam_link_registered(&g_link, g_now);
+}
+
+static void line_event_refused(void)
+{
+	if (g_cfg.silent_mode) {
+		say("registration refused: silent for 60s");
+		oam_link_refused(&g_link, g_now);
+	} else {
+		say("registration refused by OLT");
+	}
+}
+
 static void line_event(unsigned idx, unsigned ev)
 {
 	if (idx != OAMD_LINK_IDX)
@@ -457,21 +477,30 @@ static void line_event(unsigned idx, unsigned ev)
 		}
 		break;
 	case RTL9603D_EPON_EV_REGISTERED:
-		say("registered with OLT");
+		line_event_registered();
 		break;
 	case RTL9603D_EPON_EV_DEREGISTERED:
 		say("deregistered by OLT");
 		oam_link_deregistered(&g_link, g_now);
 		break;
 	case RTL9603D_EPON_EV_REFUSED:
-		if (g_cfg.silent_mode) {
-			say("registration refused: silent for 60s");
-			oam_link_refused(&g_link, g_now);
-		} else {
-			say("registration refused by OLT");
-		}
+		line_event_refused();
 		break;
 	}
+}
+
+static void shutdown_link(void)
+{
+	const struct oam_hw *hw = g_link.hw ? g_link.hw : &g_hw_ops;
+
+	say("stopping: dropping LLID0 registration");
+	if (g_active != 1)
+		return;
+	g_link.up = 0;
+	if (hw->oam_up)
+		(void)hw->oam_up(hw->ctx, OAMD_LINK_IDX, 0);
+	if (hw->reg_drop)
+		(void)hw->reg_drop(hw->ctx, OAMD_LINK_IDX);
 }
 
 static void on_sig(int sig)
@@ -705,9 +734,7 @@ int main(int argc, char **argv)
 		first = 0;
 	}
 
-	say("stopping: dropping LLID0 registration");
-	if (g_active == 1)
-		(void)drv_llid_drop(OAMD_LINK_IDX);
+	shutdown_link();
 	drv_close();
 	unlink(OAMD_STATUS_PATH);
 	return 0;
