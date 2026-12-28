@@ -20,13 +20,23 @@ Environment overrides (for offline/mock testing or custom paths):
                  Refuses paths under /sys, /proc, or /dev
   AB_INTERVAL_S  Seconds between samples, 0..86400 (default: 10)
   AB_SAMPLES     Number of samples, 1..86400 (default: 2)
+  AB_ETHTOOL_CMD Command/path for optional `ethtool -S pon0` (default: ethtool)
 
 Collected read-only sources (missing optional files are reported as MISSING/NA):
   - <AB_ROOT>/sys/kernel/debug/rtl9603d-pon/epon
-      LLID0 W2 (0x036044): RPT_TIMER[21:16], RPT_TIMEOUT[22]
+      0x036004 (EPON_ASIC_TIMING_ADJUST1): CFG_EP_IPG[31:24], RPT_TMG[23:16]
+      0x036014 (EPON_DEBUG1): MODE0_7FFF_HANDLE[16], CHURN_MODE[15],
+               DIS_RANDOM_DELAY_EN[13]
+      0x036044 (LLID0 W2): RPT_TIMER[21:16], RPT_TIMEOUT[22]
+      0x036104 (EPON_GATE_ANA_CNT): NOT_FORCE_RPT[31:16],
+               HIDDEN_GNT_CNT[15:8], BTB_GNT_CNT[7:0]
+      0x036168 (EPON_GRANT_INDACS_DATA2): raw hex + [6:0]
   - <AB_ROOT>/sys/kernel/debug/rtl9603d-pon/serdes
       0x090 (WSDS_DIG_18), 0x0a4 (WSDS_DIG_1D),
-      0x800 (SDS_REG0), 0x808 (SDS_REG2)
+      0x800 (SDS_REG0), 0x808 (SDS_REG2 / 0x040808:
+      SP_FRC_IPG[13:12], SP_SDS_FRC_AN[9:8])
+  - optional `ethtool -S pon0` (AB_ETHTOOL_CMD override):
+      dot1dTpPortInDiscards, etherStatsDropEvents, etherStatsCrcAlignErrors
   - <AB_ROOT>/sys/devices/platform/1b040000.pon/epon_status (preferred)
     or <AB_ROOT>/sys/kernel/debug/rtl9603d-pon/epon_status (fallback)
   - <AB_ROOT>/sys/kernel/debug/rtl9603d-pon/epon_trace (optional)
@@ -85,6 +95,7 @@ esac
 AB_OUT="${AB_OUT:-}"
 AB_INTERVAL_S="${AB_INTERVAL_S:-10}"
 AB_SAMPLES="${AB_SAMPLES:-2}"
+AB_ETHTOOL_CMD="${AB_ETHTOOL_CMD:-ethtool}"
 
 validate_uint "$AB_INTERVAL_S" 86400 "AB_INTERVAL_S"
 validate_uint "$AB_SAMPLES" 86400 "AB_SAMPLES"
@@ -651,6 +662,49 @@ set_om_var() {
 	esac
 }
 
+# Run optional `ethtool -S pon0` read-only via AB_ETHTOOL_CMD override.
+run_ethtool_pon0() {
+	if ! _et_bin=$(command -v "$AB_ETHTOOL_CMD" 2>/dev/null) || [ -z "$_et_bin" ]; then
+		return 127
+	fi
+	"$AB_ETHTOOL_CMD" -S pon0 2>/dev/null
+}
+
+# Extract selected non-data RMON/MIB counters from `ethtool -S pon0` output.
+parse_ethtool_stats() {
+	awk '
+	BEGIN { disc="NA"; drop="NA"; crc="NA" }
+	{
+		line = $0
+		sub(/^[[:space:]]+/, "", line)
+		sub(/[[:space:]]+$/, "", line)
+		if (match(line, /^dot1dTpPortInDiscards[[:space:]]*:[[:space:]]*[0-9]+$/)) {
+			sub(/^[^:]*:[[:space:]]*/, "", line)
+			disc = line
+		} else if (match(line, /^etherStatsDropEvents[[:space:]]*:[[:space:]]*[0-9]+$/)) {
+			sub(/^[^:]*:[[:space:]]*/, "", line)
+			drop = line
+		} else if (match(line, /^etherStatsCrcAlignErrors[[:space:]]*:[[:space:]]*[0-9]+$/)) {
+			sub(/^[^:]*:[[:space:]]*/, "", line)
+			crc = line
+		}
+	}
+	END {
+		printf "ET_DISC=%s\nET_DROP=%s\nET_CRC=%s\n", disc, drop, crc
+	}
+	'
+}
+
+set_et_var() {
+	k="${1%%=*}"
+	v="${1#*=}"
+	case "$k" in
+	ET_DISC) ET_DISC="$v" ;;
+	ET_DROP) ET_DROP="$v" ;;
+	ET_CRC) ET_CRC="$v" ;;
+	esac
+}
+
 collect_all() {
 	printf '# gr6011_ab_capture schema=1 samples=%s interval_s=%s\n' "$AB_SAMPLES" "$AB_INTERVAL_S"
 
@@ -670,11 +724,15 @@ collect_all() {
 	prev_ep_crc8="NA"
 	prev_ep_rpt0="NA"
 	prev_ep_gate0="NA"
+	prev_not_force_rpt="NA"
 	prev_rx_err="NA"
 	prev_rx_len="NA"
 	prev_rx_drop="NA"
 	prev_rx_pkt="NA"
 	prev_tx_pkt="NA"
+	prev_et_disc="NA"
+	prev_et_drop="NA"
+	prev_et_crc="NA"
 
 	idx=1
 	while [ "$idx" -le "$AB_SAMPLES" ]; do
@@ -682,7 +740,7 @@ collect_all() {
 		printf '\n[sample %s]\n' "$idx"
 		printf 'mono_s=%s\n' "$mono"
 
-		# 1. epon debugfs: LLID0 W2 (0x036044) RPT_TIMER[21:16], RPT_TIMEOUT[22]
+		# 1. epon debugfs: LLID0 W2 (0x036044) and rtl9607c EPON decodes
 		if [ -r "$EPON_DBG" ]; then
 			printf 'epon_src=present\n'
 			w2=$(read_hex_reg "$EPON_DBG" "0x036044") || w2="NA"
@@ -697,15 +755,92 @@ collect_all() {
 			fi
 			printf 'rpt_timer=%s\n' "$rpt_timer"
 			printf 'rpt_timeout=%s\n' "$rpt_timeout"
+
+			# 0x036004 EPON_ASIC_TIMING_ADJUST1: CFG_EP_IPG[31:24], RPT_TMG[23:16]
+			tadj1=$(read_hex_reg "$EPON_DBG" "0x036004") || tadj1="NA"
+			printf 'epon_asic_timing_adjust1_addr=0x036004\n'
+			printf 'epon_asic_timing_adjust1=%s\n' "$tadj1"
+			if is_hex32 "$tadj1"; then
+				cfg_ep_ipg=$(( (tadj1 >> 24) & 0xff ))
+				rpt_tmg=$(( (tadj1 >> 16) & 0xff ))
+			else
+				cfg_ep_ipg="NA"
+				rpt_tmg="NA"
+			fi
+			printf 'cfg_ep_ipg=%s\n' "$cfg_ep_ipg"
+			printf 'rpt_tmg=%s\n' "$rpt_tmg"
+
+			# 0x036014 EPON_DEBUG1: MODE0_7FFF_HANDLE[16], CHURN_MODE[15], DIS_RANDOM_DELAY_EN[13]
+			dbg1=$(read_hex_reg "$EPON_DBG" "0x036014") || dbg1="NA"
+			printf 'epon_debug1_addr=0x036014\n'
+			printf 'epon_debug1=%s\n' "$dbg1"
+			if is_hex32 "$dbg1"; then
+				mode0_7fff_handle=$(( (dbg1 >> 16) & 0x1 ))
+				churn_mode=$(( (dbg1 >> 15) & 0x1 ))
+				dis_random_delay_en=$(( (dbg1 >> 13) & 0x1 ))
+			else
+				mode0_7fff_handle="NA"
+				churn_mode="NA"
+				dis_random_delay_en="NA"
+			fi
+			printf 'mode0_7fff_handle=%s\n' "$mode0_7fff_handle"
+			printf 'churn_mode=%s\n' "$churn_mode"
+			printf 'dis_random_delay_en=%s\n' "$dis_random_delay_en"
+
+			# 0x036104 EPON_GATE_ANA_CNT: NOT_FORCE_RPT[31:16], HIDDEN_GNT_CNT[15:8], BTB_GNT_CNT[7:0]
+			gate_ana=$(read_hex_reg "$EPON_DBG" "0x036104") || gate_ana="NA"
+			printf 'epon_gate_ana_cnt_addr=0x036104\n'
+			printf 'epon_gate_ana_cnt=%s\n' "$gate_ana"
+			if is_hex32 "$gate_ana"; then
+				not_force_rpt=$(( (gate_ana >> 16) & 0xffff ))
+				hidden_gnt_cnt=$(( (gate_ana >> 8) & 0xff ))
+				btb_gnt_cnt=$(( gate_ana & 0xff ))
+			else
+				not_force_rpt="NA"
+				hidden_gnt_cnt="NA"
+				btb_gnt_cnt="NA"
+			fi
+			printf 'not_force_rpt=%s\n' "$not_force_rpt"
+			printf 'hidden_gnt_cnt=%s\n' "$hidden_gnt_cnt"
+			printf 'btb_gnt_cnt=%s\n' "$btb_gnt_cnt"
+
+			# 0x036168 EPON_GRANT_INDACS_DATA2: raw hex + [6:0]
+			gind2=$(read_hex_reg "$EPON_DBG" "0x036168") || gind2="NA"
+			printf 'epon_grant_indacs_data2_addr=0x036168\n'
+			printf 'epon_grant_indacs_data2=%s\n' "$gind2"
+			if is_hex32 "$gind2"; then
+				gind2_6_0=$(( gind2 & 0x7f ))
+			else
+				gind2_6_0="NA"
+			fi
+			printf 'epon_grant_indacs_data2_6_0=%s\n' "$gind2_6_0"
 		else
 			printf 'epon_src=missing\n'
 			printf 'llid0_w2_addr=0x036044\n'
 			printf 'llid0_w2=NA\n'
 			printf 'rpt_timer=NA\n'
 			printf 'rpt_timeout=NA\n'
+			printf 'epon_asic_timing_adjust1_addr=0x036004\n'
+			printf 'epon_asic_timing_adjust1=NA\n'
+			printf 'cfg_ep_ipg=NA\n'
+			printf 'rpt_tmg=NA\n'
+			printf 'epon_debug1_addr=0x036014\n'
+			printf 'epon_debug1=NA\n'
+			printf 'mode0_7fff_handle=NA\n'
+			printf 'churn_mode=NA\n'
+			printf 'dis_random_delay_en=NA\n'
+			printf 'epon_gate_ana_cnt_addr=0x036104\n'
+			printf 'epon_gate_ana_cnt=NA\n'
+			not_force_rpt="NA"
+			printf 'not_force_rpt=NA\n'
+			printf 'hidden_gnt_cnt=NA\n'
+			printf 'btb_gnt_cnt=NA\n'
+			printf 'epon_grant_indacs_data2_addr=0x036168\n'
+			printf 'epon_grant_indacs_data2=NA\n'
+			printf 'epon_grant_indacs_data2_6_0=NA\n'
 		fi
 
-		# 2. serdes debugfs: 0x090, 0x0a4, 0x800, 0x808
+		# 2. serdes debugfs: 0x090, 0x0a4, 0x800, 0x808 (0x040808 SDS_REG2: SP_FRC_IPG[13:12], SP_SDS_FRC_AN[9:8])
 		if [ -r "$SERDES_DBG" ]; then
 			printf 'serdes_src=present\n'
 			s090=$(read_hex_reg "$SERDES_DBG" "0x090") || s090="NA"
@@ -732,6 +867,8 @@ collect_all() {
 			if is_hex32 "$s808"; then
 				printf 'serdes_reg2_b14=%s\n' "$(( (s808 >> 14) & 1 ))"
 				printf 'serdes_reg2_ipg_13_12=0x%x\n' "$(( (s808 >> 12) & 0x3 ))"
+				printf 'serdes_reg2_sp_frc_ipg_13_12=0x%x\n' "$(( (s808 >> 12) & 0x3 ))"
+				printf 'serdes_reg2_sp_sds_frc_an_9_8=0x%x\n' "$(( (s808 >> 8) & 0x3 ))"
 			fi
 		else
 			printf 'serdes_src=missing\n'
@@ -868,6 +1005,31 @@ collect_all() {
 			printf 'epon_trace_src=missing\n'
 		fi
 
+		# 8. optional ethtool -S pon0 (AB_ETHTOOL_CMD override)
+		ET_DISC="NA"; ET_DROP="NA"; ET_CRC="NA"
+		et_rc=0
+		et_raw=$(run_ethtool_pon0) || et_rc=$?
+		if [ "$et_rc" -eq 0 ]; then
+			printf 'ethtool_src=present\n'
+			et_parsed=$(printf '%s\n' "$et_raw" | redact_stream | parse_ethtool_stats) || et_parsed=""
+			if [ -n "$et_parsed" ]; then
+				old_ifs="$IFS"
+				IFS='
+'
+				for line in $et_parsed; do
+					set_et_var "$line"
+				done
+				IFS="$old_ifs"
+			fi
+		elif [ "$et_rc" -eq 127 ]; then
+			printf 'ethtool_src=missing\n'
+		else
+			printf 'ethtool_src=error\n'
+		fi
+		printf 'ethtool_dot1dTpPortInDiscards=%s\n' "$ET_DISC"
+		printf 'ethtool_etherStatsDropEvents=%s\n' "$ET_DROP"
+		printf 'ethtool_etherStatsCrcAlignErrors=%s\n' "$ET_CRC"
+
 		# Choose preferred source for unified dereg and oam_rx/tx deltas.
 		case "$OM_DEREG" in
 		*[!0-9]*|'') dereg_src="epon"; cur_dereg="$EP_DEREG" ;;
@@ -918,6 +1080,10 @@ collect_all() {
 			printf 'delta_rpt0=%s\n' "$d_rpt"
 			printf 'delta_gate0=%s\n' "$d_gate"
 			printf 'rpt0_gate0_ratio=%s\n' "$(calc_ratio "$d_rpt" "$d_gate")"
+			printf 'delta_not_force_rpt=%s\n' "$(calc_delta "$prev_not_force_rpt" "$not_force_rpt")"
+			printf 'delta_ethtool_dot1dTpPortInDiscards=%s\n' "$(calc_delta "$prev_et_disc" "$ET_DISC")"
+			printf 'delta_ethtool_etherStatsDropEvents=%s\n' "$(calc_delta "$prev_et_drop" "$ET_DROP")"
+			printf 'delta_ethtool_etherStatsCrcAlignErrors=%s\n' "$(calc_delta "$prev_et_crc" "$ET_CRC")"
 		fi
 
 		prev_mono="$mono"
@@ -936,11 +1102,15 @@ collect_all() {
 		prev_ep_crc8="$EP_CRC8"
 		prev_ep_rpt0="$EP_RPT0"
 		prev_ep_gate0="$EP_GATE0"
+		prev_not_force_rpt="$not_force_rpt"
 		prev_rx_err="$rx_err"
 		prev_rx_len="$rx_len"
 		prev_rx_drop="$rx_drop"
 		prev_rx_pkt="$rx_pkt"
 		prev_tx_pkt="$tx_pkt"
+		prev_et_disc="$ET_DISC"
+		prev_et_drop="$ET_DROP"
+		prev_et_crc="$ET_CRC"
 
 		if [ "$idx" -lt "$AB_SAMPLES" ] && [ "$AB_INTERVAL_S" -gt 0 ]; then
 			sleep "$AB_INTERVAL_S"
