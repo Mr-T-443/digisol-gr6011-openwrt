@@ -185,13 +185,6 @@ struct rtl9603d_pon {
 	struct dentry *dbg_dir;
 };
 
-enum epon_trace_code {
-	EPON_TRACE_INTR_RAW, EPON_TRACE_MPCP_REG_RX, EPON_TRACE_MAC_VALID_CLR,
-	EPON_TRACE_OAM_UP, EPON_TRACE_OAM_DOWN,
-	EPON_TRACE_RETRY_REQ, EPON_TRACE_LASER_OFF,
-	EPON_TRACE_DATA_HOLD, EPON_TRACE_DATA_OPEN,
-};
-
 static void epon_trace(struct rtl9603d_pon *p, enum epon_trace_code code,
 		       u32 llid, u32 flags, u32 detail)
 {
@@ -204,6 +197,15 @@ static void epon_trace(struct rtl9603d_pon *p, enum epon_trace_code code,
 		ktime_to_ms(ktime_get()), code, llid, flags, detail
 	});
 	spin_unlock_irqrestore(&p->trace_lock, irq);
+}
+
+static void epon_trace_gate_ana(struct rtl9603d_pon *p, u32 llid)
+{
+	u32 v;
+
+	if (IS_ENABLED(CONFIG_DEBUG_FS) &&
+	    !regmap_read(p->switch_regmap, RTL9603D_EPON_GATE_ANA_CNT, &v))
+		epon_trace(p, EPON_TRACE_GATE_ANA, llid, 0, v);
 }
 
 static int epon_read_active(struct rtl9603d_pon *p, unsigned int idx, u16 *active)
@@ -1137,6 +1139,7 @@ static int rtl9603d_epon_oam_hw_up(struct rtl9603d_pon *p)
 			   RTL9603D_OAM_MUX_PORT(RTL9603D_PORT_PON), 0);
 	p->oam_up = true;
 	epon_trace(p, EPON_TRACE_OAM_UP, active, 1, 0);
+	epon_trace_gate_ana(p, active);
 	rtl9603d_pon_led_update(p);
 	return 0;
 }
@@ -1174,6 +1177,8 @@ static void rtl9603d_epon_poll_intr(struct rtl9603d_pon *p)
 	if (!ack)
 		return;
 	epon_trace(p, EPON_TRACE_INTR_RAW, 0, ack, intr);
+	if (ack & RTL9603D_EPON_INTR_MPCP_TO_IMS)
+		epon_trace_gate_ana(p, 0);
 	if (ack & RTL9603D_EPON_INTR_REG_IMS)
 		intr &= ~RTL9603D_EPON_INTR_REG_IMR;
 	regmap_write(p->switch_regmap, RTL9603D_EPON_INTR, intr | ack);
@@ -2056,7 +2061,7 @@ static int rtl9603d_epon_trace_show(struct seq_file *s, void *unused)
 {
 	static const char * const names[] = {
 		"INTR_RAW", "MPCP_REG_RX", "MAC_VALID_CLR", "OAM_UP", "OAM_DOWN",
-		"RETRY_REQ", "LASER_OFF", "DATA_HOLD", "DATA_OPEN",
+		"RETRY_REQ", "LASER_OFF", "DATA_HOLD", "DATA_OPEN", "GATE_ANA",
 	};
 	struct rtl9603d_pon *p = s->private;
 	struct epon_trace_ring *ring;
@@ -2274,6 +2279,7 @@ static void rtl9603d_epon_fmt_pbo(struct rtl9603d_pon *p, char *buf,
 static int rtl9603d_epon_status_fmt(struct rtl9603d_pon *p, char *buf,
 				    size_t size)
 {
+	u32 gate;
 	int len = 0;
 
 	if (size == 0)
@@ -2290,6 +2296,12 @@ static int rtl9603d_epon_status_fmt(struct rtl9603d_pon *p, char *buf,
 	rtl9603d_epon_fmt_mib(p, buf, size, &len);
 	rtl9603d_epon_fmt_pbo(p, buf, size, &len);
 	rtl9603d_fmt_gpio_regs(p, buf, size, &len);
+	if (!regmap_read(p->switch_regmap, RTL9603D_EPON_GATE_ANA_CNT, &gate))
+		rtl9603d_buf_printf(buf, size, &len,
+				    "gate_ana 0x%08x (not_force_rpt=%u hidden=%u btb=%u)\n",
+				    gate, epon_gate_ana_not_force_rpt(gate),
+				    epon_gate_ana_hidden_cnt(gate),
+				    epon_gate_ana_btb_cnt(gate));
 	mutex_unlock(&p->lock);
 	return len;
 }
@@ -2613,61 +2625,6 @@ static ssize_t rtl9603d_txdis_write(struct file *file, const char __user *ubuf,
 	mutex_unlock(&p->lock);
 	return (ssize_t)count;
 }
-
-static int rtl9603d_sds_reg2_show(struct seq_file *s, void *unused)
-{
-	struct rtl9603d_pon *p = s->private;
-	u32 v;
-
-	(void)unused;
-	mutex_lock(&p->lock);
-	v = readl(p->serdes + RTL9603D_SDS_REG2);
-	mutex_unlock(&p->lock);
-	seq_printf(s, "0x%08x\n", v);
-	return 0;
-}
-
-static int rtl9603d_sds_reg2_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, rtl9603d_sds_reg2_show, inode->i_private);
-}
-
-static ssize_t rtl9603d_sds_reg2_write(struct file *file,
-				       const char __user *ubuf,
-				       size_t count, loff_t *ppos)
-{
-	struct rtl9603d_pon *p = ((struct seq_file *)file->private_data)->private;
-	char buf[16];
-	u32 val;
-
-	(void)ppos;
-	if (count >= sizeof(buf))
-		return -EINVAL;
-	if (copy_from_user(buf, ubuf, count))
-		return -EFAULT;
-	buf[count] = '\0';
-
-	if (sysfs_streq(buf, "bit8_set") || sysfs_streq(buf, "1"))
-		val = BIT(8);
-	else if (sysfs_streq(buf, "bit8_clr") || sysfs_streq(buf, "0"))
-		val = 0;
-	else
-		return -EINVAL;
-
-	mutex_lock(&p->lock);
-	rtl9603d_sds_rmw(p, RTL9603D_SDS_REG2, BIT(8), val);
-	mutex_unlock(&p->lock);
-	return (ssize_t)count;
-}
-
-static const struct file_operations rtl9603d_sds_reg2_fops = {
-	.owner = THIS_MODULE,
-	.open = rtl9603d_sds_reg2_open,
-	.read = seq_read,
-	.write = rtl9603d_sds_reg2_write,
-	.llseek = seq_lseek,
-	.release = single_release,
-};
 
 static const struct file_operations rtl9603d_txdis_fops = {
 	.owner = THIS_MODULE,
@@ -3284,8 +3241,6 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 					    &rtl9603d_txdis_fops);
 			debugfs_create_file("serdes", 0444, p->dbg_dir, p,
 					    &rtl9603d_serdes_fops);
-			debugfs_create_file("sds_reg2", 0600, p->dbg_dir, p,
-					    &rtl9603d_sds_reg2_fops);
 			debugfs_create_file("epon_reg_req", 0200, p->dbg_dir, p,
 					    &rtl9603d_reg_req_fops);
 			debugfs_create_file("oam_dump", 0444, p->dbg_dir, p,
