@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Characterize the audit baseline. A fix should change the affected assertion.
- * Build as documented in docs/GR6011-VS-ODIOSS-DEEP-DIFF.md.
- * Include the two adapters to exercise static helpers with synthetic I/O.
- * The daemon entry point is never called.
+/* Regression tests for oamd P1-1..P1-6 fixes (after fix/oamd-p1-hardening)
+ * plus baseline verification of unchanged CTC discovery and 0xc7/0x0061 behavior.
+ * Build command documented in docs/GR6011-VS-ODIOSS-DEEP-DIFF.md.
  */
 #include <assert.h>
 #include <errno.h>
@@ -13,7 +12,7 @@
 #include <unistd.h>
 
 static int reads, writes, controls, discarded, published;
-static int short_write, fail_close;
+static int write_mode, fail_close;
 
 static int hangup(struct pollfd *p, nfds_t count, int timeout)
 {
@@ -25,10 +24,12 @@ static int hangup(struct pollfd *p, nfds_t count, int timeout)
 static ssize_t inject_write(size_t len)
 {
 	writes++;
-	if (fail_close)
+	if (write_mode == 1) {
+		write_mode = 2;
+		return len > 1 ? (ssize_t)(len - 1) : (ssize_t)len;
+	}
+	if (write_mode == 2)
 		return (ssize_t)len;
-	if (short_write)
-		return (ssize_t)len - 1;
 	errno = EINTR;
 	return -1;
 }
@@ -41,7 +42,7 @@ static int interrupt_ioctl(void)
 }
 
 #define poll hangup
-#define read(fd, buf, len) ((void)(fd), (void)(buf), ++reads, 0)
+#define read(fd, buf, len) ((void)(fd), (void)(buf), (void)(len), ++reads, 0)
 #define write(fd, buf, len) ((void)(fd), (void)(buf), inject_write(len))
 #define ioctl(fd, req, arg) ((void)(req), (void)(arg), interrupt_ioctl())
 #define open(path, ...) ((void)(path), 42)
@@ -72,31 +73,44 @@ static void transport(void)
 	uint32_t len;
 
 	drv_fd = 42;
-	/* P1-1. HUP still reaches read and EOF becomes a hard error. */
+	/* P1-1 fixed: POLLHUP without POLLIN returns -EIO without calling read(). */
+	reads = 0;
 	assert(drv_recv(&idx, &event, g_rx_buf, sizeof g_rx_buf, &len) == -EIO);
-	assert(reads == 1);
+	assert(reads == 0);
 
-	/* P1-5. Never send the tail of a short message as another frame. */
+	/* P1-5 fixed: drv_send_oam retries bounded EINTR (8 tries) and rejects short
+	 * writes with -EIO instead of resending a truncated tail as a new frame. */
+	writes = 0;
+	write_mode = 0;
 	assert(drv_send_oam(0, g_rx_buf, 60) == -EINTR);
-	assert(writes == 1);
-	short_write = 1;
+	assert(writes == DRV_IO_MAX_RETRIES);
+	writes = 0;
+	write_mode = 1;
 	assert(drv_send_oam(0, g_rx_buf, 60) == -EIO);
-	assert(writes == 2);
+	assert(writes == 1);
 }
 
 static void publication(void)
 {
-	/* P1-4. Short file write and interruption discard the snapshot.
-	 * Even a failed close permits publication after a full write. */
+	/* P1-4 fixed: partial write completes across loop; bounded EINTR discards;
+	 * failed close() discards instead of publishing. */
 	g_active = 0;
+	discarded = 0;
+	published = 0;
+	fail_close = 0;
+	write_mode = 1;
 	status_write();
-	assert(discarded == 1 && published == 0);
-	short_write = 0;
+	assert(published == 1 && discarded == 0);
+
+	write_mode = 0;
 	status_write();
-	assert(discarded == 2 && published == 0);
+	assert(published == 1 && discarded == 1);
+
 	fail_close = 1;
+	write_mode = 2;
 	status_write();
-	assert(published == 1);
+	assert(published == 1 && discarded == 2);
+	fail_close = 0;
 }
 
 static unsigned attempts, drops;
@@ -122,6 +136,7 @@ static void session(void)
 	const struct oam_info info = { .pdu_size = OAM_MAX_PDU_SIZE };
 
 	g_active = 1;
+	g_status_fail = 0;
 	oam_link_init(&g_link, 0, g_cfg.mac, &info, &hw);
 	oam_link_los(&g_link, 0, 0);
 	oam_disc_rx(&g_link.disc, OAM_F_LOCAL_STABLE, &info, 1, 0);
@@ -151,25 +166,33 @@ static void discovery(void)
 	assert(g_ctc.cnt.get_unknown == 1 && g_ctc.auth == CTC_AUTH_OK);
 }
 
-static void resets(void)
+static void poll_and_dereg(void)
 {
 	session();
-	/* P1-2 and P1-5. One interrupted status call synthesizes LOS. */
+	/* P1-2 and P1-5 fixed: EINTR retries DRV_IO_MAX_RETRIES times, and
+	 * 1-2 failed status polls do NOT synthesize LOS while active. */
 	controls = 0;
 	line_poll();
-	assert(controls == 1 && g_active == 0 && g_link.los);
+	assert(controls == DRV_IO_MAX_RETRIES && g_active == 1 && !g_link.los);
+	line_poll();
+	assert(g_active == 1 && !g_link.los);
+	line_poll();
+	assert(g_active == 0 && g_link.los);
 	assert(g_ctc.auth == CTC_AUTH_WAITING && drops == 0);
 
 	session();
 	line_event(0, RTL9603D_EPON_EV_DEREGISTERED);
 	assert(g_ctc.auth == CTC_AUTH_WAITING && drops == 0);
+}
 
+static void tx_backoff_and_timeout(void)
+{
 	session();
-	/* P1-3. Failure leaves Information due on each timer tick. */
+	/* P1-3 fixed: TX failure engages exponential backoff (200/400/800/1600 ms). */
 	attempts = 0;
 	for (unsigned t = 50; t <= 1000; t += 50)
 		oam_link_tick(&g_link, t);
-	assert(attempts == 20 && !g_link.disc.sent_in_period);
+	assert(attempts == 3 && !g_link.disc.sent_in_period);
 	oam_link_tick(&g_link, 4999);
 	assert(!drops && g_ctc.auth == CTC_AUTH_OK);
 	oam_link_tick(&g_link, 5000);
@@ -180,11 +203,12 @@ int main(void)
 {
 	transport();
 	discovery();
-	resets();
+	poll_and_dereg();
+	tx_backoff_and_timeout();
 	publication();
-	/* P1-6. Probe the size calculation only. */
+	/* P1-6 fixed: undersized local pdu_size returns 0 instead of UINT32_MAX. */
 	g_link.disc.local.pdu_size = OAM_HDR_LEN + 3;
-	assert(oam_link_max_data(&g_link) == UINT32_MAX);
-	puts("P1-1 through P1-6 and CTC baseline reproduced");
+	assert(oam_link_max_data(&g_link) == 0);
+	puts("PASS: test_oamd_p1_fixes (P1-1..P1-6 fixes & CTC baseline verified)");
 	return 0;
 }

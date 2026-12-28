@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Anti-flap laser-parking guard for DIGISOL DG-GR6011 (RTL9603CVD).
 # Monitors EPON dereg/oam_lost/los/refused deltas using monotonic uptime.
-# On repeated flapping, parks the optical laser OFF (laser=0 + tx_dis=force1)
+# On repeated flapping, parks the optical laser OFF (laser=0, which runs
+# sds_keep_laser_off(): gpio0-2 HIGH, BURST_OE=0, TX_DIS_OPTIC_OE=0, FORCE_BEN)
 # and stops oamd so the ONU cannot overwhelm the OLT with REGISTER_REQ storms.
 #
 # All runtime state lives in RAM (/var/run) with zero flash writes.
@@ -24,7 +25,6 @@ LOCK_FILE="${RUN_DIR}/gr6011-antiflap.lock"
 OAMD_STATUS="${ANTIFLAP_OAMD_STATUS:-${ANTIFLAP_ROOT}/var/run/oamd.status}"
 EPON_SYSFS="${ANTIFLAP_EPON_SYSFS:-${ANTIFLAP_ROOT}/sys/devices/platform/1b040000.pon/epon_status}"
 LASER_DBG="${ANTIFLAP_LASER_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/laser}"
-TXDIS_DBG="${ANTIFLAP_TXDIS_DBG:-${ANTIFLAP_ROOT}/sys/kernel/debug/rtl9603d-pon/tx_dis}"
 UPTIME_FILE="${ANTIFLAP_UPTIME_FILE:-${ANTIFLAP_ROOT}/proc/uptime}"
 INIT_OAMD="${ANTIFLAP_INIT_OAMD:-/etc/init.d/oamd}"
 DEFAULT_MAX_EVENTS=64
@@ -260,10 +260,6 @@ park_hardware() {
 		fi
 	else
 		log_msg warn "laser debugfs path not writable: ${LASER_DBG}"
-	fi
-	if [ -w "$TXDIS_DBG" ]; then
-		printf 'force1\n' > "$TXDIS_DBG" 2>/dev/null || \
-			log_msg err "failed writing force1 to ${TXDIS_DBG}"
 	fi
 	if [ -x "$INIT_OAMD" ]; then
 		"$INIT_OAMD" stop >/dev/null 2>&1 || \

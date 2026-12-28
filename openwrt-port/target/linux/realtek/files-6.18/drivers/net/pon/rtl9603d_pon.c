@@ -2465,7 +2465,7 @@ static ssize_t rtl9603d_txdis_write(struct file *file, const char __user *ubuf,
 	} else if (sysfs_streq(buf, "force0_inv")) {
 		v = (v & ~BIT(6)) | BIT(8) | BIT(7) |
 		    RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
-	} else if (sysfs_streq(buf, "force1") || sysfs_streq(buf, "1")) {
+	} else if (sysfs_streq(buf, "force1")) {
 		v = (v & ~BIT(8)) | BIT(7) | BIT(6) |
 		    RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
 	} else if (sysfs_streq(buf, "auto")) {

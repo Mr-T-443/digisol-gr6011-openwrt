@@ -113,23 +113,19 @@ static int write_err(ssize_t n)
 	return -EIO;
 }
 
-static int write_all_bounded(int fd, const uint8_t *buf, size_t total)
+static int write_msg_bounded(int fd, const uint8_t *buf, size_t total)
 {
-	size_t off = 0;
 	unsigned retries;
 
 	for (retries = 0; retries < DRV_IO_MAX_RETRIES; retries++) {
 		ssize_t n;
 
 		errno = 0;
-		n = write(fd, buf + off, total - off);
-		if (n > 0) {
-			off += (size_t)n;
-			if (off >= total)
-				return 0;
-		} else if (n == 0 || errno != EINTR) {
+		n = write(fd, buf, total);
+		if (n == (ssize_t)total)
+			return 0;
+		if (n >= 0 || errno != EINTR)
 			return write_err(n);
-		}
 	}
 	return errno == EINTR ? -EINTR : -EIO;
 }
@@ -149,7 +145,7 @@ int drv_send_oam(unsigned idx, const uint8_t *frame, uint32_t len)
 	tx[3] = 0;
 	memcpy(tx + RTL9603D_EPON_HDR_LEN, frame, len);
 
-	return write_all_bounded(drv_fd, tx, RTL9603D_EPON_HDR_LEN + len);
+	return write_msg_bounded(drv_fd, tx, RTL9603D_EPON_HDR_LEN + len);
 }
 
 static int drv_ioc(unsigned long req, void *arg)
