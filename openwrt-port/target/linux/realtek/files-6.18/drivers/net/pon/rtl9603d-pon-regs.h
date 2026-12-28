@@ -16,7 +16,9 @@
 #ifndef _RTL9603D_PON_REGS_H
 #define _RTL9603D_PON_REGS_H
 
+#ifdef __KERNEL__
 #include <linux/bits.h>
+#endif
 
 /* Switch port indices on RTL9603CVD (6-port core) */
 #define RTL9603D_PORT_UNI			3
@@ -215,7 +217,9 @@ static inline unsigned int rtl9603d_epon_oam_flow(unsigned int idx)
 #define RTL9603D_SDS_REG0_RX_RST_HOLD		BIT(4)
 #define RTL9603D_SDS_REG0_EN_RX			BIT(1)
 #define RTL9603D_SDS_REG2			0x808
-#define RTL9603D_SDS_REG2_FEC_MASK		GENMASK(13, 12)
+#define RTL9603D_SDS_REG2_IPG_MASK		GENMASK(13, 12)
+#define RTL9603D_SDS_REG2_IPG_DEFAULT		BIT(12)
+
 #define RTL9603D_SDS_EXT_REG29			0xa74
 #define RTL9603D_SDS_EXT_REG29_SYNC_FIELD	GENMASK(7, 4)
 #define RTL9603D_SDS_EXT_REG29_SYNC_BIT		BIT(4)
@@ -331,5 +335,80 @@ static inline unsigned int rtl9603d_epon_oam_flow(unsigned int idx)
 						 (7U << RTL9603D_CPUTAG_W2_PRI_SHIFT) | \
 						 RTL9603D_CPUTAG_W2_KEEP | \
 						 RTL9603D_CPUTAG_W2_PSEL)
+
+/* Shared with the C11 host tests. Interrupt status is active low. */
+static inline u32 epon_intr_ack(int err, u32 raw)
+{
+	u32 mask = RTL9603D_EPON_INTR_REG_IMS | RTL9603D_EPON_INTR_LOS_IMS |
+		   RTL9603D_EPON_INTR_DRIFT_IMS | RTL9603D_EPON_INTR_MPCP_TO_IMS;
+
+	return err ? 0 : ~raw & mask;
+}
+
+static inline bool epon_parse_register(const u8 *data, unsigned int len,
+				       u16 *assigned, u8 *flag)
+{
+	/* Opcode, four-byte timestamp, big-endian assigned port, flag. */
+	if (len < 9 || data[0] || data[1] != 5)
+		return false;
+	*assigned = ((u16)data[6] << 8) | data[7];
+	*flag = data[8];
+	return *flag == 2 || *flag == 4;
+}
+
+static inline u16 epon_active_llid(u32 w2)
+{
+	return w2 & RTL9603D_EPON_LLID_W2_VALID ?
+		w2 & RTL9603D_EPON_LLID_W2_LLID : RTL9603D_EPON_LLID_NONE;
+}
+
+static inline u32 epon_register_flags(u8 flag, u8 stream, bool group,
+				      u16 assigned, u16 active)
+{
+	bool match = active != RTL9603D_EPON_LLID_NONE && assigned == active;
+
+	return flag | ((u32)stream << 8) | (group << 16) | (match << 17);
+}
+
+static inline bool epon_register_applies(u16 assigned, u16 active)
+{
+	/* Both local unicast and MAC-control group can carry the all-ONU
+	 * wildcard. Group DA alone does not override a specific LLID.
+	 * Before assignment keep refusals visible to discovery.
+	 */
+	return active == RTL9603D_EPON_LLID_NONE || assigned == 0xffff ||
+	       assigned == active;
+}
+
+static inline bool epon_oam_allowed(bool laser, u16 active)
+{
+	return laser && active != RTL9603D_EPON_LLID_NONE;
+}
+
+#define EPON_TRACE_SIZE 64U
+
+struct epon_trace_entry {
+	u32 ktime_ms, event_code, llid, flags, detail;
+};
+
+struct epon_trace_ring {
+	struct epon_trace_entry entries[EPON_TRACE_SIZE];
+	u32 next, count;
+};
+
+static inline void epon_trace_append(struct epon_trace_ring *ring,
+				     struct epon_trace_entry entry)
+{
+	ring->entries[ring->next] = entry;
+	ring->next = (ring->next + 1) % EPON_TRACE_SIZE;
+	if (ring->count < EPON_TRACE_SIZE)
+		ring->count++;
+}
+
+static inline unsigned int epon_trace_index(const struct epon_trace_ring *ring,
+					     unsigned int i)
+{
+	return (ring->next + EPON_TRACE_SIZE - ring->count + i) % EPON_TRACE_SIZE;
+}
 
 #endif /* _RTL9603D_PON_REGS_H */

@@ -124,7 +124,9 @@ struct rtl9603d_pon {
 	u32 cdr_resets;
 
 	/* Async flags set by NAPI RX hook */
-	unsigned long pending;
+	u32 pending[2];
+	spinlock_t trace_lock;
+	struct epon_trace_ring trace;
 
 	/* Watch and OLT TX-power timer works */
 	struct delayed_work epon_work;
@@ -183,6 +185,38 @@ struct rtl9603d_pon {
 	struct dentry *dbg_dir;
 };
 
+enum epon_trace_code {
+	EPON_TRACE_INTR_RAW, EPON_TRACE_MPCP_REG_RX, EPON_TRACE_MAC_VALID_CLR,
+	EPON_TRACE_OAM_UP, EPON_TRACE_OAM_DOWN,
+	EPON_TRACE_RETRY_REQ, EPON_TRACE_LASER_OFF,
+	EPON_TRACE_DATA_HOLD, EPON_TRACE_DATA_OPEN,
+};
+
+static void epon_trace(struct rtl9603d_pon *p, enum epon_trace_code code,
+		       u32 llid, u32 flags, u32 detail)
+{
+	unsigned long irq;
+
+	if (!IS_ENABLED(CONFIG_DEBUG_FS))
+		return;
+	spin_lock_irqsave(&p->trace_lock, irq);
+	epon_trace_append(&p->trace, (struct epon_trace_entry) {
+		ktime_to_ms(ktime_get()), code, llid, flags, detail
+	});
+	spin_unlock_irqrestore(&p->trace_lock, irq);
+}
+
+static int epon_read_active(struct rtl9603d_pon *p, unsigned int idx, u16 *active)
+{
+	u32 w2;
+	int err;
+
+	err = regmap_read(p->switch_regmap, RTL9603D_EPON_LLID_ENTRY(idx) + 8, &w2);
+	if (!err)
+		*active = epon_active_llid(w2);
+	return err;
+}
+
 /*
  * Drive the board's hard TX_DISABLE line (SoC gpio0-2, active-high = laser OFF).
  * On RTL9603CVD, IO_GPIO_EN is at switch offset 0x00003c (stock REG[20]); ensure
@@ -227,6 +261,7 @@ static inline void sds_keep_laser_off(struct rtl9603d_pon *p)
 	writel(RTL9603D_WSDS_FORCE_BEN_MODE, p->serdes + RTL9603D_WSDS_FORCE_BEN);
 	p->laser_on = false;
 	p->oam_up = false;
+	epon_trace(p, EPON_TRACE_LASER_OFF, 0, 0, 0);
 }
 
 static inline void sds_enable_laser(struct rtl9603d_pon *p)
@@ -670,12 +705,41 @@ static void rtl9603d_oam_log_tx(struct rtl9603d_pon *p, const u8 *frame,
 	spin_unlock_irqrestore(&p->oam_log_lock, flags);
 }
 
-static bool rtl9603d_epon_rx_cb(void *ctx, struct sk_buff *skb,
-				u8 src_port, u8 stream_id, u8 reason)
+static void epon_register_rx(struct rtl9603d_pon *p, struct sk_buff *skb,
+			     const u8 *dest, u8 stream)
 {
 	static const u8 mac_control[ETH_ALEN] = {
 		0x01, 0x80, 0xc2, 0x00, 0x00, 0x01
 	};
+	u8 data[9], flag;
+	u16 assigned, active;
+	bool group = ether_addr_equal(dest, mac_control);
+	unsigned int slot;
+	u32 flags;
+
+	if (!group && !ether_addr_equal(dest, p->epon_mac))
+		return;
+	if (skb_copy_bits(skb, 0, data, sizeof(data)) ||
+	    !epon_parse_register(data, sizeof(data), &assigned, &flag))
+		return;
+
+	/* The switch syscon is MMIO. Recheck the snapshot under the work
+	 * mutex before acting, including for wildcard requests.
+	 */
+	if (epon_read_active(p, 0, &active))
+		return;
+	flags = epon_register_flags(flag, stream, group, assigned, active);
+	epon_trace(p, EPON_TRACE_MPCP_REG_RX, active, flags, assigned);
+	if (!epon_register_applies(assigned, active))
+		return;
+	slot = flag == 2 ? EPON_PEND_DEREG : EPON_PEND_NACK;
+	xchg(&p->pending[slot], (u32)active + 1);
+	mod_delayed_work(system_wq, &p->epon_work, 0);
+}
+
+static bool rtl9603d_epon_rx_cb(void *ctx, struct sk_buff *skb,
+				u8 src_port, u8 stream_id, u8 reason)
+{
 	struct rtl9603d_pon *p = ctx;
 	const u8 *mac_hdr;
 	u16 etype;
@@ -685,7 +749,8 @@ static bool rtl9603d_epon_rx_cb(void *ctx, struct sk_buff *skb,
 	if (src_port != RTL9603D_PORT_PON || !READ_ONCE(p->epon_mode))
 		return false;
 	/* After dsa_strip_etype_header(), the stripped 14-byte header sits at skb->data - ETH_HLEN. */
-	if (skb_headroom(skb) < ETH_HLEN || skb->len < 4U)
+	if (skb_headroom(skb) < ETH_HLEN || skb->len < 4U ||
+	    !pskb_may_pull(skb, 2))
 		return false;
 
 	mac_hdr = skb->data - ETH_HLEN;
@@ -713,21 +778,8 @@ static bool rtl9603d_epon_rx_cb(void *ctx, struct sk_buff *skb,
 			atomic_inc(&p->cnt_gate_rx);
 			return true;
 		}
-		if (op == 0x05U && skb->len >= 9U) {
-			u8 flags;
-
-			if (skb_copy_bits(skb, 8, &flags, 1))
-				return true;
-			if (!ether_addr_equal(mac_hdr, mac_control) &&
-			    !ether_addr_equal(mac_hdr, p->epon_mac))
-				return true;
-			if (flags == 0x02U)
-				set_bit(EPON_PEND_DEREG, &p->pending);
-			else if (flags == 0x04U)
-				set_bit(EPON_PEND_NACK, &p->pending);
-			else
-				return true;
-			mod_delayed_work(system_wq, &p->epon_work, 0);
+		if (op == 0x05U) {
+			epon_register_rx(p, skb, mac_hdr, stream_id);
 			return true;
 		}
 	}
@@ -831,9 +883,32 @@ static void rtl9603d_cdr_reset(struct rtl9603d_pon *p)
 	       p->serdes + RTL9603D_WSDS_DIG_1D);
 }
 
-static void rtl9603d_epon_hw_register(struct rtl9603d_pon *p, unsigned int idx)
+static int rtl9603d_epon_hw_register(struct rtl9603d_pon *p, unsigned int idx,
+				      const u8 *mac)
 {
 	u32 v = 0;
+	u16 active;
+	int err;
+
+	err = epon_read_active(p, idx, &active);
+	if (err)
+		return err;
+	epon_trace(p, EPON_TRACE_RETRY_REQ, active, idx, 0);
+	/* Delayed first Info is not evidence of stale registration.
+	 * Explicit LLID_SET invalidation still allows forced recovery.
+	 */
+	if (active != RTL9603D_EPON_LLID_NONE)
+		return 0;
+	if (mac) {
+		err = rtl9603d_epon_llid_set(p, idx, false,
+					     RTL9603D_EPON_LLID_NONE, mac);
+		if (err)
+			return err;
+		if (!rtl9603d_epon_any_llid_valid(p)) {
+			rtl9603d_epon_llid_drain_data(p, idx);
+			(void)rtl9603d_pbo_queue_drain(p, rtl9603d_epon_oam_flow(idx));
+		}
+	}
 
 	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_RGSTR1,
 			   RTL9603D_EPON_RGSTR1_IDX_MASK, idx);
@@ -870,9 +945,9 @@ static void rtl9603d_epon_hw_register(struct rtl9603d_pon *p, unsigned int idx)
 		regmap_update_bits(p->switch_regmap, RTL9603D_EPON_REG_BAK0,
 				   RTL9603D_EPON_REG_BAK0_BIT1, 0);
 	}
-	regmap_update_bits(p->switch_regmap, RTL9603D_EPON_RGSTR2,
-			   RTL9603D_EPON_RGSTR2_REQ,
-			   RTL9603D_EPON_RGSTR2_REQ);
+	return regmap_update_bits(p->switch_regmap, RTL9603D_EPON_RGSTR2,
+				  RTL9603D_EPON_RGSTR2_REQ,
+				  RTL9603D_EPON_RGSTR2_REQ);
 }
 
 static void rtl9603d_epon_fec_get(struct rtl9603d_pon *p, u32 *us, u32 *ds)
@@ -899,8 +974,8 @@ static void rtl9603d_epon_fec_set(struct rtl9603d_pon *p, u32 us, u32 ds)
 					   RTL9603D_EPON_FEC_US_EN,
 					   RTL9603D_EPON_FEC_US_EN);
 			rtl9603d_sds_rmw(p, RTL9603D_SDS_REG2,
-					 RTL9603D_SDS_REG2_FEC_MASK,
-					 RTL9603D_SDS_REG2_FEC_MASK);
+					 RTL9603D_SDS_REG2_IPG_MASK,
+					 RTL9603D_SDS_REG2_IPG_MASK);
 		} else {
 			regmap_update_bits(p->switch_regmap, RTL9603D_EPON_CTRL,
 					   RTL9603D_EPON_FEC_US_EN, 0);
@@ -908,8 +983,12 @@ static void rtl9603d_epon_fec_set(struct rtl9603d_pon *p, u32 us, u32 ds)
 				writel(readl(p->pbo + RTL9603D_PBO_US_CTRL) &
 				       ~RTL9603D_PBO_CTL_US_FEC_ON,
 				       p->pbo + RTL9603D_PBO_US_CTRL);
+			/* Restore post-init SP_FRC_IPG=1. Clearing BIT(12)
+			 * with US FEC would also disable forced IPG.
+			 */
 			rtl9603d_sds_rmw(p, RTL9603D_SDS_REG2,
-					 RTL9603D_SDS_REG2_FEC_MASK, 0);
+					 RTL9603D_SDS_REG2_IPG_MASK,
+					 RTL9603D_SDS_REG2_IPG_DEFAULT);
 		}
 	}
 	if (cur_ds != ds) {
@@ -1043,12 +1122,23 @@ static void rtl9603d_pon_led_update(struct rtl9603d_pon *p)
 	rtl9603d_pon_led_apply(&p->led_pon, pon_state);
 }
 
-static void rtl9603d_epon_oam_hw_up(struct rtl9603d_pon *p)
+static int rtl9603d_epon_oam_hw_up(struct rtl9603d_pon *p)
 {
+	u16 active = RTL9603D_EPON_LLID_NONE;
+	int err = epon_read_active(p, 0, &active);
+
+	if (err || !epon_oam_allowed(p->laser_on, active)) {
+		p->oam_up = false;
+		epon_trace(p, EPON_TRACE_OAM_UP, active, 0, 0);
+		rtl9603d_pon_led_update(p);
+		return err ? err : -ENOLINK;
+	}
 	regmap_update_bits(p->switch_regmap, RTL9603D_OAM_MUX,
 			   RTL9603D_OAM_MUX_PORT(RTL9603D_PORT_PON), 0);
 	p->oam_up = true;
+	epon_trace(p, EPON_TRACE_OAM_UP, active, 1, 0);
 	rtl9603d_pon_led_update(p);
+	return 0;
 }
 
 static void rtl9603d_epon_oam_hw_loopback(struct rtl9603d_pon *p, bool on)
@@ -1072,22 +1162,21 @@ static void rtl9603d_epon_los_drop_all(struct rtl9603d_pon *p)
 
 static void rtl9603d_epon_poll_intr(struct rtl9603d_pon *p)
 {
-	u32 intr = 0, ack = 0;
+	u32 intr = 0, ack;
+	int err;
 
-	regmap_read(p->switch_regmap, RTL9603D_EPON_INTR, &intr);
-	/* Status bits read 0 while pending; write 1 to acknowledge. */
-	if (!(intr & RTL9603D_EPON_INTR_REG_IMS)) {
-		ack |= RTL9603D_EPON_INTR_REG_IMS;
-		intr &= ~RTL9603D_EPON_INTR_REG_IMR;
+	err = regmap_read(p->switch_regmap, RTL9603D_EPON_INTR, &intr);
+	if (err) {
+		dev_err_ratelimited(p->dev, "EPON interrupt read failed: %d\n", err);
+		return;
 	}
-	if (!(intr & RTL9603D_EPON_INTR_LOS_IMS))
-		ack |= RTL9603D_EPON_INTR_LOS_IMS;
-	if (!(intr & RTL9603D_EPON_INTR_DRIFT_IMS))
-		ack |= RTL9603D_EPON_INTR_DRIFT_IMS;
-	if (!(intr & RTL9603D_EPON_INTR_MPCP_TO_IMS))
-		ack |= RTL9603D_EPON_INTR_MPCP_TO_IMS;
-	if (ack)
-		regmap_write(p->switch_regmap, RTL9603D_EPON_INTR, intr | ack);
+	ack = epon_intr_ack(err, intr);
+	if (!ack)
+		return;
+	epon_trace(p, EPON_TRACE_INTR_RAW, 0, ack, intr);
+	if (ack & RTL9603D_EPON_INTR_REG_IMS)
+		intr &= ~RTL9603D_EPON_INTR_REG_IMR;
+	regmap_write(p->switch_regmap, RTL9603D_EPON_INTR, intr | ack);
 }
 
 static void rtl9603d_epon_cdr_tick(struct rtl9603d_pon *p, u32 rx)
@@ -1116,14 +1205,23 @@ static void rtl9603d_epon_cdr_tick(struct rtl9603d_pon *p, u32 rx)
 			 p->cdr_resets, rx & 0x1ffU);
 }
 
+static bool epon_pending_current(struct rtl9603d_pon *p, unsigned int slot)
+{
+	u32 snapshot = xchg(&p->pending[slot], 0);
+	u16 active;
+
+	return snapshot && !epon_read_active(p, 0, &active) &&
+	       snapshot == (u32)active + 1;
+}
+
 static void rtl9603d_epon_work_fn(struct work_struct *work)
 {
 	struct rtl9603d_pon *p = container_of(to_delayed_work(work),
 					      struct rtl9603d_pon, epon_work);
-	unsigned long bits;
+	bool dereg, nack;
 	bool valid = false;
 	u16 llid = RTL9603D_EPON_LLID_NONE;
-	u32 rx;
+	u32 rx, w2;
 	int los;
 	unsigned int next_ms = EPON_WATCH_IDLE_MS;
 
@@ -1133,10 +1231,11 @@ static void rtl9603d_epon_work_fn(struct work_struct *work)
 		return;
 	}
 
-	bits = xchg(&p->pending, 0);
+	dereg = epon_pending_current(p, EPON_PEND_DEREG);
+	nack = epon_pending_current(p, EPON_PEND_NACK);
 	rtl9603d_epon_poll_intr(p);
 
-	if (test_bit(EPON_PEND_DEREG, &bits)) {
+	if (dereg) {
 		(void)rtl9603d_epon_llid_set(p, 0, false,
 					     RTL9603D_EPON_LLID_NONE, NULL);
 		p->oam_up = false;
@@ -1144,7 +1243,7 @@ static void rtl9603d_epon_work_fn(struct work_struct *work)
 		dev_info(p->dev, "EPON deregistered by OLT, LLID0 dropped\n");
 		rtl9603d_epon_event_push(p, 0, RTL9603D_EPON_EV_DEREGISTERED);
 	}
-	if (test_bit(EPON_PEND_NACK, &bits)) {
+	if (nack) {
 		p->cnt_refused++;
 		dev_info(p->dev, "EPON registration refused by OLT (Nack)\n");
 		rtl9603d_epon_event_push(p, 0, RTL9603D_EPON_EV_REFUSED);
@@ -1166,10 +1265,14 @@ static void rtl9603d_epon_work_fn(struct work_struct *work)
 	}
 
 	rtl9603d_epon_cdr_tick(p, rx);
-	rtl9603d_pon_led_update(p);
 
 	if (!los) {
-		rtl9603d_epon_llid_get(p, 0, NULL, &llid, &valid);
+		if (regmap_read(p->switch_regmap, RTL9603D_EPON_LLID_ENTRY(0) + 8, &w2)) {
+			next_ms = EPON_WATCH_FAST_MS;
+			goto rearm;
+		}
+		llid = w2 & RTL9603D_EPON_LLID_W2_LLID;
+		valid = epon_active_llid(w2) != RTL9603D_EPON_LLID_NONE;
 		if (valid && !(p->llid_flows & BIT(0))) {
 			rtl9603d_epon_llid_drain_data(p, 0);
 			if (!p->data_hold)
@@ -1181,6 +1284,7 @@ static void rtl9603d_epon_work_fn(struct work_struct *work)
 				 llid, p->data_hold ? "held" : "open");
 			rtl9603d_epon_event_push(p, 0, RTL9603D_EPON_EV_REGISTERED);
 		} else if (!valid && (p->llid_flows & BIT(0))) {
+			epon_trace(p, EPON_TRACE_MAC_VALID_CLR, llid, 0, 0);
 			rtl9603d_epon_llid_flows(p, 0, false);
 			p->oam_up = false;
 			p->cnt_dereg++;
@@ -1193,6 +1297,8 @@ static void rtl9603d_epon_work_fn(struct work_struct *work)
 		next_ms = EPON_WATCH_FAST_MS;
 	}
 
+rearm:
+	rtl9603d_pon_led_update(p);
 	schedule_delayed_work(&p->epon_work, msecs_to_jiffies(next_ms));
 	mutex_unlock(&p->lock);
 }
@@ -1249,7 +1355,7 @@ static const struct rtl9603d_reg_patch rtl9603d_epon_sds_post[] = {
 	{ 0x030, 0x00000100, 0x00000000 }, /* WSDS_DIG_00: CFG_SFT_RSTB=0 */
 	{ 0x030, 0x00000100, 0x00000100 }, /* WSDS_DIG_00: CFG_SFT_RSTB=1 */
 	{ 0x804, 0x00000f00, 0x00000000 }, /* SDS_REG1 */
-	{ 0x808, 0x00003000, 0x00001000 }, /* SDS_REG2: SP_FRC_IPG=1 */
+	{ RTL9603D_SDS_REG2, RTL9603D_SDS_REG2_IPG_MASK, RTL9603D_SDS_REG2_IPG_DEFAULT },
 	{ 0xa30, 0x00000007, 0x00000003 }, /* SDS_EXT_REG12: SEP_CFG_IPG_CNT=3 */
 	{ 0xa18, 0x0000ffff, 0x00000043 }, /* SDS_EXT_REG6: SEP_CFG_FEC_MK_OPT */
 	{ 0xa34, 0xffffffff, 0x00004e6a }, /* SDS_EXT_REG13 */
@@ -1679,15 +1785,7 @@ static long rtl9603d_epon_dev_ioctl(struct file *file, unsigned int cmd,
 			ret = -EPERM;
 			break;
 		}
-		ret = rtl9603d_epon_llid_set(p, a.idx, false,
-					     RTL9603D_EPON_LLID_NONE, a.mac);
-		if (ret)
-			break;
-		if (!rtl9603d_epon_any_llid_valid(p)) {
-			rtl9603d_epon_llid_drain_data(p, a.idx);
-			(void)rtl9603d_pbo_queue_drain(p, rtl9603d_epon_oam_flow(a.idx));
-		}
-		rtl9603d_epon_hw_register(p, a.idx);
+		ret = rtl9603d_epon_hw_register(p, a.idx, a.mac);
 		break;
 	}
 	case RTL9603D_EPON_IOC_FEC_GET: {
@@ -1757,10 +1855,12 @@ static long rtl9603d_epon_dev_ioctl(struct file *file, unsigned int cmd,
 		}
 		switch (a.what) {
 		case RTL9603D_EPON_OAM_UP:
-			rtl9603d_epon_oam_hw_up(p);
+			ret = rtl9603d_epon_oam_hw_up(p);
 			break;
 		case RTL9603D_EPON_OAM_DOWN:
 			p->oam_up = false;
+			epon_trace(p, EPON_TRACE_OAM_DOWN, 0, a.idx, 0);
+			rtl9603d_pon_led_update(p);
 			break;
 		case RTL9603D_EPON_OAM_LOOPBACK_ON:
 			rtl9603d_epon_oam_hw_loopback(p, true);
@@ -1771,6 +1871,8 @@ static long rtl9603d_epon_dev_ioctl(struct file *file, unsigned int cmd,
 		case RTL9603D_EPON_OAM_DATA_HOLD:
 		case RTL9603D_EPON_OAM_DATA_OPEN:
 			p->data_hold = (a.what == RTL9603D_EPON_OAM_DATA_HOLD);
+			epon_trace(p, p->data_hold ? EPON_TRACE_DATA_HOLD :
+				   EPON_TRACE_DATA_OPEN, 0, a.idx, 0);
 			rtl9603d_epon_llid_get(p, a.idx, NULL, NULL, &valid);
 			if (valid)
 				rtl9603d_epon_llid_flows(p, a.idx, !p->data_hold);
@@ -1949,6 +2051,38 @@ static int rtl9603d_pon_epon_show(struct seq_file *s, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(rtl9603d_pon_epon);
+
+static int rtl9603d_epon_trace_show(struct seq_file *s, void *unused)
+{
+	static const char * const names[] = {
+		"INTR_RAW", "MPCP_REG_RX", "MAC_VALID_CLR", "OAM_UP", "OAM_DOWN",
+		"RETRY_REQ", "LASER_OFF", "DATA_HOLD", "DATA_OPEN",
+	};
+	struct rtl9603d_pon *p = s->private;
+	struct epon_trace_ring *ring;
+	unsigned long irq;
+	unsigned int i;
+
+	ring = kmalloc(sizeof(*ring), GFP_KERNEL);
+	if (!ring)
+		return -ENOMEM;
+	spin_lock_irqsave(&p->trace_lock, irq);
+	*ring = p->trace;
+	spin_unlock_irqrestore(&p->trace_lock, irq);
+
+	seq_puts(s, "# MPCP_REG_RX llid=active flags=flag[7:0],stream[15:8],group[16],match[17] detail=assigned\n");
+	seq_puts(s, "# INTR_RAW flags=ack detail=raw, OAM_UP flags=accepted\n");
+	seq_puts(s, "ktime_ms event_code llid flags detail\n");
+	for (i = 0; i < ring->count; i++) {
+		const struct epon_trace_entry *e = &ring->entries[epon_trace_index(ring, i)];
+
+		seq_printf(s, "%u %s 0x%04x 0x%08x 0x%08x\n", e->ktime_ms,
+			   names[e->event_code], e->llid, e->flags, e->detail);
+	}
+	kfree(ring);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rtl9603d_epon_trace);
 
 static __printf(4, 5) void rtl9603d_buf_printf(char *buf, size_t size, int *len,
 					       const char *fmt, ...)
@@ -2506,6 +2640,7 @@ static ssize_t rtl9603d_reg_req_write(struct file *file,
 				      size_t count, loff_t *ppos)
 {
 	struct rtl9603d_pon *p = file->private_data;
+	int err;
 
 	(void)ubuf; (void)ppos;
 	mutex_lock(&p->lock);
@@ -2513,9 +2648,9 @@ static ssize_t rtl9603d_reg_req_write(struct file *file,
 		mutex_unlock(&p->lock);
 		return -ENOLINK;
 	}
-	rtl9603d_epon_hw_register(p, 0);
+	err = rtl9603d_epon_hw_register(p, 0, NULL);
 	mutex_unlock(&p->lock);
-	return (ssize_t)count;
+	return err ? err : (ssize_t)count;
 }
 
 static const struct file_operations rtl9603d_reg_req_fops = {
@@ -2972,6 +3107,7 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 	p->last_los = -1;
 	mutex_init(&p->lock);
 	spin_lock_init(&p->rx_lock);
+	spin_lock_init(&p->trace_lock);
 	spin_lock_init(&p->oam_log_lock);
 	p->oam_tx_tag2 = RTL9603D_CPUTAG_W2_OAM_DEFAULT;
 	p->oam_tx_sid_override = -1;
@@ -3075,6 +3211,8 @@ static int rtl9603d_pon_probe(struct platform_device *pdev)
 					    &rtl9603d_pon_status_fops);
 			debugfs_create_file("epon", 0444, p->dbg_dir, p,
 					    &rtl9603d_pon_epon_fops);
+			debugfs_create_file("epon_trace", 0444, p->dbg_dir, p,
+					    &rtl9603d_epon_trace_fops);
 			debugfs_create_file("epon_status", 0444, p->dbg_dir, p,
 					    &rtl9603d_epon_status_fops);
 			debugfs_create_file("mode", 0600, p->dbg_dir, p,
