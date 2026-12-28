@@ -23,6 +23,7 @@
 #define PT_SCHEMA_VERSION 1
 #define PT_EPON_SYSFS_PATH "/sys/devices/platform/1b700000.pon/epon_status"
 #define PT_EPON_DEBUGFS_PATH "/sys/kernel/debug/rtl9603d-pon/epon_status"
+#define PT_EPON_REGS_DEBUGFS_PATH "/sys/kernel/debug/rtl9603d-pon/epon"
 #define PT_ANTIFLAP_STATE_PATH "/var/run/gr6011-antiflap.state"
 
 /* 100 * log10(1 + i/16) rounded, i=0..16 for integer-only dBm*10 conversion. */
@@ -211,6 +212,50 @@ static int read_u64_file(const char *dir, const char *leaf, uint64_t *out)
 	return parse_u64(buf, out);
 }
 
+static const char *skip_ws(const char *s)
+{
+	while (isspace((unsigned char)*s))
+		s++;
+	return s;
+}
+
+static int parse_u32_tok(const char *s, uint32_t *out)
+{
+	char *end = NULL;
+	unsigned long long v;
+
+	if (!s || !isdigit((unsigned char)s[0]))
+		return 0;
+	errno = 0;
+	v = strtoull(s, &end, 10);
+	if (errno != 0 || !end || v > UINT32_MAX)
+		return 0;
+	if (*end != '\0' && !isspace((unsigned char)*end))
+		return 0;
+	*out = (uint32_t)v;
+	return 1;
+}
+
+static int parse_hex_u32_exact(const char *s, uint32_t *out)
+{
+	const char *p = skip_ws(s);
+	char *end = NULL;
+	unsigned long long v;
+
+	if (p[0] != '0' || (p[1] != 'x' && p[1] != 'X'))
+		return 0;
+	if (!isxdigit((unsigned char)p[2]))
+		return 0;
+	errno = 0;
+	v = strtoull(p, &end, 16);
+	if (errno != 0 || !end || v > UINT32_MAX)
+		return 0;
+	if (*skip_ws(end) != '\0')
+		return 0;
+	*out = (uint32_t)v;
+	return 1;
+}
+
 static int kv_u32(const char *line, const char *key, uint32_t *out)
 {
 	const char *hit = strstr(line, key);
@@ -218,6 +263,42 @@ static int kv_u32(const char *line, const char *key, uint32_t *out)
 	if (!hit)
 		return 0;
 	return parse_u32(hit + strlen(key), out);
+}
+
+static int kv_u32_tok(const char *line, const char *key, uint32_t *out)
+{
+	const char *hit = strstr(line, key);
+
+	if (!hit)
+		return 0;
+	return parse_u32_tok(hit + strlen(key), out);
+}
+
+static int parse_epon_rpt_gate(const char *line, struct pt_data *d)
+{
+	uint32_t rpt = 0;
+	uint32_t gate = 0;
+
+	if (!kv_u32_tok(line, "rpt0=", &rpt) || !kv_u32_tok(line, "gate0=", &gate))
+		return 0;
+	d->rpt0 = rpt;
+	d->gate0 = gate;
+	d->has_rpt_gate = 1;
+	return 1;
+}
+
+static int parse_epon_reg_line(const char *line, struct pt_data *d)
+{
+	uint32_t val = 0;
+
+	if (strncmp(line, "0x036044:", 9) != 0 && strncmp(line, "0x036044 ", 9) != 0)
+		return 0;
+	if (!parse_hex_u32_exact(line + 9, &val))
+		return 0;
+	d->rpt_timer = (val >> 16) & 0x3FU;
+	d->rpt_timeout = (val >> 22) & 0x1U;
+	d->has_rpt_regs = 1;
+	return 1;
 }
 
 static int parse_epon_counters(const char *line, struct pt_data *d)
@@ -231,6 +312,8 @@ static int parse_epon_counters(const char *line, struct pt_data *d)
 		ok |= kv_u32(line, "crc8=", &d->crc8);
 		return ok;
 	}
+	if (strncmp(line, "cnt_032ea8 ", 11) == 0)
+		return parse_epon_rpt_gate(line, d);
 	if (strncmp(line, "oam_rx=", 7) == 0) {
 		ok |= kv_u32(line, "oam_rx=", &d->oam_rx);
 		ok |= kv_u32(line, "oam_rx_drop=", &d->oam_rx_drop);
@@ -563,7 +646,7 @@ static void parse_antiflap(const char *path, struct pt_data *d)
 }
 
 static void read_one_net_stat(const char *dir, const char *leaf,
-			      uint64_t *out, uint8_t *mask, uint8_t bit)
+			      uint64_t *out, uint16_t *mask, uint16_t bit)
 {
 	if (read_u64_file(dir, leaf, out))
 		*mask |= bit;
@@ -592,6 +675,8 @@ static void read_net_dir(const char *dir, struct pt_net *n)
 	read_one_net_stat(dir, "statistics/tx_errors", &n->tx_errors, &n->has_stat, PT_STAT_TX_ERR);
 	read_one_net_stat(dir, "statistics/rx_dropped", &n->rx_dropped, &n->has_stat, PT_STAT_RX_DROP);
 	read_one_net_stat(dir, "statistics/tx_dropped", &n->tx_dropped, &n->has_stat, PT_STAT_TX_DROP);
+	read_one_net_stat(dir, "statistics/rx_length_errors", &n->rx_length_errors,
+			  &n->has_stat, PT_STAT_RX_LEN_ERR);
 	if (n->has_stat != 0)
 		n->present = 1;
 }
@@ -647,6 +732,9 @@ static void reset_epon_fields(struct pt_data *d)
 	d->oam_rx_drop = 0;
 	d->oam_tx = 0;
 	d->oam_tx_drop = 0;
+	d->has_rpt_gate = 0;
+	d->rpt0 = 0;
+	d->gate0 = 0;
 }
 
 static int read_epon_status(const char *primary, const char *fallback,
@@ -685,6 +773,7 @@ void pt_collect_ex(const struct pt_paths *p, const char *epon_fallback,
 	if (!p)
 		return;
 	d->epon_present = read_epon_status(p->epon_status, epon_fallback, d);
+	(void)read_file_lines(p->epon_regs, parse_epon_reg_line, d, NULL);
 	if (read_file_lines(p->oamd_status, parse_oamd_line, d, NULL))
 		d->oamd_present = 1;
 	read_ddm(p->hwmon_dir, d);
@@ -957,6 +1046,27 @@ static void render_json_optics(const struct pt_data *d, FILE *out)
 	fputc('}', out);
 }
 
+static void json_rpt_gate_ratio(FILE *out, uint32_t rpt0, uint32_t gate0)
+{
+	uint64_t scaled = ((uint64_t)rpt0 * UINT64_C(1000) + (uint64_t)gate0 / UINT64_C(2)) /
+			  (uint64_t)gate0;
+
+	fprintf(out, ",\"rpt_gate_ratio\":%" PRIu64 ".%03" PRIu64,
+		scaled / UINT64_C(1000), scaled % UINT64_C(1000));
+}
+
+static void render_json_pon_rpt(const struct pt_data *d, FILE *out)
+{
+	if (d->epon_present && d->has_rpt_gate && d->gate0 > 0)
+		json_rpt_gate_ratio(out, d->rpt0, d->gate0);
+	if (d->has_rpt_regs) {
+		fputc(',', out);
+		json_opt_u64(out, "rpt_timer", d->rpt_timer, 1);
+		fputc(',', out);
+		json_opt_u64(out, "rpt_timeout", d->rpt_timeout, 1);
+	}
+}
+
 static void render_json_pon(const struct pt_data *d, FILE *out)
 {
 	int ok = d->epon_present;
@@ -995,6 +1105,7 @@ static void render_json_pon(const struct pt_data *d, FILE *out)
 	json_opt_u64(out, "oam_tx", d->oam_tx, ok);
 	fputc(',', out);
 	json_opt_u64(out, "oam_tx_drop", d->oam_tx_drop, ok);
+	render_json_pon_rpt(d, out);
 	fputc('}', out);
 }
 
@@ -1021,6 +1132,14 @@ static void render_json_oamd(const struct pt_data *d, FILE *out)
 	fputc('}', out);
 }
 
+static void render_json_net_opt(FILE *out, const struct pt_net *n)
+{
+	if ((n->has_stat & PT_STAT_RX_LEN_ERR) != 0) {
+		fputc(',', out);
+		json_opt_u64(out, "rx_length_errors", n->rx_length_errors, 1);
+	}
+}
+
 static void render_json_net_if(FILE *out, const char *name, const struct pt_net *n)
 {
 	fprintf(out, "\"%s\":{", name);
@@ -1045,6 +1164,7 @@ static void render_json_net_if(FILE *out, const char *name, const struct pt_net 
 	json_opt_u64(out, "rx_dropped", n->rx_dropped, (n->has_stat & PT_STAT_RX_DROP) != 0);
 	fputc(',', out);
 	json_opt_u64(out, "tx_dropped", n->tx_dropped, (n->has_stat & PT_STAT_TX_DROP) != 0);
+	render_json_net_opt(out, n);
 	fputc('}', out);
 }
 
@@ -1308,6 +1428,7 @@ int main(int argc, char **argv)
 		.eth_dir = "/sys/class/net/eth0",
 		.overlay_path = NULL,
 		.antiflap_state = PT_ANTIFLAP_STATE_PATH,
+		.epon_regs = PT_EPON_REGS_DEBUGFS_PATH,
 	};
 	int watch_sec = 0;
 	int compact = 0;

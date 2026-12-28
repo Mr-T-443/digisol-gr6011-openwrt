@@ -608,6 +608,135 @@ static void test_antiflap_states(void)
 	rm_fixture_dir(dir);
 }
 
+static void test_rpt_regs_and_missing_debugfs(void)
+{
+	char dir[] = "/tmp/pt_rptr_XXXXXX";
+	char p_epon[128], p_regs[128], p_missing[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_epon, sizeof(p_epon), dir, "epon_status");
+	mk_fixture_path(p_regs, sizeof(p_regs), dir, "epon");
+	mk_fixture_path(p_missing, sizeof(p_missing), dir, "no_debugfs_epon");
+	write_file(p_epon, "mode epon\ncnt_032ea8 reg_ack=1 rpt0=992 gate0=1000 reg_req=2\n");
+
+	/* CONFIG_DEBUG_FS=n: epon debugfs file missing -> rpt_timer/rpt_timeout omitted. */
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_epon;
+	p.epon_regs = p_missing;
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.epon_present == 1 && d.has_rpt_gate == 1 && d.has_rpt_regs == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rpt_gate_ratio\":0.992") != NULL);
+	assert(strstr(buf, "\"rpt_timer\"") == NULL);
+	assert(strstr(buf, "\"rpt_timeout\"") == NULL);
+
+	/* Valid 0x036044 decode: [21:16]=0x12 (18), [22]=1. */
+	write_file(p_regs,
+		   "0x036040: 0x0000002b\n"
+		   "0x036044: 0x00520001\n"
+		   "0x036048: 0x00000000\n");
+	p.epon_regs = p_regs;
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.has_rpt_regs == 1 && d.rpt_timer == 18 && d.rpt_timeout == 1);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rpt_timer\":18,\"rpt_timeout\":1") != NULL);
+
+	/* Boundary decode: [21:16]=0x3f (63), [22]=0. */
+	write_file(p_regs, "0x036044: 0x003f0000\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.has_rpt_regs == 1 && d.rpt_timer == 63 && d.rpt_timeout == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rpt_timer\":63,\"rpt_timeout\":0") != NULL);
+
+	rm_fixture_dir(dir);
+}
+
+static void test_rpt_gate_zero_and_malformed(void)
+{
+	char dir[] = "/tmp/pt_rptm_XXXXXX";
+	char p_epon[128], p_regs[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_epon, sizeof(p_epon), dir, "epon_status");
+	mk_fixture_path(p_regs, sizeof(p_regs), dir, "epon");
+
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_epon;
+	p.epon_regs = p_regs;
+
+	/* gate0 == 0 must not divide by zero; rpt_gate_ratio omitted. */
+	write_file(p_epon, "mode epon\ncnt_032ea8 reg_ack=1 rpt0=50 gate0=0 reg_req=2\n");
+	write_file(p_regs, "0x036044: nothex\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.epon_present == 1 && d.has_rpt_gate == 1 && d.gate0 == 0);
+	assert(d.has_rpt_regs == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rpt_gate_ratio\"") == NULL);
+	assert(strstr(buf, "\"rpt_timer\"") == NULL);
+
+	/* Rounding check: 2/3 -> 0.667; malformed hex overflow/trailing garbage ignored. */
+	write_file(p_epon, "mode epon\ncnt_032ea8 reg_ack=1 rpt0=2 gate0=3 reg_req=1\n");
+	write_file(p_regs, "0x036044: 0x100000000\n0x036044: 0x0012xyz\n0x036044: 12345\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.has_rpt_regs == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rpt_gate_ratio\":0.667") != NULL);
+	assert(strstr(buf, "\"rpt_timer\"") == NULL);
+
+	/* Malformed cnt_032ea8 values rejected cleanly. */
+	write_file(p_epon, "mode epon\ncnt_032ea8 reg_ack=1 rpt0=bad gate0=10 reg_req=1\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.has_rpt_gate == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rpt_gate_ratio\"") == NULL);
+
+	rm_fixture_dir(dir);
+}
+
+static void test_pon_rx_len_err_and_dropped_u64(void)
+{
+	char dir[] = "/tmp/pt_rxle_XXXXXX";
+	char p_pon[128], p_pstat[128], tmp[256], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_pon, sizeof(p_pon), dir, "pon0");
+	mk_fixture_path(p_pstat, sizeof(p_pstat), dir, "pon0/statistics");
+	assert(snprintf(tmp, sizeof(tmp), "mkdir -p %s", p_pstat) < (int)sizeof(tmp));
+	assert(system(tmp) == 0);
+
+	populate_net_fixture(p_pon, p_pstat, "1024\n");
+	mk_fixture_path(tmp, sizeof(tmp), p_pstat, "rx_dropped");
+	write_file(tmp, "18446744073709551613\n");
+	mk_fixture_path(tmp, sizeof(tmp), p_pstat, "rx_length_errors");
+	write_file(tmp, "18446744073709551614\n");
+
+	memset(&p, 0, sizeof(p));
+	p.pon_dir = p_pon;
+	pt_collect_ex(&p, NULL, &d);
+	assert((d.pon.has_stat & PT_STAT_RX_DROP) != 0);
+	assert((d.pon.has_stat & PT_STAT_RX_LEN_ERR) != 0);
+	assert(d.pon.rx_dropped == 18446744073709551613ULL);
+	assert(d.pon.rx_length_errors == 18446744073709551614ULL);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rx_dropped\":18446744073709551613") != NULL);
+	assert(strstr(buf, "\"rx_length_errors\":18446744073709551614") != NULL);
+
+	/* Malformed/overflow rx_length_errors is omitted cleanly. */
+	write_file(tmp, "18446744073709551616\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert((d.pon.has_stat & PT_STAT_RX_LEN_ERR) == 0);
+	render_jsonl_to_buf(&d, buf, sizeof(buf));
+	assert(strstr(buf, "\"rx_length_errors\"") == NULL);
+
+	rm_fixture_dir(dir);
+}
+
 int main(void)
 {
 	test_dbm_accuracy();
@@ -622,6 +751,9 @@ int main(void)
 	test_json_escaping_extended();
 	test_antiflap_missing_and_malformed();
 	test_antiflap_states();
+	test_rpt_regs_and_missing_debugfs();
+	test_rpt_gate_zero_and_malformed();
+	test_pon_rx_len_err_and_dropped_u64();
 	puts("pon-track unit tests passed");
 	return 0;
 }
