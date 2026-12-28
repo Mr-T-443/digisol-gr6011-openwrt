@@ -11,8 +11,9 @@
 #define PT_STAT_TX_PKT   (1U << 3)
 #define PT_STAT_RX_ERR   (1U << 4)
 #define PT_STAT_TX_ERR   (1U << 5)
-#define PT_STAT_RX_DROP  (1U << 6)
-#define PT_STAT_TX_DROP  (1U << 7)
+#define PT_STAT_RX_DROP    (1U << 6)
+#define PT_STAT_TX_DROP    (1U << 7)
+#define PT_STAT_RX_LEN_ERR (1U << 8)
 
 #define PT_MEM_TOTAL (1U << 0)
 #define PT_MEM_FREE  (1U << 1)
@@ -50,6 +51,7 @@ struct pt_paths {
 	const char *eth_dir;
 	const char *overlay_path;
 	const char *antiflap_state;
+	const char *epon_regs;
 };
 
 struct pt_antiflap {
@@ -72,7 +74,7 @@ struct pt_net {
 	int has_speed;
 	int speed;
 	char duplex[12];
-	uint8_t has_stat;
+	uint16_t has_stat;
 	uint64_t rx_bytes;
 	uint64_t tx_bytes;
 	uint64_t rx_packets;
@@ -81,6 +83,7 @@ struct pt_net {
 	uint64_t tx_errors;
 	uint64_t rx_dropped;
 	uint64_t tx_dropped;
+	uint64_t rx_length_errors;
 };
 
 struct pt_data {
@@ -102,6 +105,12 @@ struct pt_data {
 	uint32_t oam_rx_drop;
 	uint32_t oam_tx;
 	uint32_t oam_tx_drop;
+	int has_rpt_gate;
+	uint32_t rpt0;
+	uint32_t gate0;
+	int has_rpt_regs;
+	uint32_t rpt_timer;
+	uint32_t rpt_timeout;
 
 	int oamd_present;
 	char oamd_state[16];
