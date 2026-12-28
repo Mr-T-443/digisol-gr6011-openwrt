@@ -94,7 +94,7 @@ assert_eq "$(get_state latched)" "0" "trip 1 enters cooldown (not latched)"
 assert_eq "$(get_state trips)" "1" "trip count increments to 1"
 assert_eq "$(get_state retry_at)" "430" "trip 1 cooldown = 300s"
 assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/laser")" "0" "laser forced to 0"
-assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/tx_dis")" "1" "tx_dis forced to 1"
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/tx_dis")" "force1" "tx_dis forced to force1"
 assert_eq "$(tail -n1 "$TMP/env/oamd.log")" "stop" "oamd stopped on park"
 
 # 4. Stays parked before retry_at; unparks cleanly at retry_at.
@@ -191,6 +191,34 @@ set_time 100; write_oamd 0 0 0 0
 ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_ENABLED=0 \
 	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" check 2>/dev/null
 assert_eq "$(get_state mode)" "disabled" "antiflap_enabled=0 disables guard"
+
+# 12. Park writes laser=0, tx_dis=force1, and stops oamd with no write error.
+setup_env
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" park "contract_check" 2>"$TMP/park_ok.err"
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/laser")" "0" "contract park laser=0"
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/tx_dis")" "force1" "contract park tx_dis=force1"
+if grep -q 'failed writing' "$TMP/park_ok.err"; then
+	fail "park emitted unexpected write error"
+else
+	ok "park emits no write errors"
+fi
+
+# 13. Fail-closed: laser=0 and oamd stop still run if tx_dis is read-only.
+setup_env
+chmod 0444 "$TMP/env/sys/kernel/debug/rtl9603d-pon/tx_dis"
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" park "ro_txdis" 2>"$TMP/park.err"
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/laser")" "0" "fail-closed laser=0 when tx_dis ro"
+assert_eq "$(tail -n1 "$TMP/env/oamd.log")" "stop" "fail-closed oamd stop when tx_dis ro"
+
+# 14. Fail-closed: tx_dis=force1 and oamd stop still run if laser file missing.
+setup_env
+rm -f "$TMP/env/sys/kernel/debug/rtl9603d-pon/laser"
+ANTIFLAP_ROOT="$TMP/env" ANTIFLAP_NO_UCI=1 ANTIFLAP_LASER_OPTIN=1 \
+	ANTIFLAP_INIT_OAMD="$TMP/env/oamd-init" "$SCRIPT" park "no_laser" 2>/dev/null
+assert_eq "$(cat "$TMP/env/sys/kernel/debug/rtl9603d-pon/tx_dis")" "force1" "fail-closed tx_dis=force1 without laser file"
+assert_eq "$(tail -n1 "$TMP/env/oamd.log")" "stop" "fail-closed oamd stop without laser file"
 
 printf '\nSUMMARY: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

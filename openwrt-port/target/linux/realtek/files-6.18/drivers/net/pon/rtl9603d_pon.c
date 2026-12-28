@@ -226,6 +226,7 @@ static inline void sds_keep_laser_off(struct rtl9603d_pon *p)
 
 	writel(RTL9603D_WSDS_FORCE_BEN_MODE, p->serdes + RTL9603D_WSDS_FORCE_BEN);
 	p->laser_on = false;
+	p->oam_up = false;
 }
 
 static inline void sds_enable_laser(struct rtl9603d_pon *p)
@@ -952,12 +953,15 @@ static void rtl9603d_pon_led_blink_work(struct work_struct *work)
 			     struct rtl9603d_pon_led, blink_work);
 	int lit;
 
+	/* Never acquire p->lock here: led_apply() cancels this work under p->lock. */
 	if (atomic_read(&pl->state) != PON_LED_BLINK)
 		return;
 	lit = !atomic_read(&pl->lit);
 	atomic_set(&pl->lit, lit);
 	led_trigger_event(&pl->trig, lit ? LED_FULL : LED_OFF);
-	schedule_delayed_work(&pl->blink_work, msecs_to_jiffies(pl->blink_ms));
+	if (atomic_read(&pl->state) == PON_LED_BLINK)
+		schedule_delayed_work(&pl->blink_work,
+				      msecs_to_jiffies(pl->blink_ms));
 }
 
 static int rtl9603d_pon_led_activate(struct led_classdev *cdev)
@@ -1356,6 +1360,7 @@ static void rtl9603d_epon_hw_init(struct rtl9603d_pon *p)
 	p->laser_tx_held = false;
 	p->last_los = -1;
 	p->cdr_waiting = false;
+	rtl9603d_pon_led_update(p);
 	rtl9603d_pbo_mode_apply(p);
 	dev_info(p->dev, "RTL9603CVD EPON SerDes+MAC init applied (laser OFF)\n");
 }
@@ -1390,6 +1395,7 @@ static int rtl9603d_apply_mode(struct rtl9603d_pon *p, bool epon, bool start_wor
 		return 0;
 	}
 
+	rtl9603d_pon_led_update(p);
 	rtl9603d_pbo_mode_apply(p);
 	writel(readl(p->gpon + RTL9603D_GPON_RESET_CTRL) |
 	       RTL9603D_GPON_RESET_CTRL_TRIGGER,
@@ -1794,6 +1800,7 @@ static long rtl9603d_epon_dev_ioctl(struct file *file, unsigned int cmd,
 		} else {
 			p->laser_tx_held = true;
 			sds_keep_laser_off(p);
+			rtl9603d_pon_led_update(p);
 			if (a.seconds != 0xffffU)
 				schedule_delayed_work(&p->tx_power_work,
 						      (unsigned long)a.seconds * HZ);
@@ -1812,6 +1819,7 @@ static long rtl9603d_epon_dev_ioctl(struct file *file, unsigned int cmd,
 			p->laser_auth = false;
 			p->laser_tx_held = false;
 			sds_keep_laser_off(p);
+			rtl9603d_pon_led_update(p);
 			dev_info(p->dev, "optical laser OFF\n");
 		} else if (a.confirm_magic == RTL9603D_EPON_LASER_MAGIC &&
 			   p->epon_mode) {
@@ -2364,6 +2372,7 @@ static ssize_t rtl9603d_laser_write(struct file *file, const char __user *ubuf,
 		p->laser_auth = false;
 		p->laser_tx_held = false;
 		sds_keep_laser_off(p);
+		rtl9603d_pon_led_update(p);
 		dev_info(p->dev, "optical laser OFF\n");
 	} else if (sysfs_streq(buf, "enable") || sysfs_streq(buf, "1")) {
 		p->laser_auth = true;
@@ -2456,7 +2465,7 @@ static ssize_t rtl9603d_txdis_write(struct file *file, const char __user *ubuf,
 	} else if (sysfs_streq(buf, "force0_inv")) {
 		v = (v & ~BIT(6)) | BIT(8) | BIT(7) |
 		    RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
-	} else if (sysfs_streq(buf, "force1")) {
+	} else if (sysfs_streq(buf, "force1") || sysfs_streq(buf, "1")) {
 		v = (v & ~BIT(8)) | BIT(7) | BIT(6) |
 		    RTL9603D_WSDS_DIG_18_TX_DIS_OPTIC_OE;
 	} else if (sysfs_streq(buf, "auto")) {
