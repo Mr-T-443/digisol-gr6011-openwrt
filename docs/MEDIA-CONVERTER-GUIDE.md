@@ -22,6 +22,19 @@ Your main OpenWrt router handles all L3 routing, VLAN tagging, PPPoE, IPv4/IPv6,
 | **Telemetry Latency** | **`13.1 ms` direct HTTP / `86.4 ms` CGI** (`0` Dropbear polling logins) |
 | **ASIC L2 Bypass Benchmark** | **`110.2 Mbps`** 4-stream HTTPS, **`0` softirq ticks**, **`~0.10%` CPU**; **8 h overnight soak:** `6.30 GB` DL / `612.8 MB` UL, **`~99.90%` bytes bypassed**, **`0` deregs / `0` OAM lost / `0` FEC / `0` CRC8** ([`MEDIA-CONVERTER-L2-BYPASS.md`](MEDIA-CONVERTER-L2-BYPASS.md)) |
 
+### Verified `1G` Cable Sustained Benchmark (`0.500` Mode)
+
+| Metric | Live Measured Value (Unit #2 `hl-mc`, `1G` Cable) |
+|---|---|
+| **Data Transferred / Duration** | **`68.22 GB`** over **`67 min`** |
+| **Packet Volume** | **`61.3M` packets** (`0.03%` `pon0 -> lan1` delta) |
+| **Real Packet Drops** | **`0` drops** (see MIB note below) |
+| **Latency / Jitter** | **`6.87 ms`** avg / **`1.21 ms`** jitter |
+| **EPON Report/Gate Ratio** | **`0.500`** (`1:2` stable mode) |
+| **Combined Full-Duplex `100/100`** | **`135–188 Mbps`** (`~115 Mbps` DL + `20–73 Mbps` UL concurrently) |
+
+> **Harmless `pon0.rx_dropped` MIB quirk:** On `RTL9603CVD`, `pon0.rx_dropped` maps to `etherStatsDropEvents`, which aliases `etherStatsCrcAlignErrors` rather than real L2 forwarding drops. Verify real drops via **`dot1dTpPortInDiscards`** and the `pon0 -> lan1` packet delta (`0.03%` across `61.3M` packets above). See [`GR6011-RESILIENCE-PLAN.md`](GR6011-RESILIENCE-PLAN.md#31-harmless-pon0rx_dropped-mib-quirk) for details.
+
 ---
 
 ## 1. Quick Start
@@ -405,7 +418,7 @@ curl -fsS http://192.168.3.1:9100/metrics
 > **Router companion tips (MR90X / OpenWrt `25.12+`):**
 > - **Per-SSID `tc` + `CAKE` shaping:** Match AP netdevs dynamically by SSID (`iw dev`) using `root cake` on egress (client download) and `ingress -> mirred -> ifb-*` `cake` on ingress (client upload), re-applied via `/etc/hotplug.d/net/` on `wifi reload`.
 > - **Isolated guest Wi-Fi + separate DoH:** Put `guest` on an IPv4-only bridge (`ipv6='0'`), set `https-dns-proxy.config.dnsmasq_config_update='-'` (**not** `'0'`, which targets `dhcp.@dnsmasq[0]` / LAN!), run a dedicated DoH port (`5055`), and run a second `dnsmasq` instance with `localuse='0'` and `notinterface='loopback'` bound strictly to `guest` (forwarding to `wan` only, rejecting RFC1918 incl. `192.168.3.1`, IPv6, DoT `853`, public DoH, and VPN ports).
-> - **Maintenance & backup:** Pair daily `06:00` PPPoE redial with an outage-aware weekly Monday reboot (delaying if PPPoE/internet/Chrony is down, rebooting both ONU and router once healthy). List all custom scripts, hotplug hooks, keys, crontabs, `/etc/mosquitto/*`, `/etc/chrony/chrony.conf`, `/etc/onu-mon.conf`, and `/www/onu-mon.html` in **`/etc/sysupgrade.conf`** so `sysupgrade -b` / LuCI backups restore everything in one shot (reinstall/bake the same `apk` package list via `owut` or Firmware Selector).
+> - **Maintenance & backup:** Keep the daily `06:00` PPPoE redial (safe — L3 above EPON leaves `LLID0` & `0.500` untouched) and outage-aware **MR90X-only** weekly Monday `06:00` reboot, while **pausing automated DG-GR6011 weekly reboots temporarily** until the `1:1` vs. `1:2` `NOT_FORCE_RPT` root-cause fix lands (see [`GR6011-RESILIENCE-PLAN.md`](GR6011-RESILIENCE-PLAN.md)). List all custom scripts, hotplug hooks, keys, crontabs, `/etc/mosquitto/*`, `/etc/chrony/chrony.conf`, `/etc/onu-mon.conf`, and `/www/onu-mon.html` in **`/etc/sysupgrade.conf`** so `sysupgrade -b` / LuCI backups restore everything in one shot (reinstall/bake the same `apk` package list via `owut` or Firmware Selector).
 
 ### 5.5 MR90X Cutover Checklist
 
