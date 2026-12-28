@@ -111,6 +111,10 @@ struct pt_data {
 	int has_rpt_regs;
 	uint32_t rpt_timer;
 	uint32_t rpt_timeout;
+	int has_gate_ana;
+	uint32_t not_force_rpt;
+	uint32_t hidden_gnt_cnt;
+	uint32_t btb_gnt_cnt;
 
 	int oamd_present;
 	char oamd_state[16];

@@ -737,6 +737,149 @@ static void test_pon_rx_len_err_and_dropped_u64(void)
 	rm_fixture_dir(dir);
 }
 
+
+static void assert_gate_ana_absent(const struct pt_data *d, char *buf, size_t n)
+{
+	assert(d->has_gate_ana == 0);
+	render_jsonl_to_buf(d, buf, n);
+	assert(strstr(buf, "\"not_force_rpt\"") == NULL);
+	assert(strstr(buf, "\"hidden_gnt_cnt\"") == NULL);
+	assert(strstr(buf, "\"btb_gnt_cnt\"") == NULL);
+	render_compact_to_buf(d, buf, n);
+	assert(strstr(buf, "not_force_rpt=") == NULL);
+}
+
+static void assert_gate_ana_eq(const struct pt_data *d, uint32_t nfr,
+			       uint32_t hidden, uint32_t btb,
+			       char *buf, size_t n)
+{
+	char want_json[128];
+	char want_cmp[128];
+
+	assert(d->has_gate_ana == 1);
+	assert(d->not_force_rpt == nfr);
+	assert(d->hidden_gnt_cnt == hidden);
+	assert(d->btb_gnt_cnt == btb);
+	snprintf(want_json, sizeof(want_json),
+		 "\"not_force_rpt\":%u,\"hidden_gnt_cnt\":%u,\"btb_gnt_cnt\":%u",
+		 nfr, hidden, btb);
+	snprintf(want_cmp, sizeof(want_cmp),
+		 " not_force_rpt=%u hidden=%u btb=%u",
+		 nfr, hidden, btb);
+	render_jsonl_to_buf(d, buf, n);
+	assert(strstr(buf, want_json) != NULL);
+	render_compact_to_buf(d, buf, n);
+	assert(strstr(buf, want_cmp) != NULL);
+}
+
+static void test_gate_ana_regs_and_missing(void)
+{
+	char dir[] = "/tmp/pt_gana_XXXXXX";
+	char p_epon[128], p_regs[128], p_missing[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_epon, sizeof(p_epon), dir, "epon_status");
+	mk_fixture_path(p_regs, sizeof(p_regs), dir, "epon");
+	mk_fixture_path(p_missing, sizeof(p_missing), dir, "no_debugfs_epon");
+	write_file(p_epon, "mode epon\nlaser 1 (auth=1)\n");
+
+	/* CONFIG_DEBUG_FS=n / missing files -> fields omitted cleanly. */
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_epon;
+	p.epon_regs = p_missing;
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.epon_present == 1);
+	assert_gate_ana_absent(&d, buf, sizeof(buf));
+
+	/* Both sources missing -> fields omitted cleanly. */
+	p.epon_status = p_missing;
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_absent(&d, buf, sizeof(buf));
+
+	/* 0x0000ff00 (GOOD): not_force_rpt=0, hidden=255, btb=0. */
+	p.epon_status = p_epon;
+	p.epon_regs = p_regs;
+	write_file(p_regs, "0x036100: 0x00000000\n0x036104: 0x0000ff00\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_eq(&d, 0U, 255U, 0U, buf, sizeof(buf));
+
+	/* 0x0001ff00 (BAD): not_force_rpt=1, hidden=255, btb=0. */
+	write_file(p_regs, "0x036104: 0x0001ff00\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_eq(&d, 1U, 255U, 0U, buf, sizeof(buf));
+
+	/* 0xffffffff boundary with space separator. */
+	write_file(p_regs, "0x036104 0xffffffff\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_eq(&d, 65535U, 255U, 255U, buf, sizeof(buf));
+
+	rm_fixture_dir(dir);
+}
+
+static void test_gate_ana_status_pref_and_malformed(void)
+{
+	char dir[] = "/tmp/pt_ganas_XXXXXX";
+	char p_epon[128], p_regs[128], p_missing[128], buf[4096];
+	struct pt_paths p;
+	struct pt_data d;
+
+	assert(mkdtemp(dir) != NULL);
+	mk_fixture_path(p_epon, sizeof(p_epon), dir, "epon_status");
+	mk_fixture_path(p_regs, sizeof(p_regs), dir, "epon");
+	mk_fixture_path(p_missing, sizeof(p_missing), dir, "no_debugfs_epon");
+
+	memset(&p, 0, sizeof(p));
+	p.epon_status = p_epon;
+	p.epon_regs = p_regs;
+
+	/* epon_status takes precedence over epon debugfs. */
+	write_file(p_epon, "mode epon\ngate_ana 0x0000ff00 (not_force_rpt=0 hidden=255 btb=0)\n");
+	write_file(p_regs, "0x036104: 0x0001ff00\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_eq(&d, 0U, 255U, 0U, buf, sizeof(buf));
+
+	/* epon_status works when debugfs epon file is missing. */
+	p.epon_regs = p_missing;
+	write_file(p_epon, "mode epon\ngate_ana 0x0001ff00 (not_force_rpt=1 hidden=255 btb=0)\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_eq(&d, 1U, 255U, 0U, buf, sizeof(buf));
+
+	/* Malformed hex/text in both sources rejected cleanly. */
+	p.epon_regs = p_regs;
+	write_file(p_epon,
+		   "mode epon\n"
+		   "gate_ana nothex\n"
+		   "gate_ana 0x100000000\n"
+		   "gate_ana 0x0001xyz\n"
+		   "gate_ana 12345\n"
+		   "gate_ana 0x\n"
+		   "gate_ana (not_force_rpt=1 hidden=255 btb=0)\n");
+	write_file(p_regs,
+		   "0x036104: nothex\n"
+		   "0x036104: 0x100000000\n"
+		   "0x036104: 0x0001xyz\n"
+		   "0x036104: 12345\n"
+		   "0x0361040: 0x0001ff00\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert(d.epon_present == 1);
+	assert_gate_ana_absent(&d, buf, sizeof(buf));
+
+	/* Malformed epon_status falls back cleanly to valid epon debugfs. */
+	write_file(p_regs, "0x036104: 0x0001ff00\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_eq(&d, 1U, 255U, 0U, buf, sizeof(buf));
+
+	/* Uppercase hex boundary in epon_status. */
+	p.epon_regs = p_missing;
+	write_file(p_epon, "mode epon\ngate_ana 0XFFFFFFFF (not_force_rpt=65535 hidden=255 btb=255)\n");
+	pt_collect_ex(&p, NULL, &d);
+	assert_gate_ana_eq(&d, 65535U, 255U, 255U, buf, sizeof(buf));
+
+	rm_fixture_dir(dir);
+}
+
 int main(void)
 {
 	test_dbm_accuracy();
@@ -754,6 +897,8 @@ int main(void)
 	test_rpt_regs_and_missing_debugfs();
 	test_rpt_gate_zero_and_malformed();
 	test_pon_rx_len_err_and_dropped_u64();
+	test_gate_ana_regs_and_missing();
+	test_gate_ana_status_pref_and_malformed();
 	puts("pon-track unit tests passed");
 	return 0;
 }

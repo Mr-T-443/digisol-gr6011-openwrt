@@ -287,18 +287,72 @@ static int parse_epon_rpt_gate(const char *line, struct pt_data *d)
 	return 1;
 }
 
+static int parse_hex_u32_tok(const char *s, uint32_t *out)
+{
+	const char *p = skip_ws(s);
+	char *end = NULL;
+	unsigned long long v;
+
+	if (p[0] != '0' || (p[1] != 'x' && p[1] != 'X'))
+		return 0;
+	if (!isxdigit((unsigned char)p[2]))
+		return 0;
+	errno = 0;
+	v = strtoull(p, &end, 16);
+	if (errno != 0 || !end || v > UINT32_MAX)
+		return 0;
+	if (*end != '\0' && !isspace((unsigned char)*end))
+		return 0;
+	*out = (uint32_t)v;
+	return 1;
+}
+
+static void set_gate_ana_raw(struct pt_data *d, uint32_t val)
+{
+	d->not_force_rpt = (val >> 16) & 0xFFFFU;
+	d->hidden_gnt_cnt = (val >> 8) & 0xFFU;
+	d->btb_gnt_cnt = val & 0xFFU;
+	d->has_gate_ana = 1;
+}
+
+static int parse_epon_gate_ana(const char *line, struct pt_data *d)
+{
+	uint32_t val = 0;
+
+	if (strncmp(line, "gate_ana ", 9) != 0)
+		return 0;
+	if (!parse_hex_u32_tok(line + 9, &val))
+		return 0;
+	set_gate_ana_raw(d, val);
+	return 1;
+}
+
+static int parse_reg_prefix(const char *line, const char *reg, uint32_t *out)
+{
+	size_t rlen = strlen(reg);
+
+	if (strncmp(line, reg, rlen) != 0)
+		return 0;
+	if (line[rlen] != ':' && line[rlen] != ' ')
+		return 0;
+	return parse_hex_u32_exact(line + rlen + 1, out);
+}
+
 static int parse_epon_reg_line(const char *line, struct pt_data *d)
 {
 	uint32_t val = 0;
 
-	if (strncmp(line, "0x036044:", 9) != 0 && strncmp(line, "0x036044 ", 9) != 0)
-		return 0;
-	if (!parse_hex_u32_exact(line + 9, &val))
-		return 0;
-	d->rpt_timer = (val >> 16) & 0x3FU;
-	d->rpt_timeout = (val >> 22) & 0x1U;
-	d->has_rpt_regs = 1;
-	return 1;
+	if (parse_reg_prefix(line, "0x036044", &val)) {
+		d->rpt_timer = (val >> 16) & 0x3FU;
+		d->rpt_timeout = (val >> 22) & 0x1U;
+		d->has_rpt_regs = 1;
+		return 1;
+	}
+	if (!d->has_gate_ana && parse_reg_prefix(line, "0x036104", &val)) {
+		set_gate_ana_raw(d, val);
+		return 1;
+	}
+	return 0;
 }
 
 static int parse_epon_counters(const char *line, struct pt_data *d)
@@ -353,6 +407,8 @@ static int parse_epon_flags(const char *line, struct pt_data *d)
 static int parse_epon_line(const char *line, struct pt_data *d)
 {
 	if (parse_epon_counters(line, d) || parse_epon_flags(line, d))
+		return 1;
+	if (parse_epon_gate_ana(line, d))
 		return 1;
 	if (strncmp(line, "mode ", 5) == 0) {
 		copy_str(d->mode, sizeof(d->mode), line + 5);
@@ -735,6 +791,10 @@ static void reset_epon_fields(struct pt_data *d)
 	d->has_rpt_gate = 0;
 	d->rpt0 = 0;
 	d->gate0 = 0;
+	d->has_gate_ana = 0;
+	d->not_force_rpt = 0;
+	d->hidden_gnt_cnt = 0;
+	d->btb_gnt_cnt = 0;
 }
 
 static int read_epon_status(const char *primary, const char *fallback,
@@ -911,6 +971,9 @@ void pt_render_compact(const struct pt_data *d, FILE *out)
 		(long)(d->temp_mc / 1000), (long)(abs(d->temp_mc % 1000) / 100),
 		d->fec_corr, d->fec_uncorr, d->dereg,
 		d->mem_avail_kb / 1024U, ((d->mem_avail_kb % 1024U) * 10U) / 1024U);
+	if (d->has_gate_ana)
+		fprintf(out, " not_force_rpt=%u hidden=%u btb=%u",
+			d->not_force_rpt, d->hidden_gnt_cnt, d->btb_gnt_cnt);
 	if (d->antiflap.present)
 		render_antiflap_compact(&d->antiflap, out);
 	fputc('\n', out);
@@ -1064,6 +1127,14 @@ static void render_json_pon_rpt(const struct pt_data *d, FILE *out)
 		json_opt_u64(out, "rpt_timer", d->rpt_timer, 1);
 		fputc(',', out);
 		json_opt_u64(out, "rpt_timeout", d->rpt_timeout, 1);
+	}
+	if (d->has_gate_ana) {
+		fputc(',', out);
+		json_opt_u64(out, "not_force_rpt", d->not_force_rpt, 1);
+		fputc(',', out);
+		json_opt_u64(out, "hidden_gnt_cnt", d->hidden_gnt_cnt, 1);
+		fputc(',', out);
+		json_opt_u64(out, "btb_gnt_cnt", d->btb_gnt_cnt, 1);
 	}
 }
 
